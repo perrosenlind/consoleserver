@@ -1,8 +1,11 @@
-# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, named groups or lookaround; use `flags: i`).
+# `group: N` colours only capture group N (the rest is context). Generic rules in common.yaml follow these.
 rules:
-  - {class: prompt, pattern: '^[A-Za-z0-9][\w.-]*(\([\w-]+\))?[#>] ?'}
+  - {class: prompt, pattern: '^([A-Za-z0-9][\w.-]*(?:\([\w-]+\))?[#>])(?: |$)', group: 1}
   - {class: prompt, pattern: '^[<\[][\w.-]+[>\]]'}
-  - {class: error, pattern: '(Invalid input:.*|% Unrecognized command.*|% Wrong parameter found at.*|% Incomplete command found at.*|% Too many parameters found at.*)'}
-  - {class: keyword, pattern: '^\s*(interface|vlan|router|ip|no|show|display|undo|quit|return|exit|end|configure|system-view)\b'}
-  - {class: interface, pattern: '\b(\d+/\d+/\d+|lag\s?\d+|vlan\s?\d+|mgmt|loopback\s?\d+|(Ten-|Twenty-Five|Forty|Hundred)?GigabitEthernet\d+/\d+/\d+|Bridge-Aggregation\d+|Vlan-interface\d+|Trk\d+|[A-F]\d{1,2})\b', flags: i}
+  - {class: error, pattern: '(Invalid input:.*|% Unrecognized command.*|% Wrong parameter found at.*|% Incomplete command found at.*|% Too many parameters found at.*|Invalid .{1,40} at.*|Command not found.*|Error: .*)'}
+  - {class: warning, pattern: '^\s*(?:Warning|Notice):.*$'}
   - {class: comment, pattern: '^\s*[!#].*$'}
+  - {class: section, pattern: '^(?:[A-Za-z0-9][\w.-]*(?:\([\w-]+\))?[#>] *)?\s*(?:router|address-family|vrf|aaa authentication|class|policy|route-map|access-list)\s+([A-Za-z0-9][\w.-]*(?: [\w.-]+)?)', group: 1}
+  - {class: keyword, pattern: '^(?:[A-Za-z0-9][\w.-]*(?:\([\w-]+\))?[#>] *)?\s*((?:no |undo )?(?:interface|vlan|router|ip|ipv6|show|display|quit|return|exit|end|configure|system-view|write memory|write|copy|name|untagged|tagged|trunk|spanning-tree|lldp|snmp-server|aaa|radius-server|tacacs-server|banner|clock|hostname|password|enable|disable|shutdown|description|routing|allow-vlan|vsx|lag|loop-protect|ntp|logging|ssh|telnet|https-server|user))\b', group: 1}
+  - {class: interface, pattern: '\b(?:\d+/\d+/\d+|lag ?\d+|vlan ?\d+|mgmt|loopback ?\d+|(?:Ten-|Twenty-Five|Forty|Hundred)?GigabitEthernet\d+/\d+/\d+|Bridge-Aggregation\d+|Vlan-interface\d+|Trk\d+|[A-F]\d{1,2})\b', flags: i}

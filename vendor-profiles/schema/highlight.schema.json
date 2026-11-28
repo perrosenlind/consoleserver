@@ -14,9 +14,10 @@
       "required": ["class", "pattern"],
       "additionalProperties": false,
       "properties": {
-        "class": {"type": "string", "enum": ["prompt", "error", "warning", "interface", "ip", "mac", "keyword", "success", "comment", "string", "number"]},
+        "class": {"type": "string", "enum": ["prompt", "error", "warning", "interface", "ip", "mac", "keyword", "success", "comment", "string", "number", "section", "key", "range", "cidr", "ipv6", "enabled", "disabled"]},
         "pattern": {"type": "string", "minLength": 1, "description": "regex valid in both RE2 and JavaScript; no inline flags or named groups"},
-        "flags": {"type": "string", "pattern": "^i?$"}
+        "flags": {"type": "string", "pattern": "^i?$"},
+        "group": {"type": "integer", "minimum": 1, "maximum": 9, "description": "colour only this capture group of the match (the rest is context)"}
       }
     }
   }

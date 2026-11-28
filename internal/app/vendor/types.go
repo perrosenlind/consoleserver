@@ -201,13 +201,20 @@ type HighlightSpec struct {
 }
 
 // Highlight token classes.
-var highlightClasses = []string{"prompt", "error", "warning", "interface", "ip", "mac", "keyword", "success", "comment", "string", "number"}
+var highlightClasses = []string{
+	"prompt", "error", "warning", "interface", "ip", "mac", "keyword", "success", "comment", "string", "number",
+	"section", "key", "range", "cidr", "ipv6", "enabled", "disabled",
+}
 
 // HighlightRule is a JS-portable regex with separate flags ("i" only).
+// Group, when > 0, restricts the coloured span to that capture group so a
+// rule can match context (a "set " verb, a prompt, a separator) without
+// colouring it; the rest of the match is left to other rules.
 type HighlightRule struct {
 	Class   string `yaml:"class" json:"class"`
 	Pattern string `yaml:"pattern" json:"pattern"`
 	Flags   string `yaml:"flags,omitempty" json:"flags,omitempty"`
+	Group   int    `yaml:"group,omitempty" json:"group,omitempty"`
 }
 
 // CaptureSpec holds the config capture/deploy procedures of a vendor.

@@ -1,8 +1,9 @@
-# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, named groups or lookaround; use `flags: i`).
+# `group: N` colours only capture group N (the rest is context). Generic rules in common.yaml follow these.
 rules:
-  - {class: prompt, pattern: '^[A-Za-z0-9][\w.-]*(\(conf[\w-]*\))?[#>]'}
-  - {class: error, pattern: '^\s*% (Error|Invalid|Incomplete|Ambiguous).*$'}
-  - {class: warning, pattern: '^\s*% Warning.*$'}
-  - {class: interface, pattern: '\b(ethernet|Ethernet|TenGigabitEthernet|TwentyFiveGigE|fortyGigE|hundredGigE|Te|Tf|Fo|Hu|port-channel|Po|vlan|Vl|loopback|mgmt|ManagementEthernet|Ma)\s?\d+(\/\d+)*(:\d+)?\b'}
-  - {class: keyword, pattern: '^\s*(interface|router|ip|ipv6|hostname|vlt-domain|vlan|username|snmp-server|logging|ntp|spanning-tree|switchport|channel-group|no|shutdown|description|exit|end)\b'}
-  - {class: comment, pattern: '^!.*$'}
+  - {class: prompt, pattern: '^([A-Za-z0-9][\w.-]*(?:\(conf[\w-]*\))?[#>])'}
+  - {class: error, pattern: '^\s*% ?(?:Error|Invalid|Incomplete|Ambiguous).*$'}
+  - {class: warning, pattern: '^\s*% ?Warning.*$'}
+  - {class: comment, pattern: '^\s*!.*$'}
+  - {class: keyword, pattern: '^(?:[A-Za-z0-9][\w.-]*(?:\/(?:pri|sec)\/(?:act|stby))?(?:\([^)]*\))?[#>] *)?\s*((?:no )?(?:interface|router|ip|ipv6|hostname|vlt-domain|vlan|username|snmp-server|logging|ntp|spanning-tree|switchport|channel-group|shutdown|description|exit|end|configure|show|copy|write|reload|ping|traceroute|clear|enable|disable|commit|feature))\b', group: 1}
+  - {class: interface, pattern: '\b(?:ethernet|Ethernet|TenGigabitEthernet|TwentyFiveGigE|fortyGigE|hundredGigE|Te|Tf|Fo|Hu|port-channel|Po|vlan|Vl|loopback|mgmt|ManagementEthernet|Ma) ?\d+(?:\/\d+)*(?::\d+)?\b'}

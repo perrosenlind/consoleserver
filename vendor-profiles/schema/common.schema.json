@@ -22,9 +22,10 @@
             "required": ["class", "pattern"],
             "additionalProperties": false,
             "properties": {
-              "class": {"type": "string", "enum": ["prompt", "error", "warning", "interface", "ip", "mac", "keyword", "success", "comment", "string", "number"]},
+              "class": {"type": "string", "enum": ["prompt", "error", "warning", "interface", "ip", "mac", "keyword", "success", "comment", "string", "number", "section", "key", "range", "cidr", "ipv6", "enabled", "disabled"]},
               "pattern": {"type": "string", "minLength": 1},
-              "flags": {"type": "string", "pattern": "^i?$"}
+              "flags": {"type": "string", "pattern": "^i?$"},
+              "group": {"type": "integer", "minimum": 1, "maximum": 9}
             }
           }
         }

@@ -15,6 +15,7 @@
 //   - never recolours text the device already coloured (fg, bg or inverse set).
 
 import type { HighlightRule } from '../api';
+import { GENERIC_RULES } from './generic-rules';
 
 /** Palette index (0-15) based style; palette colours follow the terminal theme. */
 export interface HighlightStyle {
@@ -23,38 +24,64 @@ export interface HighlightStyle {
   underline?: boolean;
 }
 
+/**
+ * Token class -> palette style. Indices are the 16 ANSI palette slots, which the
+ * terminal theme maps (app.css --ansi-*) for Light and Dark, so contrast is the
+ * theme's job; slots were picked to stay readable in both (WCAG contrast of the
+ * app.css values against --term-bg is >= 4.7 for slots 1-6, 9, 10, 11 in Light and
+ * >= 4.2 in Dark; 0 black, 7 white, 12-15 are avoided: light bright blue/magenta/
+ * cyan/white are 2.9-3.5).
+ *
+ *   class      slot            look                    used for
+ *   prompt     2 green  bold   device prompt
+ *   keyword    4 blue   bold   config verbs: config edit set next end show get ...
+ *   section    6 cyan   bold   config path after `config` / first Junos path word
+ *   key        6 cyan          attribute after set/unset, "Key: value" labels
+ *   string     10 br.green     "quoted strings"
+ *   number     11 br.yellow    plain numbers
+ *   range      11 br.yellow bold  1,200-201,4088-4094 and 10-20 lists/ranges
+ *   ip         5 magenta       IPv4 address
+ *   cidr       5 magenta bold  IPv4 with /prefix
+ *   ipv6       5 magenta       IPv6 address
+ *   mac        4 blue          MAC address
+ *   interface  6 cyan          port19, Gi0/1, ge-0/0/0 ...
+ *   enabled    2 green  bold   enable / up / active ...
+ *   disabled   1 red           disable / down / err-disabled ...
+ *   success    2 green         explicit "ok" messages from vendor rules
+ *   warning    3 yellow bold   warnings
+ *   error      9 br.red bold   Login incorrect, Command fail, % Invalid input ...
+ *   comment    8 br.black      # and ! comment lines
+ */
 export const DEFAULT_STYLES: Readonly<Record<string, HighlightStyle>> = {
   prompt: { fg: 2, bold: true },
   error: { fg: 9, bold: true },
-  warning: { fg: 3 },
+  warning: { fg: 3, bold: true },
   interface: { fg: 6 },
   ip: { fg: 5 },
+  cidr: { fg: 5, bold: true },
+  ipv6: { fg: 5 },
   mac: { fg: 4 },
-  keyword: { bold: true },
+  keyword: { fg: 4, bold: true },
+  section: { fg: 6, bold: true },
+  key: { fg: 6 },
+  string: { fg: 10 },
+  number: { fg: 11 },
+  range: { fg: 11, bold: true },
+  enabled: { fg: 2, bold: true },
+  disabled: { fg: 1 },
   success: { fg: 2 },
+  comment: { fg: 8 },
 };
 
-const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
-
-/** Vendor-neutral fallback rules (used until /vendors/{id}/highlight is known). */
-export const GENERIC_RULES: HighlightRule[] = [
-  { class: 'prompt', pattern: '^[\\w.\\-]+(?:\\s?\\([^)\\r\\n]*\\))?\\s?[#>$](?=\\s|$)' },
-  { class: 'error', pattern: '\\b(?:error|errors|failed|failure|fatal|panic|crash(?:ed)?|denied|invalid|unreachable|down)\\b|^%\\s.*', flags: 'i' },
-  { class: 'warning', pattern: '\\b(?:warn(?:ing)?|deprecated|timeout|timed out|retrying)\\b', flags: 'i' },
-  { class: 'ip', pattern: `(?<![\\w.])${OCTET}(?:\\.${OCTET}){3}(?:/\\d{1,2})?(?![\\w.]*\\d)` },
-  { class: 'mac', pattern: '\\b(?:[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{4}\\.[0-9a-f]{4}\\.[0-9a-f]{4})\\b', flags: 'i' },
-  {
-    class: 'interface',
-    pattern: '\\b(?:GigabitEthernet|TenGigabitEthernet|FastEthernet|Ethernet|Port-channel|Vlan|Loopback|Gi|Te|Fa|Eth|Po|Lo|ge-|xe-|et-|port)\\d+(?:[/.:]\\d+)*\\b',
-    flags: 'i',
-  },
-  { class: 'keyword', pattern: '\\b(?:up|enabled|established|connected|active)\\b', flags: 'i' },
-];
+/** Vendor-neutral fallback rules (see generic-rules.ts; identical to vendor-profiles/common.yaml). */
+export { GENERIC_RULES };
 
 export interface CompiledRule {
   cls: string;
   re: RegExp;
   style: HighlightStyle;
+  /** Capture group to colour (0 = the whole match). */
+  group: number;
 }
 
 export interface RuleError {
@@ -73,14 +100,28 @@ export function compileRules(rules: readonly HighlightRule[], styles: Readonly<R
       errors.push({ index, rule, message: `no style for class "${rule.class}"` });
       return;
     }
-    const flags = [...new Set(((rule.flags ?? '') + 'g').replace(/[gy]/g, '') + 'g')].join('');
+    const flags = [...new Set(((rule.flags ?? '') + 'g').replace(/[gyd]/g, '') + 'g')].join('');
+    const group = rule.group ?? 0;
     try {
-      const re = new RegExp(rule.pattern, flags);
+      // Group rules ask for match indices ("d") so the group span is exact; engines
+      // without it fall back to locating the group text inside the match.
+      let re: RegExp;
+      try {
+        re = new RegExp(rule.pattern, group ? flags + 'd' : flags);
+      } catch (e) {
+        if (!group) throw e;
+        re = new RegExp(rule.pattern, flags);
+      }
       if (re.test('')) {
         errors.push({ index, rule, message: 'pattern matches the empty string' });
         return;
       }
-      compiled.push({ cls: rule.class, re, style });
+      if (!Number.isInteger(group) || group < 0 || group > new RegExp(rule.pattern + '|').exec('')!.length - 1) {
+        errors.push({ index, rule, message: `group ${group} out of range` });
+        return;
+      }
+      re.lastIndex = 0;
+      compiled.push({ cls: rule.class, re, style, group });
     } catch (e) {
       errors.push({ index, rule, message: (e as Error).message });
     }
@@ -171,8 +212,10 @@ const CTRL = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/g;
 export interface HighlighterOptions {
   styles?: Readonly<Record<string, HighlightStyle>>;
   enabled?: boolean;
-  /** Delay before a held-back line tail is written (attach()). Default 12 ms. */
+  /** Idle time before a held-back line tail is written (attach()); each write re-arms it. Default 12 ms. */
   flushMs?: number;
+  /** Upper bound on how long a tail may be held while writes keep arriving. Default 60 ms. */
+  maxHoldMs?: number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (h: unknown) => void;
 }
@@ -272,7 +315,7 @@ class HighlighterImpl implements Highlighter {
     }
     this.out = '';
     this.feed(s);
-    if (this.pendLen > MAX_PENDING) this.emitPending();
+    if (this.pendLen > MAX_PENDING) this.emitPending(true);
     const o = this.out;
     this.out = '';
     return o;
@@ -280,7 +323,7 @@ class HighlighterImpl implements Highlighter {
 
   flush(all = false): string {
     this.out = '';
-    this.emitPending();
+    this.emitPending(true);
     if (all && this.ps !== P.Ground) {
       this.out += this.esc;
       this.esc = '';
@@ -295,6 +338,8 @@ class HighlighterImpl implements Highlighter {
     const setT = this.opts.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
     const clrT = this.opts.clearTimeout ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
     const delay = this.opts.flushMs ?? 12;
+    const cap = this.opts.maxHoldMs ?? 60;
+    let heldSince = 0;
     let timer: unknown = null;
     let disposed = false;
     const flushNow = () => {
@@ -312,7 +357,17 @@ class HighlighterImpl implements Highlighter {
         }
         const o = this.process(data);
         term.write(o, cb);
-        if (this.hasPending && this.pend.length && timer === null) timer = setT(flushNow, delay);
+        if (this.hasPending && this.pend.length) {
+          // Debounce: a tail is written once the stream pauses (or after maxHoldMs),
+          // so a token split across closely spaced frames is matched whole.
+          const now = Date.now();
+          if (timer === null) heldSince = now;
+          else clrT(timer);
+          timer = setT(flushNow, Math.max(0, Math.min(delay, heldSince + cap - now)));
+        } else if (timer !== null) {
+          clrT(timer); // nothing held any more: the next tail starts a fresh hold window
+          timer = null;
+        }
       },
       flush: flushNow,
       dispose: () => {
@@ -429,7 +484,7 @@ class HighlighterImpl implements Highlighter {
   }
 
   private breakLine(s: string): void {
-    this.emitPending();
+    this.emitPending(true);
     this.out += s;
     this.ctx = SENTINEL;
   }
@@ -445,14 +500,15 @@ class HighlighterImpl implements Highlighter {
     this.pend.push({ t: 'raw', s });
   }
 
-  private emitPending(): void {
+  /** `partial`: the line is not terminated, so group tokens touching its end may still grow. */
+  private emitPending(partial = false): void {
     const toks = this.pend;
     if (!toks.length) return;
     this.pend = [];
     this.pendLen = 0;
     let plain = '';
     for (const t of toks) if (t.t === 'text') plain += t.s;
-    const spans = plain && this.rules.length ? this.match(plain) : [];
+    const spans = plain && this.rules.length ? this.match(plain, partial) : [];
     let out = '';
     let pos = 0;
     let si = 0;
@@ -485,25 +541,40 @@ class HighlighterImpl implements Highlighter {
     this.ctx = ctx.length > MAX_CTX ? SENTINEL + ctx.slice(-MAX_CTX) : ctx;
   }
 
-  private match(plain: string): { s: number; e: number; r: number; style: HighlightStyle }[] {
+  private match(plain: string, partial: boolean): { s: number; e: number; r: number; style: HighlightStyle }[] {
     const hay = this.ctx + plain;
     const off = this.ctx.length;
     const spans: { s: number; e: number; r: number; style: HighlightStyle }[] = [];
     for (let r = 0; r < this.rules.length; r++) {
-      const { re, style } = this.rules[r]!;
-      re.lastIndex = off;
+      const { re, style, group } = this.rules[r]!;
+      // Whole-match rules only look at the new text; group rules re-scan the line
+      // (context before `off` is what makes `set <key>` / `^prompt verb` work when
+      // a line arrives in pieces) and keep spans that start in the new text.
+      re.lastIndex = group ? 0 : off;
       let m: RegExpExecArray | null;
       while ((m = re.exec(hay)) !== null) {
-        const len = m[0].length;
-        if (len === 0) {
+        let s0 = m.index;
+        let len = m[0].length;
+        if (group) {
+          const txt = m[group];
+          if (!txt) {
+            re.lastIndex = m.index + Math.max(len, 1);
+            continue;
+          }
+          const ind = (m as RegExpExecArray & { indices?: ([number, number] | undefined)[] }).indices?.[group];
+          s0 = ind ? ind[0] : m.index + m[0].indexOf(txt);
+          len = txt.length;
+          re.lastIndex = s0 + len; // resume right after the group: adjacent matches share the separator
+          if (s0 < off) continue;
+        } else if (len === 0) {
           re.lastIndex++;
           continue;
         }
-        spans.push({ s: m.index - off, e: m.index - off + len, r, style });
+        spans.push({ s: s0 - off, e: s0 - off + len, r, style });
         if (spans.length >= MAX_SPANS) break;
       }
     }
-    if (spans.length < 2) return spans;
+    if (spans.length < 2 && !partial) return spans;
     spans.sort((a, b) => a.s - b.s || a.r - b.r || b.e - a.e);
     const keep: typeof spans = [];
     let end = -1;
@@ -513,7 +584,15 @@ class HighlighterImpl implements Highlighter {
         end = sp.e;
       }
     }
-    return keep;
+    // Unterminated tail (timer flush, echo of typing): a group token that ends exactly at the
+    // end of the text may be continued by the next chunk; colouring half a token looks wrong
+    // and the rest can no longer be coloured, so leave it plain. Prompts are exempt (they end
+    // the line by definition and must show immediately).
+    if (!partial) return keep;
+    return keep.filter((sp) => {
+      const rule = this.rules[sp.r]!;
+      return !(rule.group && rule.cls !== 'prompt' && sp.e === plain.length);
+    });
   }
 
   private styled(text: string, style: HighlightStyle): string {

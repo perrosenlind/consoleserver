@@ -179,10 +179,10 @@ describe('highlighter', () => {
     expect(stripAnsi(out)).toBe('Router(config)# \r\n% Invalid input detected\r\nGi0/1 192.0.2.1/24 aa:bb:cc:dd:ee:ff up\r\nWarning: timeout\r\n');
     expect(out).toContain('\x1b[32;1mRouter(config)#\x1b[39;22m');
     expect(out).toContain(ERR('% Invalid input detected'));
-    expect(out).toContain(IP('192.0.2.1/24'));
+    expect(out).toContain('\x1b[35;1m192.0.2.1/24\x1b[39;22m');
     expect(out).toContain('\x1b[34maa:bb:cc:dd:ee:ff\x1b[39m');
     expect(out).toContain(IFACE('Gi0/1'));
-    expect(out).toContain('\x1b[33mWarning\x1b[39m');
+    expect(out).toContain('\x1b[33;1mWarning\x1b[39;22m');
     // not an IP: version strings
     expect(run(['v7.2.10.1234\r\n'], GENERIC_RULES)).toBe('v7.2.10.1234\r\n');
   });

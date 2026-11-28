@@ -1,10 +1,14 @@
-# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, named groups or lookaround; use `flags: i`).
+# `group: N` colours only capture group N (the rest is context). Generic rules in common.yaml follow these.
 rules:
-  - {class: prompt, pattern: '^[A-Za-z0-9][\w.-]*(\/(pri|sec)\/(act|stby))?(\(config[\w-]*\))?[#>]'}
-  - {class: error, pattern: '^\s*% ?(Invalid input detected|Incomplete command|Ambiguous command|Unknown command|Bad mask|Invalid|Error).*$'}
+  - {class: prompt, pattern: '^([A-Za-z0-9][\w.-]*(?:\/(?:pri|sec)\/(?:act|stby))?(?:\(config[\w-]*\))?[#>])'}
+  - {class: error, pattern: '^\s*% ?(?:Invalid input detected|Incomplete command|Ambiguous command|Unknown command|Bad mask|Invalid|Error|Access denied|Authorization failed|Command rejected|Unrecognized|Bad|Wrong).*$'}
   - {class: error, pattern: '^ERROR: .*$'}
-  - {class: warning, pattern: '^(WARNING|INFO): .*$'}
+  - {class: warning, pattern: '^(?:WARNING|INFO): .*$'}
   - {class: warning, pattern: '%[A-Z0-9_]+-[0-4]-[A-Z0-9_]+'}
-  - {class: interface, pattern: '\b(GigabitEthernet|TenGigabitEthernet|TwentyFiveGigE|FortyGigabitEthernet|HundredGigE|FastEthernet|Ethernet|Gi|Te|Fa|Fo|Hu|Twe|Eth|Et|Po|Port-channel|Vlan|Loopback|Lo|Tunnel|Tu|mgmt|Management)\d+(\/\d+)*(\.\d+)?\b'}
-  - {class: keyword, pattern: '^\s*(interface|router|ip|ipv6|vlan|hostname|line|access-list|route-map|class-map|policy-map|object-group|object|crypto|aaa|username|snmp-server|logging|ntp|spanning-tree|switchport|channel-group|no|shutdown|description|end|exit)\b'}
-  - {class: comment, pattern: '^!.*$'}
+  - {class: success, pattern: '\[OK\]'}
+  - {class: comment, pattern: '^\s*!.*$'}
+  - {class: section, pattern: '^(?:[A-Za-z0-9][\w.-]*(?:\/(?:pri|sec)\/(?:act|stby))?(?:\([^)]*\))?[#>] *)?\s*(?:router|address-family|vrf definition|vrf context|route-map|class-map(?: match-any| match-all)?|policy-map|ip access-list (?:extended|standard)|ipv6 access-list|line)\s+([A-Za-z0-9][\w.-]*(?: [\w.-]+)?)', group: 1}
+  - {class: keyword, pattern: '^(?:[A-Za-z0-9][\w.-]*(?:\/(?:pri|sec)\/(?:act|stby))?(?:\([^)]*\))?[#>] *)?\s*((?:no |default )?(?:interface|router|ip|ipv6|vlan|hostname|line|access-list|route-map|class-map|policy-map|object-group|object|crypto|aaa|username|snmp-server|logging|ntp|spanning-tree|switchport|channel-group|shutdown|description|end|exit|enable|disable|configure terminal|conf t|configure|show|copy|write|reload|ping|traceroute|clear|debug|undebug|terminal|service|banner|boot|vrf|address-family|neighbor|network|redistribute|permit|deny|remark|standby|vrrp|feature|vpc|mac address-table|errdisable))\b', group: 1}
+  - {class: interface, pattern: '\b(?:GigabitEthernet|TenGigabitEthernet|TwentyFiveGigE|FortyGigabitEthernet|HundredGigE|FastEthernet|Ethernet|Gi|Te|Fa|Fo|Hu|Twe|Eth|Et|Po|Port-channel|Vlan|Loopback|Lo|Tunnel|Tu|mgmt|Management|nve|BDI|Bundle-Ether|Serial|Dialer)\d+(?:\/\d+)*(?:\.\d+)?\b'}
+  - {class: disabled, pattern: '\b(?:err-disabled|notconnect|administratively down|disabled)\b'}
