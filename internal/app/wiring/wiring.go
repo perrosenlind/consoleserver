@@ -344,7 +344,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		Trigger: workflowapi.NewScheduleTrigger(s.Workflows, s.FlowStore.Workflows), Logger: log})
 	macroRunner := &macro.Runner{Broker: o.Broker, Approvals: approvalWaiter{approvals}, Logger: log}
 	if s.Flows, err = workflowapi.New(workflowapi.Deps{Engine: s.Workflows, Workflows: s.FlowStore.Workflows,
-		Macros: s.FlowStore.Macros, MacroRunner: macroRunner, Scheduler: s.Scheduler, Authz: o.Authz, Logger: log,
+		Macros: s.FlowStore.Macros, MacroRunner: macroRunner, Scheduler: s.Scheduler, Runs: s.FlowStore.Runs, Authz: o.Authz, Logger: log,
 		Risk: riskapi.NewWorkflowRisk(s.Risk), SessionVendor: sessionVendor(s.Stores.Adapters, s.Stores.Devices, o.Broker)}); err != nil {
 		return nil, fmt.Errorf("workflow api: %w", err)
 	}
