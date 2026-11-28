@@ -16,7 +16,16 @@ type AnyComponent = ComponentType<any>;
 export type FeatureModule = { default?: AnyComponent; [name: string]: unknown };
 export type FeatureLoaders = Record<string, () => Promise<FeatureModule>>;
 
-const LOADERS: FeatureLoaders = import.meta.glob<FeatureModule>('../features/*/index.tsx');
+const LOADERS: FeatureLoaders = import.meta.glob<FeatureModule>(['../features/*/index.tsx', '../features/workflow-editor/WorkflowEditorPage.tsx']);
+
+/** Features whose page is not the default export of index.tsx. */
+export const FEATURE_ENTRIES: Record<string, { path: string; name: string }> = {
+  'workflow-editor': { path: '../features/workflow-editor/WorkflowEditorPage.tsx', name: 'WorkflowEditorPage' },
+};
+
+export function featureEntry(name: string): { path: string; name: string } {
+  return FEATURE_ENTRIES[name] ?? { path: featurePath(name), name: 'default' };
+}
 
 /** Shell widgets, loaded from their own files so the full feature pages stay out of the shell chunk. */
 export const SHELL_LOADERS: FeatureLoaders = import.meta.glob<FeatureModule>([
@@ -29,7 +38,7 @@ export function featurePath(name: string): string {
 }
 
 export function featureLoader(name: string, loaders: FeatureLoaders = LOADERS): (() => Promise<FeatureModule>) | undefined {
-  return loaders[featurePath(name)];
+  return loaders[featureEntry(name).path];
 }
 
 export function featureAvailable(name: string | undefined, loaders: FeatureLoaders = LOADERS): boolean {
@@ -87,7 +96,8 @@ export interface FeatureViewProps {
 
 export function FeatureView({ view, loaders = LOADERS, props, fallback }: FeatureViewProps) {
   const name = view.feature ?? view.id;
-  const st = useLazyComponent(featurePath(name) + '#default', featureLoader(name, loaders), 'default');
+  const entry = featureEntry(name);
+  const st = useLazyComponent(`${entry.path}#${entry.name}`, featureLoader(name, loaders), entry.name);
   switch (st.kind) {
     case 'ready':
       return <st.C {...props} />;

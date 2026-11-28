@@ -296,7 +296,7 @@ export function createWifiMock(now: () => number = Date.now) {
     apply();
     const t = { id: nid('tx-'), expires_at: iso(90_000), interface: iface, snapshot };
     txns.set(t.id, t);
-    return { status: 202, body: { transaction: { id: t.id, expires_at: t.expires_at, interface: iface } } };
+    return { status: 202, body: { applied: true, pending: true, transaction: { id: t.id, kind: 'wifi', expires_at: t.expires_at, interface: iface } } };
   }
   function expire() {
     for (const t of txns.values()) {
@@ -348,7 +348,7 @@ export function createWifiMock(now: () => number = Date.now) {
     expire();
     const seg = path.split('/').filter(Boolean).map(decodeURIComponent);
     if (seg[0] === 'network' && seg[1] === 'transactions') {
-      if (seg.length === 2 && method === 'GET') return { status: 200, body: { items: [...txns.values()].map(({ snapshot: _s, ...t }) => t) } };
+      if (seg.length === 2 && method === 'GET') return { status: 200, body: { items: [...txns.values()].map(({ snapshot: _s, ...t }) => ({ ...t, kind: 'wifi', state: 'pending' })) } };
       const t = txns.get(seg[2] ?? '');
       if (!t) return err(404, 'not_found', 'transaction not found or already expired');
       if (method === 'POST' && seg[3] === 'confirm') {
@@ -448,9 +448,11 @@ export function createWifiMock(now: () => number = Date.now) {
       return { status: 200, body: { created: created.length, profiles: created, errors } };
     }
     if (sub[1] === 'order' && method === 'PUT') {
+      // Every csd-managed profile exactly once; external (netplan / other NM) profiles are not orderable.
       const ids = (b.ids as string[] | undefined) ?? [];
-      if (ids.length !== profiles.length || !ids.every((id) => profiles.some((p) => p.id === id))) return err(400, 'invalid_argument', 'ids must list every profile once');
-      ids.forEach((id, i) => (profiles.find((p) => p.id === id)!.priority = (ids.length - i) * 10));
+      const own = profiles.filter((p) => p.csd_managed);
+      if (ids.length !== own.length || new Set(ids).size !== ids.length || !ids.every((id) => own.some((p) => p.id === id))) return err(400, 'invalid_argument', 'ids must list every csd profile exactly once');
+      ids.forEach((id, i) => (own.find((p) => p.id === id)!.priority = (ids.length - i) * 10));
       return { status: 200, body: { ids } };
     }
     const p = profiles.find((x) => x.id === sub[1]);
@@ -477,6 +479,13 @@ export function createWifiMock(now: () => number = Date.now) {
         p.active = true;
         p.signal = scan.find((s) => s.ssid === p.ssid)?.signal ?? -70;
         return p;
+      });
+    }
+    if (method === 'POST' && sub[2] === 'adopt') {
+      if (p.csd_managed) return err(409, 'conflict', 'profile is already managed by csd');
+      return guard(p.interface, risky, () => {
+        p.csd_managed = true;
+        return { applied: true, pending: false, profile: p };
       });
     }
     if (method === 'POST' && sub[2] === 'disconnect') {

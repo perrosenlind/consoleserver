@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resetAll } from '../test/fakes';
-import { clearFeatureCache, featureAvailable, featureLoader, featurePath, FeatureView, LazySlot, SHELL_LOADERS, type FeatureLoaders } from './FeatureView';
+import { clearFeatureCache, featureAvailable, featureEntry, featureLoader, featurePath, FeatureView, LazySlot, SHELL_LOADERS, type FeatureLoaders } from './FeatureView';
 import { viewById } from './registry';
 
 beforeEach(() => {
@@ -88,6 +88,22 @@ describe('FeatureView', () => {
     expect(container.textContent).toBe('');
     // the shell globs point at real files
     expect(Object.keys(SHELL_LOADERS).sort()).toEqual(['../features/policy/ApprovalBadge.tsx', '../features/settings/pending.tsx']);
+  });
+
+  it('loads named page exports (workflow editor) from their own file', () => {
+    expect(featureEntry('workflow-editor')).toEqual({ path: '../features/workflow-editor/WorkflowEditorPage.tsx', name: 'WorkflowEditorPage' });
+    expect(featureEntry('files')).toEqual({ path: featurePath('files'), name: 'default' });
+    expect(featureAvailable('workflow-editor')).toBe(true);
+  });
+
+  it('mounts the workflow editor for #/workflows and its Macros tab for #/macros', async () => {
+    const Page = ({ initialTab }: { initialTab?: string }) => <p>wf tab={initialTab ?? 'workflows'}</p>;
+    const loaders: FeatureLoaders = { [featureEntry('workflow-editor').path]: async () => ({ WorkflowEditorPage: Page }) };
+    render(<FeatureView view={viewById('workflows')!} loaders={loaders} />);
+    expect(await screen.findByText('wf tab=workflows')).toBeTruthy();
+    cleanup();
+    render(<FeatureView view={viewById('macros')!} props={{ initialTab: 'macros' }} loaders={loaders} />);
+    expect(await screen.findByText('wf tab=macros')).toBeTruthy();
   });
 
   it('uses the real glob by default (no feature modules required)', () => {

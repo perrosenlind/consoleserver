@@ -65,7 +65,8 @@ src/
                 registry.ts (sidebar + hash aliases), FeatureView.tsx (lazy feature mount),
                 Placeholder.tsx (later milestones, e.g. Captures)
   features/     feature pages built separately: configs, files, network, ops, policy,
-                settings (present), workflow-editor (not yet). Each `features/<name>/index.tsx`
+                settings, workflow-editor (its page is the named export WorkflowEditorPage
+                in WorkflowEditorPage.tsx; see FEATURE_ENTRIES in FeatureView.tsx). Each `features/<name>/index.tsx`
                 default-exports its page; FeatureView finds them with `import.meta.glob`, so a
                 missing page shows a placeholder and each present one is its own lazy chunk.
                 `features/terminal-plus` is a library for terminal panes (index.ts), not a page
@@ -101,7 +102,8 @@ mock/           dev-only fake backend (Vite plugin)
 - **Feature routes.** View ids are the feature names (`#/files`, `#/network`, `#/ops`, …).
   `approvals` (`#/approvals`, the id features link to) renders the Policy page on its Approvals
   tab (`VIEW_PROPS` passes `initialTab`). `settings` renders the Settings feature, falling back to
-  the built-in page when the module is absent. `#/macros` and `#/workflows` map to `workflow-editor`.
+  the built-in page when the module is absent. `#/workflows` opens the workflow editor (alias `#/workflow-editor`); `#/macros` opens it on its
+  Macros tab.
 - **Shell widgets.** `<ApprovalBadge/>` (top bar) and `<PendingChangesBanner/>` (under the
   broadcast banner, on every view) load lazily from their own files via `LazySlot`. The banner is
   re-checked on every navigation, so it also appears after reloading on a new listener address.

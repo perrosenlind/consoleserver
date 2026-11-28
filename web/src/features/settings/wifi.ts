@@ -90,6 +90,12 @@ export interface Transaction {
   id: string;
   expires_at: string;
   interface?: string;
+  /** /network/transactions lists interface and Wi-Fi transactions together. */
+  kind?: 'iface' | 'wifi' | string;
+  /** Interface transactions carry `deadline` instead of `expires_at`. */
+  deadline?: string;
+  description?: string;
+  state?: string;
 }
 
 export interface ApProfile {
@@ -142,6 +148,8 @@ export const wifiApi = {
   remove: (id: string) => api().del<WriteResult<void>>(`${W}/profiles/${enc(id)}`),
   connect: (id: string) => post<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}/connect`, {}),
   disconnect: (id: string) => post<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}/disconnect`, {}),
+  /** Take over a connection csd does not manage yet (netplan / other NetworkManager profile). Ids are NM UUIDs. */
+  adopt: (id: string) => post<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}/adopt`, {}),
   order: (ids: string[]) => put<WriteResult<{ ids: string[] }>>(`${W}/profiles/order`, { ids }),
   bulk: (profiles: WifiProfileInput[]) => post<{ created?: number; profiles?: WifiProfile[]; errors?: { index: number; error: string }[] }>(`${W}/profiles/bulk`, { profiles }),
   roaming: () => get<RoamingConfig>(`${W}/roaming`),
@@ -170,6 +178,18 @@ export function signalBars(s: number | undefined): number {
   if (s === undefined || Number.isNaN(s)) return 0;
   if (s < 0) return s >= -55 ? 4 : s >= -65 ? 3 : s >= -75 ? 2 : s >= -85 ? 1 : 0;
   return Math.max(0, Math.min(4, Math.ceil(s / 25)));
+}
+
+/** The order endpoint wants every csd-managed profile exactly once (and nothing else). */
+export function orderIds(ordered: WifiProfile[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of ordered) {
+    if (p.csd_managed === false || seen.has(p.id)) continue;
+    seen.add(p.id);
+    out.push(p.id);
+  }
+  return out;
 }
 
 export function byPriority(ps: WifiProfile[]): WifiProfile[] {

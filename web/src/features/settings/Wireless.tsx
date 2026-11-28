@@ -29,6 +29,7 @@ import {
   signalBars,
   toInput,
   txnOf,
+  orderIds,
   validateAp,
   validateProfile,
   roamingServeUi,
@@ -347,7 +348,7 @@ export function WirelessTab() {
     const before = mgmtIface ? winners.get(mgmtIface) : undefined;
     const after = mgmtIface ? wouldConnect(next, inRange).get(mgmtIface) : undefined;
     const mayDrop = !!mgmtIface && before !== after && profiles.data.some((p) => isActiveManagement(p));
-    const ids = next.map((p) => p.id);
+    const ids = orderIds(next);
     profiles.set(next.map((p, i) => ({ ...p, priority: (next.length - i) * 10 })));
     const ok = await guarded('Reorder networks', mayDrop, () => wifiApi.order(ids));
     await profiles.reload();
@@ -380,6 +381,12 @@ export function WirelessTab() {
   };
   const disconnect = async (p: WifiProfile) => {
     if (await guarded(`Disconnect ${p.ssid}`, isActiveManagement(p), () => wifiApi.disconnect(p.id))) await reloadAll();
+  };
+  const adopt = async (p: WifiProfile) => {
+    if (await guarded(`Adopt ${p.ssid}`, false, () => wifiApi.adopt(p.id))) {
+      toast(`${p.ssid} is now managed by csd`, 'success');
+      await reloadAll();
+    }
   };
   const toggleAuto = async (p: WifiProfile, v: boolean) => {
     if (await guarded(`${v ? 'Enable' : 'Disable'} autoconnect for ${p.ssid}`, isActiveManagement(p), () => wifiApi.update(p.id, { ...toInput(p), autoconnect: v }))) await profiles.reload();
@@ -446,10 +453,10 @@ export function WirelessTab() {
                       ⋮⋮
                     </span>{' '}
                     {i + 1}
-                    <button class="icon-btn" aria-label={`Move ${p.ssid} up`} disabled={i === 0} onClick={() => reorder(i, i - 1)}>
+                    <button class="icon-btn" aria-label={`Move ${p.ssid} up`} disabled={i === 0 || p.csd_managed === false} onClick={() => reorder(i, i - 1)}>
                       ↑
                     </button>
-                    <button class="icon-btn" aria-label={`Move ${p.ssid} down`} disabled={i === ordered.length - 1} onClick={() => reorder(i, i + 1)}>
+                    <button class="icon-btn" aria-label={`Move ${p.ssid} down`} disabled={i === ordered.length - 1 || p.csd_managed === false} onClick={() => reorder(i, i + 1)}>
                       ↓
                     </button>
                   </td>
@@ -483,6 +490,11 @@ export function WirelessTab() {
                     <Toggle checked={p.autoconnect} disabled={ro} label={`Autoconnect ${p.ssid}`} onChange={(v) => toggleAuto(p, v)} />
                   </td>
                   <td class="actions nowrap">
+                    {p.csd_managed === false && (
+                      <button class="btn btn-xs btn-primary" aria-label={`Adopt ${p.ssid}`} title="Managed outside csd (netplan / NetworkManager): read-only until adopted" onClick={() => adopt(p)}>
+                        Adopt
+                      </button>
+                    )}
                     {p.active ? (
                       <button class="btn btn-xs" onClick={() => disconnect(p)}>
                         Disconnect

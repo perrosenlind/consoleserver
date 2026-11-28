@@ -25,7 +25,7 @@ export const VIEWS: ViewDef[] = [
   { id: 'workspaces', label: 'Workspaces', icon: 'layers', section: 'console' },
   { id: 'devices', label: 'Devices & Groups', icon: 'device', section: 'inventory' },
   { id: 'usb', label: 'USB Topology', icon: 'usb', section: 'inventory' },
-  { id: 'workflow-editor', label: 'Workflows', icon: 'flow', section: 'tools', feature: 'workflow-editor', blurb: 'Multi-step automation with expectations, approvals and rollback (§37).' },
+  { id: 'workflows', label: 'Workflows', icon: 'flow', section: 'tools', feature: 'workflow-editor', blurb: 'Multi-step automation with expectations, approvals and rollback (§37).' },
   { id: 'network', label: 'Network', icon: 'network', section: 'tools', feature: 'network', blurb: 'Interfaces, DHCP, DNS, NAT, Wi-Fi AP, NTP, syslog and network tools (§46–54).' },
   { id: 'configs', label: 'Config Management', icon: 'edit', section: 'tools', feature: 'configs', blurb: 'Capture, history, diff and staged deploy of device configurations (§62–66).' },
   { id: 'files', label: 'Files', icon: 'folder', section: 'tools', feature: 'files', blurb: 'Firmware, configs and exports; editor, diff and TFTP/SCP/HTTP services (§57–61).' },
@@ -44,13 +44,14 @@ export const VIEWS: ViewDef[] = [
  */
 export const VIEW_ALIASES: Record<string, string> = {
   approvals: 'policy',
-  macros: 'workflow-editor',
-  workflows: 'workflow-editor',
+  macros: 'workflows',
+  'workflow-editor': 'workflows',
 };
 
 /** Props passed to a feature page when opened through a given id (deep links). */
 export const VIEW_PROPS: Record<string, Record<string, unknown>> = {
   approvals: { initialTab: 'approvals' },
+  macros: { initialTab: 'macros' },
 };
 
 export function resolveViewId(id: string): string {
