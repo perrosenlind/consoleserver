@@ -196,8 +196,8 @@ func (r *MemDeviceRepo) CreateDevice(_ context.Context, d contracts.Device) (con
 
 func (r *MemDeviceRepo) UpdateDevice(_ context.Context, id string, p DevicePatch) (contracts.Device, error) {
 	d, err := r.t.update(id, func(d *contracts.Device) error {
-		if p.Name != nil {
-			d.Name = *p.Name
+		if err := p.ApplyName(d); err != nil {
+			return err
 		}
 		if p.Groups != nil {
 			d.Groups = slices.Clone(*p.Groups)

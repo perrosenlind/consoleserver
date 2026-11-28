@@ -9,7 +9,8 @@ import { fakeCreateTerminal, FakeStream, lastTerm, resetAll, session, sessionRou
 import { DialogHost, dialogs } from '../ui/dialogs';
 import { textToBytes } from '../util/base64';
 import { TermController, type ControllerDeps } from './controller';
-import { attachPlus, openCliLibrary, openLogExport, openLogSearch, openReplay, PlusOverlay, plusPrefs, setPlusPrefs } from './plus';
+import { liveVendors } from './identity';
+import { attachPlus, VENDOR_POLL_MS, openCliLibrary, openLogExport, openLogSearch, openReplay, PlusOverlay, plusPrefs, setPlusPrefs } from './plus';
 import { getController } from './registry';
 import { loadPlus, TerminalPane } from './TerminalPane';
 
@@ -103,6 +104,57 @@ describe('attachPlus', () => {
     p.dispose();
     term.emit.data!('x');
     expect(term.keyHandler!(new KeyboardEvent('keydown', { key: 'Tab' }))).toBe(true);
+    c.dispose();
+  });
+
+  it('re-reads the vendor while visible: a renamed device updates hostname, a new vendor reloads rules', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    let v: Record<string, unknown> = { session_id: 's1', vendor: 'fortinet', platform: 'fortigate', hostname: 'DC-FW01', last_seen: '2026-03-04T05:06:07Z' };
+    let fail = false;
+    be.on('GET', '/sessions/s1/vendor', () => {
+      if (fail) throw new Error('boom');
+      return v;
+    });
+    be.on('GET', '/vendors/fortinet/highlight', () => ({ vendor: 'fortinet', rules: [{ class: 'error', pattern: 'fortirule' }] }));
+    be.on('GET', '/vendors/cisco/highlight', () => ({ vendor: 'cisco', rules: [{ class: 'error', pattern: 'ciscorule' }] }));
+    const { c } = makeCtl();
+    const p = attachPlus(c, { send: () => {} });
+    await vi.waitFor(() => expect(p.vendor.value?.hostname).toBe('DC-FW01'));
+    expect(liveVendors.value['s1']?.hostname).toBe('DC-FW01');
+    const polls = () => be.calls.filter((x) => x.path === '/sessions/s1/vendor').length;
+    const n0 = polls();
+    // hidden pane: no request
+    const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    await vi.advanceTimersByTimeAsync(VENDOR_POLL_MS);
+    expect(polls()).toBe(n0);
+    vis.mockReturnValue('visible');
+    // same vendor, new hostname: shown live, rules untouched
+    v = { ...v, hostname: 'DC-FW02' };
+    const hl = vi.spyOn(p.highlighter, 'setRules');
+    await vi.advanceTimersByTimeAsync(VENDOR_POLL_MS);
+    await vi.waitFor(() => expect(p.vendor.value?.hostname).toBe('DC-FW02'));
+    expect(liveVendors.value['s1']?.hostname).toBe('DC-FW02');
+    expect(hl).not.toHaveBeenCalled();
+    // errors keep the last value
+    fail = true;
+    await vi.advanceTimersByTimeAsync(VENDOR_POLL_MS);
+    expect(p.vendor.value?.hostname).toBe('DC-FW02');
+    fail = false;
+    // a different vendor reloads highlight rules
+    v = { session_id: 's1', vendor: 'cisco', hostname: 'SW-LAB-A' };
+    await vi.advanceTimersByTimeAsync(VENDOR_POLL_MS);
+    await vi.waitFor(() => expect(p.vendor.value?.vendor).toBe('cisco'));
+    await vi.waitFor(() => expect(hl).toHaveBeenCalled());
+    // equipment no longer identified
+    v = { session_id: 's1' };
+    await vi.advanceTimersByTimeAsync(VENDOR_POLL_MS);
+    await vi.waitFor(() => expect(p.vendor.value).toBeNull());
+    expect(liveVendors.value['s1']).toBeUndefined();
+    p.dispose();
+    const n1 = polls();
+    await vi.advanceTimersByTimeAsync(VENDOR_POLL_MS * 2);
+    expect(polls()).toBe(n1);
+    vis.mockRestore();
     c.dispose();
   });
 

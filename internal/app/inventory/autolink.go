@@ -187,7 +187,7 @@ func (s *Service) autoLink(ctx context.Context, w *watcher, res vendor.Fingerpri
 		}
 		names := []string{name, name + " (" + label + ")"}
 		for _, n := range names {
-			nd := contracts.Device{Name: n}
+			nd := contracts.Device{Name: n, NameSource: contracts.NameSourceAuto}
 			if err := s.o.Catalog.Create(ctx, &nd); err != nil {
 				log.Debug("inventory: auto-link: create device", "name", n, "err", err)
 				continue
@@ -203,6 +203,7 @@ func (s *Service) autoLink(ctx context.Context, w *watcher, res vendor.Fingerpri
 		log.Warn("inventory: auto-link: link device", "device", dev.ID, "err", err)
 		return
 	}
+	s.recordAutoLink(ctx, ad.ID, dev.ID)
 	w.setDevice(dev.ID, dev.Inventory)
 	ev := contracts.Event{
 		Severity: "info", Category: EventCategory, Type: EventDeviceCreated,

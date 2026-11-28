@@ -24,6 +24,7 @@ import { api, services } from '../state/services';
 import { effectiveTimeZone } from '../state/settings';
 import { openDialog } from '../ui/dialogs';
 import type { TermController } from './controller';
+import { liveVendors } from './identity';
 
 const KEY = 'csd.termplus';
 
@@ -72,6 +73,9 @@ export interface AttachOptions {
   tpApi?: TerminalPlusApi;
 }
 
+/** How often a visible pane re-reads the live vendor/hostname of its session. */
+export const VENDOR_POLL_MS = 10_000;
+
 /** Wire highlighter + command assist into one pane's controller. */
 export function attachPlus(ctl: TermController, o: AttachOptions): PanePlus {
   const tpApi = o.tpApi ?? new TerminalPlusApi(api());
@@ -94,14 +98,41 @@ export function attachPlus(ctl: TermController, o: AttachOptions): PanePlus {
   ctl.setKeyHook((e) => assist.handleKey(e));
   const vendor = signal<SessionVendor | null>(null);
   let disposed = false;
+  const publish = (v: SessionVendor | null) => {
+    const { [ctl.sessionId]: _old, ...rest } = liveVendors.value;
+    if (v) rest[ctl.sessionId] = v;
+    if (JSON.stringify(rest) !== JSON.stringify(liveVendors.value)) liveVendors.value = rest;
+  };
+  const apply = async (v: SessionVendor | null, force = false) => {
+    const changed = force || vendor.value?.vendor !== v?.vendor || vendor.value?.platform !== v?.platform;
+    if (JSON.stringify(vendor.value) !== JSON.stringify(v)) vendor.value = v;
+    publish(v);
+    if (changed) {
+      assist.setVendor(v);
+      const rules = await loadHighlightRules(tpApi, v?.vendor);
+      if (!disposed) highlighter.setRules(rules);
+    }
+  };
   void (async () => {
     const v = await loadSessionVendor(tpApi, ctl.sessionId);
     if (disposed) return;
-    vendor.value = v;
-    assist.setVendor(v);
-    const rules = await loadHighlightRules(tpApi, v?.vendor);
-    if (!disposed) highlighter.setRules(rules);
+    await apply(v, true);
   })();
+  // Identification is perpetual on the server (renames, resets, swapped equipment):
+  // refresh while this pane is visible.
+  const poll = setInterval(() => {
+    if (disposed || document.visibilityState === 'hidden') return;
+    void (async () => {
+      let v: SessionVendor | null;
+      try {
+        const r = await tpApi.sessionVendor(ctl.sessionId);
+        v = r?.vendor ? r : null;
+      } catch {
+        return; // keep what we have
+      }
+      if (!disposed) await apply(v);
+    })();
+  }, VENDOR_POLL_MS);
   return {
     api: tpApi,
     assist,
@@ -118,6 +149,8 @@ export function attachPlus(ctl: TermController, o: AttachOptions): PanePlus {
     dispose() {
       if (disposed) return;
       disposed = true;
+      clearInterval(poll);
+      publish(null);
       untap();
       unwatch();
       ctl.setKeyHook(null);

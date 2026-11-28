@@ -195,6 +195,8 @@ export const INVENTORY_KEYS = [
 export interface Device {
   id: string;
   name: string;
+  /** auto: name follows the fingerprinted hostname; user: chosen by a user (default). */
+  name_source?: 'auto' | 'user';
   /** Group ids (contracts.Device.Groups). Older data may hold names; the UI accepts both. */
   groups?: string[];
   inventory: DeviceInventory;

@@ -1,13 +1,19 @@
 // Who a terminal is: "<adapter> · <device>" (device name from the devices table,
 // else the fingerprinted hostname), plus a tooltip with the full picture.
 
+import { signal } from '@preact/signals';
 import type { Adapter, Device, Session } from '../api/types';
 import { formatSerial } from '../util/format';
+
+/** Live vendor/hostname per session id, kept fresh by the panes and read by the tab strip. */
+export const liveVendors = signal<Record<string, VendorInfo>>({});
 
 export interface VendorInfo {
   vendor?: string;
   platform?: string;
   hostname?: string;
+  /** ISO time the equipment was last observed. */
+  last_seen?: string;
 }
 
 export interface Identity {
@@ -34,7 +40,9 @@ export function identityOf(
   if (d) lines.push(`Device: ${d.name}`);
   const vp = [vendor?.vendor, vendor?.platform].filter(Boolean).join(' / ');
   if (vp) lines.push(`Vendor/platform: ${vp}`);
-  if (vendor?.hostname && vendor.hostname !== d?.name) lines.push(`Hostname: ${vendor.hostname}`);
+  if (vendor?.hostname) lines.push(`Hostname: ${vendor.hostname}`);
+  const seen = vendor?.last_seen ? new Date(vendor.last_seen) : null;
+  if (seen && !Number.isNaN(seen.getTime())) lines.push(`Last seen: ${seen.toLocaleString()}`);
   const live = s.settings ?? undefined;
   if (live) lines.push(`Serial (live): ${formatSerial(live)}`);
   else if (a) lines.push(`Serial (default): ${formatSerial(a.settings)}`);
@@ -54,10 +62,11 @@ export function tabLabel(
   sessions: Map<string, Session>,
   ads: Map<string, Adapter>,
   devs: Map<string, Device>,
+  vendors?: Record<string, VendorInfo | null | undefined>,
 ): { text: string; tooltip: string } {
   const ids = panes.flatMap((p) => {
     const s = p.sessionId ? sessions.get(p.sessionId) : undefined;
-    return s ? [identityOf(s, ads, devs)] : [];
+    return s ? [identityOf(s, ads, devs, vendors?.[s.id])] : [];
   });
   if (ids.length === 0) return { text: title, tooltip: '' };
   const tooltip = ids.map((i) => i.tooltip).join('\n---\n');

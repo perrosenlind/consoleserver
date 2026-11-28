@@ -658,6 +658,7 @@ components:
       properties:
         id: { type: string, readOnly: true }
         name: { type: string, minLength: 1, maxLength: 64 }
+        name_source: { type: string, enum: [auto, user], description: "auto = name derived from the fingerprinted hostname and follows it; user = chosen by a user (default)" }
         groups: { type: array, maxItems: 64, items: { type: string } }
         inventory: { $ref: "#/components/schemas/DeviceInventory" }
         labels: { type: object, additionalProperties: { type: string, maxLength: 256 } }
@@ -666,6 +667,7 @@ components:
       additionalProperties: false
       properties:
         name: { type: string, minLength: 1, maxLength: 64 }
+        name_source: { type: string, enum: [auto, user], description: "A changed name sets user unless given explicitly" }
         groups: { type: array, items: { type: string } }
         inventory: { $ref: "#/components/schemas/DeviceInventory" }
         labels: { type: object, additionalProperties: { type: string } }

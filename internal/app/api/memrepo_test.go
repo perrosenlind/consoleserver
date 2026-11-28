@@ -79,6 +79,24 @@ func TestMemRepos(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Name source: a changed name becomes user-chosen, an explicit value wins, junk is rejected.
+	ad, _ := dr.CreateDevice(ctx, contracts.Device{Name: "auto-1", NameSource: contracts.NameSourceAuto})
+	if up, err := dr.UpdateDevice(ctx, ad.ID, DevicePatch{Labels: &map[string]string{"k": "v"}}); err != nil || up.NameSource != contracts.NameSourceAuto {
+		t.Fatalf("label patch changed name source: %+v %v", up, err)
+	}
+	if up, err := dr.UpdateDevice(ctx, ad.ID, DevicePatch{Name: ptrOf("auto-1")}); err != nil || up.NameSource != contracts.NameSourceAuto {
+		t.Fatalf("same name changed name source: %+v %v", up, err)
+	}
+	if up, err := dr.UpdateDevice(ctx, ad.ID, DevicePatch{Name: ptrOf("renamed")}); err != nil || up.NameSource != contracts.NameSourceUser {
+		t.Fatalf("rename: %+v %v", up, err)
+	}
+	if up, err := dr.UpdateDevice(ctx, ad.ID, DevicePatch{NameSource: ptrOf("auto")}); err != nil || up.NameSource != contracts.NameSourceAuto {
+		t.Fatalf("explicit: %+v %v", up, err)
+	}
+	if _, err := dr.UpdateDevice(ctx, ad.ID, DevicePatch{NameSource: ptrOf("bogus")}); code(err) != contracts.ErrInvalid {
+		t.Fatal(err)
+	}
+
 	gr := NewMemGroupRepo()
 	g, _ := gr.CreateGroup(ctx, contracts.DeviceGroup{Name: "G"})
 	if _, err := gr.CreateGroup(ctx, contracts.DeviceGroup{ID: g.ID, Name: "Other"}); code(err) != contracts.ErrConflict {
@@ -111,3 +129,5 @@ func TestMemRepos(t *testing.T) {
 		t.Fatal("default")
 	}
 }
+
+func ptrOf[T any](v T) *T { return &v }

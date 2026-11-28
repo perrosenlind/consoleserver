@@ -145,8 +145,8 @@ func (r *DeviceRepo) UpdateDevice(ctx context.Context, id string, p api.DevicePa
 		return contracts.Device{}, err
 	}
 	dv.Groups = nil // nil keeps membership in db.DeviceRepo.Update
-	if p.Name != nil {
-		dv.Name = *p.Name
+	if err := p.ApplyName(&dv); err != nil {
+		return contracts.Device{}, err
 	}
 	if p.Groups != nil {
 		dv.Groups = append([]string{}, *p.Groups...) // non-nil, even when empty

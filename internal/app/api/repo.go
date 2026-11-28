@@ -49,6 +49,26 @@ type DevicePatch struct {
 	Groups    *[]string                  `json:"groups,omitempty"`
 	Inventory *contracts.DeviceInventory `json:"inventory,omitempty"`
 	Labels    *map[string]string         `json:"labels,omitempty"`
+	// NameSource may set "auto" or "user" explicitly; otherwise a changed Name
+	// marks the name as user-chosen (it then no longer follows the hostname).
+	NameSource *string `json:"name_source,omitempty"`
+}
+
+// ApplyName sets d.Name (and d.NameSource) from the patch.
+func (p DevicePatch) ApplyName(d *contracts.Device) error {
+	if p.NameSource != nil && *p.NameSource != contracts.NameSourceAuto && *p.NameSource != contracts.NameSourceUser {
+		return contracts.Errf(contracts.ErrInvalid, "name_source must be auto or user")
+	}
+	if p.Name != nil {
+		if *p.Name != d.Name {
+			d.NameSource = contracts.NameSourceUser
+		}
+		d.Name = *p.Name
+	}
+	if p.NameSource != nil {
+		d.NameSource = *p.NameSource
+	}
+	return nil
 }
 
 // DeviceRepo stores devices.

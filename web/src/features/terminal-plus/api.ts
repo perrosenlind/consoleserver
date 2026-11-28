@@ -71,6 +71,8 @@ export interface SessionVendor {
   hostname?: string;
   confidence?: number;
   source?: 'fingerprint' | 'manual' | (string & {});
+  /** When the equipment was last observed (ISO time). */
+  last_seen?: string;
 }
 
 // ---- log search ------------------------------------------------------------
