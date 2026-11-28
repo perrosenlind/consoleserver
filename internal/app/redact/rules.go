@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"sort"
@@ -71,6 +72,28 @@ type rule struct {
 	re    *regexp.Regexp
 	group bool // mask capture group 1 instead of the whole match
 	scope scope
+	// Prefilter (built-in rules only): the rule can only match on a line
+	// whose ASCII-lowercased text contains one of needles. A rule without
+	// needles always runs on the whole input.
+	needles   []string
+	lineLocal bool // matches never span '\n'
+}
+
+// builtinPrefilter maps built-in rule ids to their prefilter needles. All
+// built-ins except PEM are line-local.
+var builtinPrefilter = map[string][]string{
+	"builtin.keyword":      secretKeywords,
+	"builtin.keyword-tab":  {"\t"},
+	"builtin.json":         {`"`},
+	"builtin.bearer":       {"bearer"},
+	"builtin.basic-auth":   {"authorization"},
+	"builtin.aws-key-id":   {"akia", "asia", "agpa", "aida", "aroa", "anpa", "anva", "aipa"},
+	"builtin.aws-secret":   {"secret"},
+	"builtin.pem":          {"private key-----"},
+	"builtin.url-userinfo": {"://"},
+	"builtin.plaintext":    {"plain", "clear"},
+	"builtin.snmpv3-auth":  {"auth"},
+	"builtin.snmpv3-priv":  {"priv"},
 }
 
 // Options configures a RuleSet.
@@ -123,7 +146,7 @@ func DefaultRules() []contracts.RedactionRule {
 	kw := strings.Join(secretKeywords, "|")
 	rules := []contracts.RedactionRule{
 		{ID: "builtin.keyword", Name: "secret keyword value",
-			Pattern: `(?i)\b(?:[a-z0-9]+[_-])*(?:` + kw + `)\b(?:[\t ]+|[\t ]*[=:][\t ]*)(?:` + qualifiers + `[\t ]+){0,2}` + value},
+			Pattern: `(?i)(?:\b|_)(?:` + kw + `)\b(?:[\t ]+|[\t ]*[=:][\t ]*)(?:` + qualifiers + `[\t ]+){0,2}` + value},
 		{ID: "builtin.keyword-tab", Name: "TAB-completed secret keyword",
 			Pattern: `(?i)\b(?:` + tabPrefixes() + `)\t[\t ]*(?:` + qualifiers + `[\t ]+){0,2}` + value},
 		{ID: "builtin.json", Name: "JSON secret field",
@@ -188,11 +211,14 @@ func Compile(user []contracts.RedactionRule, opt Options) (*RuleSet, error) {
 	if opt.Replacement != "" {
 		rs.repl = []byte(opt.Replacement)
 	}
-	all := user
+	var all []contracts.RedactionRule
+	nBuiltin := 0
 	if !opt.NoDefaults {
-		all = append(DefaultRules(), user...)
+		all = DefaultRules()
+		nBuiltin = len(all)
 	}
-	for _, r := range all {
+	all = append(all, user...)
+	for i, r := range all {
 		if !r.Enabled {
 			continue
 		}
@@ -207,7 +233,12 @@ func Compile(user []contracts.RedactionRule, opt Options) (*RuleSet, error) {
 		if err != nil {
 			return nil, fmt.Errorf("redact: rule %q: %w", r.ID, err)
 		}
-		rs.rules = append(rs.rules, rule{id: r.ID, re: re, group: re.NumSubexp() >= 1, scope: sc})
+		cr := rule{id: r.ID, re: re, group: re.NumSubexp() >= 1, scope: sc}
+		if i < nBuiltin {
+			cr.needles = builtinPrefilter[r.ID]
+			cr.lineLocal = r.ID != "builtin.pem"
+		}
+		rs.rules = append(rs.rules, cr)
 	}
 	prompts := opt.PromptPatterns
 	if prompts == nil {
@@ -246,22 +277,91 @@ type span struct{ s, e int }
 // spans returns the merged, sorted intervals to mask in b for target t.
 func (rs *RuleSet) spans(b []byte, t Target) []span {
 	var out []span
+	var lower []byte
 	for i := range rs.rules {
 		r := &rs.rules[i]
 		if !r.scope.applies(t) {
 			continue
 		}
-		for _, m := range r.re.FindAllSubmatchIndex(b, -1) {
-			s, e := m[0], m[1]
-			if r.group {
-				if m[2] < 0 {
-					continue // optional group did not participate: nothing secret
-				}
-				s, e = m[2], m[3]
+		if len(r.needles) == 0 {
+			out = r.find(out, b, 0)
+			continue
+		}
+		if lower == nil {
+			lower = asciiLower(b)
+		}
+		if !r.lineLocal {
+			if containsAny(lower, r.needles) {
+				out = r.find(out, b, 0)
 			}
-			if e > s {
-				out = append(out, span{s, e})
+			continue
+		}
+		for _, ln := range candidateLines(lower, r.needles) {
+			out = r.find(out, b[ln.s:ln.e], ln.s)
+		}
+	}
+	return mergeSpans(out)
+}
+
+// find appends the mask spans of r in b (offset by off) to out.
+func (r *rule) find(out []span, b []byte, off int) []span {
+	for _, m := range r.re.FindAllSubmatchIndex(b, -1) {
+		s, e := m[0], m[1]
+		if r.group {
+			if m[2] < 0 {
+				continue // optional group did not participate: nothing secret
 			}
+			s, e = m[2], m[3]
+		}
+		if e > s {
+			out = append(out, span{s + off, e + off})
+		}
+	}
+	return out
+}
+
+// asciiLower returns an ASCII-lowercased copy of b (same length, so offsets
+// carry over; non-ASCII bytes are unchanged).
+func asciiLower(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out[i] = c
+	}
+	return out
+}
+
+func containsAny(b []byte, needles []string) bool {
+	for _, n := range needles {
+		if bytes.Contains(b, []byte(n)) {
+			return true
+		}
+	}
+	return false
+}
+
+// candidateLines returns the merged '\n'-delimited line ranges of b that
+// contain at least one needle.
+func candidateLines(b []byte, needles []string) []span {
+	var out []span
+	for _, n := range needles {
+		nb := []byte(n)
+		pos := 0
+		for pos < len(b) {
+			j := bytes.Index(b[pos:], nb)
+			if j < 0 {
+				break
+			}
+			j += pos
+			ls := bytes.LastIndexByte(b[:j], '\n') + 1
+			le := len(b)
+			if k := bytes.IndexByte(b[j+len(nb):], '\n'); k >= 0 {
+				le = j + len(nb) + k
+			}
+			out = append(out, span{ls, le})
+			pos = le + 1
 		}
 	}
 	return mergeSpans(out)
