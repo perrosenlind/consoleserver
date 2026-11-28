@@ -9,7 +9,7 @@ import { SerializeAddon } from '@xterm/addon-serialize';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal, type ITerminalOptions, type ITheme } from '@xterm/xterm';
-import type { Session, SessionEvent } from '../api/types';
+import type { SerialSettings, Session, SessionEvent } from '../api/types';
 import type { GapInfo, StreamHandlers, StreamStatus, TerminalStream } from '../stream/stream';
 import { textToBytes } from '../util/base64';
 import { LineTimestamps } from './timestamps';
@@ -371,6 +371,13 @@ export class TermController {
         this.closed.value = true;
         this.flash({ kind: 'error', text: ev.message || 'Session closed' }, 0);
         break;
+      case 'settings_changed': {
+        // Show the new live speed immediately; the refetch below confirms it.
+        const st = (ev.data as { settings?: SerialSettings } | undefined)?.settings;
+        const cur = this.session.value;
+        if (cur && st && typeof st.baud === 'number') this.session.value = { ...cur, settings: st };
+        break;
+      }
       case 'lines_changed': {
         const d = ev.data ?? {};
         if (typeof d.dtr === 'boolean' && typeof d.rts === 'boolean') this.lines.value = { dtr: d.dtr, rts: d.rts };

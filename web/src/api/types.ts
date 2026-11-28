@@ -130,6 +130,40 @@ export interface AdapterPatch {
   /** "" clears the assignment. */
   device_id?: string;
   configured?: boolean;
+  /** With `settings`: also push them to the open session's live port (default true). */
+  apply_live?: boolean;
+}
+
+/** `live` outcome returned by PATCH /adapters/{id} when settings were sent. */
+export interface LiveApply {
+  applied: boolean;
+  reason?: string;
+  session_id?: string;
+}
+
+export type AdapterPatchResult = Adapter & { live?: LiveApply };
+
+export interface BaudCandidate {
+  baud: number;
+  score: number;
+  bytes: number;
+  preview: string;
+  probed: boolean;
+  error?: string;
+}
+
+export interface BaudDetectRequest {
+  allow_probe?: boolean;
+  accept?: boolean;
+}
+
+export interface BaudDetectResult {
+  candidates: BaudCandidate[];
+  recommended?: SerialSettings;
+  reason?: string;
+  original: SerialSettings;
+  restored: boolean;
+  applied: boolean;
 }
 
 export interface InventoryField {

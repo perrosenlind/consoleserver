@@ -59,6 +59,7 @@ func (a *API) listSessions(w http.ResponseWriter, r *http.Request) {
 		i := sort.Search(len(all), func(i int) bool { return all[i].ID > q.After })
 		return all[i:min(len(all), i+q.Limit)], nil
 	})
+	a.fillPortStates(r.Context(), p.Items)
 	WriteJSON(w, http.StatusOK, p)
 }
 
@@ -326,6 +327,7 @@ func (a *API) setTXMode(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
+	a.ports.forget(id)
 	a.sessionReply(w, r, id)
 }
 

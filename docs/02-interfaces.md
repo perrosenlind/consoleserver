@@ -274,6 +274,10 @@ GET    /api/v1/system/info                         {version, hostname, platform,
 GET    /api/v1/adapters                            Page<Adapter>   (?configured=false for new ones)
 GET    /api/v1/adapters/{id}
 PATCH  /api/v1/adapters/{id}                       {name, settings, background_logging, device_id, configured}
+                                                   + optional apply_live (default true). With `settings`, the open serial
+                                                   session (if any) is updated live under a short config lock taken as the
+                                                   caller; response = Adapter + `live:{applied,reason?,session_id?}`.
+                                                   A lock held by another client is never forced (applied=false, reason).
 POST   /api/v1/adapters/{id}/identify              {"duration":"10s"}
 GET    /api/v1/usb/topology                        USBNode
 

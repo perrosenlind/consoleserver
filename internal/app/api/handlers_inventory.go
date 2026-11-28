@@ -197,13 +197,15 @@ func (a *API) getAdapter(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) patchAdapter(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := a.allow(w, r, "adapters.update", "adapter:"+id); !ok {
+	principal, ok := a.allow(w, r, "adapters.update", "adapter:"+id)
+	if !ok {
 		return
 	}
-	var p AdapterPatch
-	if !decode(w, r, &p, false) {
+	var req adapterPatchRequest
+	if !decode(w, r, &req, false) {
 		return
 	}
+	p := req.AdapterPatch
 	if p.Name != nil {
 		if e := validName("name", *p.Name); e != nil {
 			WriteError(w, e)
@@ -227,7 +229,11 @@ func (a *API) patchAdapter(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, ad)
+	if p.Settings == nil || (req.ApplyLive != nil && !*req.ApplyLive) {
+		WriteJSON(w, http.StatusOK, ad)
+		return
+	}
+	WriteJSON(w, http.StatusOK, adapterPatchResponse{Adapter: ad, Live: a.applyLive(r.Context(), ad.ID, *p.Settings, principal)})
 }
 
 func (a *API) identifyAdapter(w http.ResponseWriter, r *http.Request) {

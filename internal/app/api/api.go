@@ -104,6 +104,7 @@ type API struct {
 	mux     *http.ServeMux
 	handler http.Handler
 	started time.Time
+	ports   portCache
 }
 
 // New builds the API.

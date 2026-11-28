@@ -95,7 +95,7 @@ describe('adapters', () => {
     await answer({ settings: { baud: 115200, data_bits: 8, parity: 'none', stop_bits: 1, flow: 'none' }, saveAsDefault: false });
     await p;
     expect(adapters.value[0]!.settings.baud).toBe(115200);
-    expect(toasts.value.at(-1)!.text).toMatch(/open session keeps/);
+    expect(toasts.value.at(-1)!.text).toMatch(/Saved 115200 8N1 for CONSOLE-77/);
     p = editDefaults(adapters.value[0]!);
     await answer(null);
     await p;

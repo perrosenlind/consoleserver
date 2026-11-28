@@ -6,7 +6,7 @@ import { attempt } from '../state/toasts';
 import { openTarget } from '../state/workspace';
 import * as act from '../terminal/sessionActions';
 import { Icon } from '../ui/Icon';
-import { formatDateTime, shortId } from '../util/format';
+import { formatDateTime, formatSerial, shortId } from '../util/format';
 
 export function SessionsView() {
   const list = [...sessions.value].sort((a, b) => a.title.localeCompare(b.title));
@@ -46,6 +46,9 @@ export function SessionsView() {
                   <td>
                     <span class="strong">{l.title}</span>
                     {l.adapter && <span class="muted mono small"> {l.adapter}</span>}
+                    {s.settings && (
+                      <span class="muted mono small" title="Live port settings"> {formatSerial(s.settings)}</span>
+                    )}
                     {popouts.value.has(s.id) && <span class="badge">popped out</span>}
                   </td>
                   <td class="small">{s.kind}</td>
