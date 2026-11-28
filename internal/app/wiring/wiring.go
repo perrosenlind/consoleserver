@@ -419,8 +419,15 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	})
 
 	// ---- network proxy + console→pcap -----------------------------------
-	if s.Network, err = netapi.New(netapi.Deps{Agent: o.Agent, Files: s.Files, Logs: o.Broker, Authz: o.Authz, Logger: log,
-		MgmtPeers: mgmtPeers(o.Broker)}); err != nil {
+	ndeps := netapi.Deps{Agent: o.Agent, Files: s.Files, Logs: o.Broker, Authz: o.Authz, Logger: log,
+		MgmtPeers: mgmtPeers(o.Broker)}
+	if s.Vault != nil {
+		ndeps.Secrets = vaultPutter{s.Vault}
+		if cons := consumer("network"); cons != nil {
+			ndeps.SecretResolver = adminapi.NewResolver(cons, mgr)
+		}
+	}
+	if s.Network, err = netapi.New(ndeps); err != nil {
 		return nil, fmt.Errorf("network api: %w", err)
 	}
 

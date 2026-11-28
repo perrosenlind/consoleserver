@@ -262,6 +262,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defer cancelBG()
 	app.Start(bg)
 	go obs.WatchdogLoop(bg, liveness(app.Handler, d))
+	if ac != nil && len(ls) > 0 {
+		// Opt-in (roaming serve_ui): also serve on the Wi-Fi fallback AP address.
+		go wiring.ReconcileFallbackAP(bg, ac, srv, ls[0], 15*time.Second, log)
+	}
 
 	log.Info("csd-app starting", "version", obs.Version, "broker", c.App.BrokerURL, "agent", c.App.AgentURL)
 	err = srv.Run(ctx)
