@@ -2,11 +2,15 @@ package agentclient
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
+
+// roamingJSON is a wificlient.RoamingStatus as the agent returns it.
+const roamingJSON = `{"config":{"fallback":{"enabled":true,"interface":"wlan0","ap_profile":"field-ap","address":"192.0.2.1/24","after":"2m0s"}},
+"has_ap_passphrase":true,"phase":"ap","connected":false,"fallback_active":true,"fallback_interface":"wlan0",
+"fallback_address":"192.0.2.1/24","concurrent_ap_station":false,"candidates":[],"would_win":"aaaaaaaa-0000-4000-8000-000000000001"}`
 
 func TestWifiRoaming(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -15,7 +19,7 @@ func TestWifiRoaming(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"enabled":true,"serve_ui":true,"active":true,"ap_address":"192.0.2.1/24","interface":"wlan0","ssid":"lab-ssid","has_passphrase":true,"passphrase_ref":"sec_x"}`))
+		_, _ = w.Write([]byte(roamingJSON))
 	}))
 	defer srv.Close()
 	c, err := New(srv.URL, nil, srv.Client())
@@ -23,14 +27,16 @@ func TestWifiRoaming(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := c.WifiRoaming(context.Background())
-	if err != nil || !r.Enabled || !r.ServeUI || !r.Active || r.SSID != "lab-ssid" || !r.HasPassphrase || r.PassphraseRef != "sec_x" {
+	if err != nil || !r.Config.Fallback.Enabled || r.Config.Fallback.APProfile != "field-ap" || !r.FallbackActive ||
+		r.Phase != "ap" || !r.HasAPPassphrase || r.FallbackInterface != "wlan0" {
 		t.Fatalf("%+v %v", r, err)
 	}
-	if a, ok := r.ServeAddr(); !ok || a.String() != "192.0.2.1" {
-		t.Fatalf("serve addr %v %v", a, ok)
+	if a, ok := r.APHost(); !ok || a.String() != "192.0.2.1" {
+		t.Fatalf("host %v %v", a, ok)
 	}
-	if h, ok, err := c.FallbackAPHost(context.Background()); err != nil || !ok || h != "192.0.2.1" {
-		t.Fatalf("host %q %v %v", h, ok, err)
+	// The agent never reports serve_ui: never ok (fail-safe).
+	if h, ok, err := c.FallbackAPHost(context.Background()); err != nil || ok || h != "" {
+		t.Fatalf("%q %v %v", h, ok, err)
 	}
 	srv.Close()
 	if _, _, err := c.FallbackAPHost(context.Background()); err == nil {
@@ -41,62 +47,45 @@ func TestWifiRoaming(t *testing.T) {
 	}
 }
 
-func TestRoamingServeAddr(t *testing.T) {
-	with := func(addr string) Roaming {
-		return Roaming{Enabled: true, Active: true, ServeUI: true, APAddress: addr}
+func TestFallbackAPHostOptedIn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"config":{"fallback":{"enabled":true,"serve_ui":true,"address":"192.0.2.1/24"}}}`))
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL, nil, srv.Client())
+	if h, ok, err := c.FallbackAPHost(context.Background()); err != nil || !ok || h != "192.0.2.1" {
+		t.Fatalf("%q %v %v", h, ok, err)
+	}
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"config":{"fallback":{"enabled":false,"serve_ui":true}}}`))
+	})
+	if _, ok, err := c.FallbackAPHost(context.Background()); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+}
+
+func TestRoamingAPHost(t *testing.T) {
+	on := func(status, cfg string) Roaming {
+		r := Roaming{FallbackAddress: status}
+		r.Config.Fallback = RoamingFallback{Enabled: true, Address: cfg}
+		return r
 	}
 	for _, tc := range []struct {
 		name string
 		r    Roaming
 		want string
 	}{
-		{"cidr", with("192.0.2.1/24"), "192.0.2.1"},
-		{"bare", with("198.51.100.1"), "198.51.100.1"},
-		{"bad", with("nope"), ""},
-		{"empty", with(""), ""},
-		{"not opted in", Roaming{Enabled: true, Active: true, APAddress: "192.0.2.1/24"}, ""},
-		{"inactive", Roaming{Enabled: true, ServeUI: true, APAddress: "192.0.2.1/24"}, ""},
-		{"disabled", Roaming{Active: true, ServeUI: true, APAddress: "192.0.2.1/24"}, ""},
+		{"active", on("192.0.2.1/24", "198.51.100.1/24"), "192.0.2.1"},
+		{"configured only", on("", "198.51.100.1/24"), "198.51.100.1"},
+		{"bare", on("", "198.51.100.2"), "198.51.100.2"},
+		{"bad", on("nope", ""), ""},
+		{"none", on("", ""), ""},
+		{"disabled", Roaming{FallbackAddress: "192.0.2.1/24"}, ""},
 	} {
-		a, ok := tc.r.ServeAddr()
+		a, ok := tc.r.APHost()
 		if (tc.want == "") == ok || (ok && a.String() != tc.want) {
 			t.Errorf("%s: %v %v", tc.name, a, ok)
 		}
-	}
-}
-
-func TestRoamingNestedShape(t *testing.T) {
-	var r Roaming
-	err := json.Unmarshal([]byte(`{"fallback":{"enabled":true,"serve_ui":true,"address_cidr":"192.0.2.1/24","interface":"wlan0","ssid":"lab-ssid","ap_profile_id":"ap1","timeout_s":60},"status":{"state":"fallback_ap"}}`), &r)
-	if err != nil || !r.Enabled || !r.ServeUI || !r.Active || r.APAddress != "192.0.2.1/24" || r.Interface != "wlan0" || r.SSID != "lab-ssid" {
-		t.Fatalf("%+v %v", r, err)
-	}
-	r = Roaming{}
-	_ = json.Unmarshal([]byte(`{"enabled":false,"fallback":{"enabled":true},"status":{"state":"client","ap_address":"198.51.100.1"}}`), &r)
-	if !r.Enabled || r.Active || r.ServeUI || r.APAddress != "198.51.100.1" {
-		t.Fatalf("%+v", r)
-	}
-	if err := json.Unmarshal([]byte(`[]`), &r); err == nil {
-		t.Fatal("want error")
-	}
-}
-
-func TestFallbackAPHostNotOptedIn(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"enabled":true,"serve_ui":false,"active":true,"ap_address":"192.0.2.1/24"}`))
-	}))
-	defer srv.Close()
-	c, _ := New(srv.URL, nil, srv.Client())
-	if h, ok, err := c.FallbackAPHost(context.Background()); err != nil || ok || h != "" {
-		t.Fatalf("%q %v %v", h, ok, err)
-	}
-	// Opted in but not up: FallbackAPHost is ok, ServeAddr is not.
-	r := Roaming{Enabled: true, ServeUI: true, APAddress: "192.0.2.1/24"}
-	if _, ok := r.apHost(); !ok {
-		t.Fatal("apHost")
-	}
-	if _, ok := r.ServeAddr(); ok {
-		t.Fatal("ServeAddr needs active")
 	}
 }

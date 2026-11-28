@@ -325,3 +325,45 @@ func secretExists(v *secrets.Vault) func(ctx context.Context, id string) bool {
 		return err == nil
 	}
 }
+
+// ReplaceSecret implements netapi.SecretReplacer: create or replace the
+// secret named name (AP-profile passphrases use deterministic names).
+func (p vaultPutter) ReplaceSecret(ctx context.Context, name, kind string, value []byte) (string, error) {
+	sys := contracts.Principal{Name: "anonymous", Source: contracts.SourceWeb}
+	all, err := p.v.List(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, md := range all {
+		if md.Name == name {
+			out, err := p.v.Replace(ctx, md.ID, secrets.PutRequest{Name: name, Kind: secrets.Kind(kind), Value: value}, sys)
+			if err != nil {
+				return "", err
+			}
+			return out.ID, nil
+		}
+	}
+	return p.PutSecret(ctx, name, kind, value)
+}
+
+// keyFallbackServeUI is the app-side opt-in to serve the UI on the Wi-Fi
+// fallback AP (the agent has no such setting).
+const keyFallbackServeUI = "network.wifi.fallback_serve_ui"
+
+// fallbackUI implements netapi.FallbackUIStore on the settings table.
+type fallbackUI struct{ d *db.DB }
+
+func (f fallbackUI) FallbackServeUI(ctx context.Context) (bool, error) {
+	var on bool
+	if err := f.d.Settings().Get(ctx, keyFallbackServeUI, &on); err != nil {
+		if db.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return on, nil
+}
+
+func (f fallbackUI) SetFallbackServeUI(ctx context.Context, on bool) error {
+	return f.d.Settings().Set(ctx, keyFallbackServeUI, on)
+}

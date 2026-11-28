@@ -73,8 +73,12 @@ type Deps struct {
 	// either is nil fails with 503 unavailable, details.component "vault".
 	Secrets        SecretWriter
 	SecretResolver SecretResolver
-	Logger         *slog.Logger
-	Now            func() time.Time
+	// FallbackUI stores the app-side "serve_ui" opt-in of the Wi-Fi
+	// fallback AP (roaming); nil = the opt-in cannot be set (503
+	// component "settings") and FallbackAPHost is never ok.
+	FallbackUI FallbackUIStore
+	Logger     *slog.Logger
+	Now        func() time.Time
 
 	MaxConvertInput int64         // default DefaultMaxConvertInput
 	ConvertTimeout  time.Duration // default DefaultConvertTimeout
@@ -126,10 +130,17 @@ type route struct {
 	body   bool     // forwards the request body
 	tool   bool     // tool body translation (target/interface aliases)
 	stream bool     // download/long-poll: no overall deadline
-	// Wi-Fi passphrase handling (wifi.go).
-	secrets secretMode // request passphrase/passphrase_ref handling
-	keepRef bool       // forward passphrase_ref next to the plaintext
-	scrub   bool       // buffer and scrub the response
+	// Wi-Fi passphrase handling (wifi.go, wifi_routes.go).
+	secrets    secretMode // request passphrase/passphrase_ref handling
+	secretKey  string     // plaintext field ("" = "passphrase"); ref = <key>_ref
+	keepRef    bool       // forward <key>_ref next to the plaintext
+	dropSecret bool       // store the passphrase in the vault, never forward it
+	ap         apMode     // AP profile id source (deterministic vault name)
+	autoLookup bool       // no passphrase given: use the AP profile's stored one
+	roaming    bool       // roaming: app-side serve_ui handling
+	scrub      bool       // buffer and scrub the response
+	rawQuery   bool       // forward query keys as named (no interface→iface)
+	alt        string     // fallback agent path on 404 (preferred for wtx- ids)
 }
 
 // Authorization actions (mirroring the agent's own actions).
@@ -159,14 +170,17 @@ func routeTable() []route {
 		{method: "PUT", public: "/network/interfaces/{name}/link", agent: "/network/interfaces/{name}/link", action: nw, id: "name", body: true},
 		{method: "POST", public: "/network/vlans", agent: "/network/vlans", action: nw, body: true},
 		{method: "DELETE", public: "/network/vlans/{name}", agent: "/network/vlans/{name}", action: nw, id: "name", query: rev},
-		{method: "GET", public: "/network/transactions", agent: "/network/transactions", action: nr, query: []string{"state"}},
-		{method: "GET", public: "/network/transactions/{id}", agent: "/network/transactions/{id}", action: nr, id: "id"},
-		{method: "POST", public: "/network/transactions/{id}/confirm", agent: "/network/transactions/{id}/confirm", action: nw, id: "id"},
-		{method: "POST", public: "/network/transactions/{id}/revert", agent: "/network/transactions/{id}/revert", action: nw, id: "id"},
+		// Transactions: interface ("tx-…") and Wi-Fi ("wtx-…") ids share the
+		// public paths; wtx- ids go to the Wi-Fi tree first, and a 404 from
+		// one tree retries the other. GET /network/transactions merges both
+		// lists (listTransactions).
+		{method: "GET", public: "/network/transactions/{id}", agent: "/network/transactions/{id}", alt: "/network/wifi/transactions/{id}", action: nr, id: "id"},
+		{method: "POST", public: "/network/transactions/{id}/confirm", agent: "/network/transactions/{id}/confirm", alt: "/network/wifi/transactions/{id}/confirm", action: nw, id: "id"},
+		{method: "POST", public: "/network/transactions/{id}/revert", agent: "/network/transactions/{id}/revert", alt: "/network/wifi/transactions/{id}/revert", action: nw, id: "id"},
 		// docs/06 §5.11 names for the same transactions.
-		{method: "GET", public: "/network/changes/{id}", agent: "/network/transactions/{id}", action: nr, id: "id"},
-		{method: "POST", public: "/network/changes/{id}/confirm", agent: "/network/transactions/{id}/confirm", action: nw, id: "id"},
-		{method: "POST", public: "/network/changes/{id}/revert", agent: "/network/transactions/{id}/revert", action: nw, id: "id"},
+		{method: "GET", public: "/network/changes/{id}", agent: "/network/transactions/{id}", alt: "/network/wifi/transactions/{id}", action: nr, id: "id"},
+		{method: "POST", public: "/network/changes/{id}/confirm", agent: "/network/transactions/{id}/confirm", alt: "/network/wifi/transactions/{id}/confirm", action: nw, id: "id"},
+		{method: "POST", public: "/network/changes/{id}/revert", agent: "/network/transactions/{id}/revert", alt: "/network/wifi/transactions/{id}/revert", action: nw, id: "id"},
 		// Tools.
 		{method: "POST", public: "/network/tools/ping", agent: "/network/tools/ping", action: nt, body: true, tool: true, query: []string{"stream"}},
 		{method: "POST", public: "/network/tools/traceroute", agent: "/network/tools/traceroute", action: nt, body: true, tool: true, query: []string{"stream"}},
@@ -226,15 +240,8 @@ func routeTable() []route {
 		if ap {
 			rt = append(rt, route{method: "POST", public: b + "/{id}/secret", agent: b + "/{id}/secret", action: sw, id: "id", body: true, secrets: sec, scrub: true})
 		}
-		if s == "wifiap" {
-			// AP profiles (settings UI): update and activate/deactivate.
-			rt = append(rt,
-				route{method: "PUT", public: b + "/{id}", agent: b + "/{id}", action: sw, id: "id", body: true, secrets: sec, scrub: true, query: []string{"revert_after"}},
-				route{method: "POST", public: b + "/{id}/activate", agent: b + "/{id}/activate", action: sw, id: "id", body: true, scrub: true, query: []string{"revert_after"}},
-				route{method: "POST", public: b + "/{id}/deactivate", agent: b + "/{id}/deactivate", action: sw, id: "id", body: true, scrub: true, query: []string{"revert_after"}},
-			)
-		}
 	}
+	rt = append(rt, apProfileRoutes()...)
 	rt = append(rt, wifiRoutes()...)
 	// Captures: canonical /pcap/captures (docs/06 §5.9) and the /captures alias.
 	for _, b := range []string{"/pcap/captures", "/captures"} {
@@ -268,6 +275,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	for _, rt := range h.routes {
 		mux.HandleFunc(rt.method+" /api/v1"+rt.public, h.proxy(rt))
 	}
+	mux.HandleFunc("GET /api/v1/network/transactions", h.listTransactions)
 	mux.HandleFunc("GET /api/v1/pcap/converters", h.listConverters)
 	mux.HandleFunc("POST /api/v1/pcap/conversions", h.createConversion)
 	mux.HandleFunc("POST /api/v1/captures/convert", h.convertCapture)
@@ -425,7 +433,7 @@ func (h *Handler) proxy(rt route) http.HandlerFunc {
 		for _, k := range rt.query {
 			if v, ok := r.URL.Query()[k]; ok && len(v) > 0 {
 				ak := k
-				if k == "interface" {
+				if k == "interface" && !rt.rawQuery {
 					ak = "iface"
 				}
 				q.Set(ak, v[0])
@@ -441,14 +449,28 @@ func (h *Handler) proxy(rt route) http.HandlerFunc {
 			// Long tool runs and downloads must not hit a server write deadline.
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		}
+		alt := ""
+		if rt.alt != "" { // body-less transaction routes only
+			if alt, err = agentPath(rt.alt, r); err != nil {
+				restx.WriteError(w, err)
+				return
+			}
+			if strings.HasPrefix(id, wifiTxPrefix) {
+				ap, alt = alt, ap
+			}
+		}
 		resp, err := h.d.Agent.Do(ctx, rt.method, ap, q, hdr, body)
+		if err == nil && alt != "" && resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			resp, err = h.d.Agent.Do(ctx, rt.method, alt, q, hdr, nil)
+		}
 		if err != nil {
 			restx.WriteError(w, withStoredRefs(err, sc))
 			return
 		}
 		defer resp.Body.Close()
 		if rt.scrub {
-			h.relayScrubbed(w, resp, sc)
+			h.relayScrubbed(w, r, resp, rt, sc)
 			return
 		}
 		relay(w, resp)

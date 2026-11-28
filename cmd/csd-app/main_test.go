@@ -444,7 +444,7 @@ func TestIntegration(t *testing.T) {
 			"cli_library_search",          // vendor
 			"list_events", "get_timeline", // logs
 			"list_approvals", "get_approval", // approvals (read-only)
-			"list_plugin_tools", // plugins
+			"list_plugin_tools",          // plugins
 			"search_logs", "replay_meta", // logs
 		} {
 			if !have[want] {

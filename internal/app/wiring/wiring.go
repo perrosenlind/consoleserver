@@ -429,7 +429,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 
 	// ---- network proxy + console→pcap -----------------------------------
 	ndeps := netapi.Deps{Agent: o.Agent, Files: s.Files, Logs: o.Broker, Authz: o.Authz, Logger: log,
-		MgmtPeers: mgmtPeers(o.Broker)}
+		MgmtPeers: mgmtPeers(o.Broker), FallbackUI: fallbackUI{o.DB}}
 	if s.Vault != nil {
 		ndeps.Secrets = vaultPutter{s.Vault}
 		if cons := consumer("network"); cons != nil {

@@ -16,11 +16,13 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
-// fakeVault implements SecretWriter and SecretResolver.
+// fakeVault implements SecretWriter and SecretResolver (ids and
+// "name:<name>" references); names are unique like the real vault.
 type fakeVault struct {
 	mu       sync.Mutex
 	vals     map[string][]byte
 	kinds    map[string]string
+	byName   map[string]string
 	names    []string
 	puts     int
 	putErr   error
@@ -28,7 +30,7 @@ type fakeVault struct {
 }
 
 func newVault() *fakeVault {
-	return &fakeVault{vals: map[string][]byte{}, kinds: map[string]string{}}
+	return &fakeVault{vals: map[string][]byte{}, kinds: map[string]string{}, byName: map[string]string{}}
 }
 
 func (v *fakeVault) PutSecret(_ context.Context, name, kind string, value []byte) (string, error) {
@@ -38,9 +40,13 @@ func (v *fakeVault) PutSecret(_ context.Context, name, kind string, value []byte
 	if v.putErr != nil {
 		return "", v.putErr
 	}
+	if _, dup := v.byName[name]; dup {
+		return "", contracts.Errf(contracts.ErrConflict, "a secret with this name exists")
+	}
 	id := fmt.Sprintf("sec_%d", v.puts)
 	v.vals[id] = append([]byte(nil), value...)
 	v.kinds[id] = kind
+	v.byName[name] = id
 	v.names = append(v.names, name)
 	return id, nil
 }
@@ -48,6 +54,9 @@ func (v *fakeVault) PutSecret(_ context.Context, name, kind string, value []byte
 func (v *fakeVault) Bytes(_ context.Context, ref string) ([]byte, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if n, ok := strings.CutPrefix(ref, "name:"); ok {
+		ref = v.byName[n]
+	}
 	b, ok := v.vals[ref]
 	if !ok {
 		return nil, contracts.Errf(contracts.ErrNotFound, "secret not found")
@@ -57,10 +66,50 @@ func (v *fakeVault) Bytes(_ context.Context, ref string) ([]byte, error) {
 	return out, nil
 }
 
+// replacingVault adds SecretReplacer.
+type replacingVault struct{ *fakeVault }
+
+func (v replacingVault) ReplaceSecret(ctx context.Context, name, kind string, value []byte) (string, error) {
+	v.mu.Lock()
+	id, ok := v.byName[name]
+	if ok {
+		v.vals[id] = append([]byte(nil), value...)
+	}
+	v.mu.Unlock()
+	if ok {
+		return id, nil
+	}
+	return v.PutSecret(ctx, name, kind, value)
+}
+
+// fakeUI implements FallbackUIStore.
+type fakeUI struct {
+	mu  sync.Mutex
+	on  bool
+	err error
+}
+
+func (f *fakeUI) FallbackServeUI(context.Context) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.on, f.err
+}
+
+func (f *fakeUI) SetFallbackServeUI(_ context.Context, on bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.on = on
+	return nil
+}
+
 // Plaintexts used by the tests; the first needs JSON escaping.
 const (
 	plainA = `s3cr3t"pa\ss-A`
 	plainB = "lab-passphrase-B"
+	uuid1  = "aaaaaaaa-0000-4000-8000-000000000001"
 )
 
 func jq(s string) string { b, _ := json.Marshal(s); return string(b) }
@@ -68,6 +117,7 @@ func jq(s string) string { b, _ := json.Marshal(s); return string(b) }
 type wifiEnv struct {
 	*env
 	vault *fakeVault
+	ui    *fakeUI
 	logs  *bytes.Buffer
 	logMu *sync.Mutex
 }
@@ -85,16 +135,16 @@ func (l lockedBuf) Write(p []byte) (int, error) {
 
 func newWifiEnv(t *testing.T, mod func(*Deps)) *wifiEnv {
 	t.Helper()
-	v := newVault()
+	v, ui := newVault(), &fakeUI{}
 	buf, mu := &bytes.Buffer{}, &sync.Mutex{}
 	e := newEnv(t, func(d *Deps) {
-		d.Secrets, d.SecretResolver = v, v
+		d.Secrets, d.SecretResolver, d.FallbackUI = v, v, ui
 		d.Logger = slog.New(slog.NewJSONHandler(lockedBuf{mu, buf}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		if mod != nil {
 			mod(d)
 		}
 	})
-	return &wifiEnv{env: e, vault: v, logs: buf, logMu: mu}
+	return &wifiEnv{env: e, vault: v, ui: ui, logs: buf, logMu: mu}
 }
 
 // noLeak fails if any plaintext appears in the response or the logs.
@@ -111,7 +161,7 @@ func (e *wifiEnv) noLeak(t *testing.T, body string) {
 			t.Fatalf("plaintext %q in logs: %s", p, logs)
 		}
 	}
-	for _, k := range []string{`"passphrase":`, `"psk":`} {
+	for _, k := range []string{`"passphrase":`, `"ap_passphrase":`, `"psk":`} {
 		if strings.Contains(body, k) {
 			t.Fatalf("%s key in response: %s", k, body)
 		}
@@ -132,58 +182,99 @@ func (e *wifiEnv) echo(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(e.agent.lastBody())
 }
 
+// changeResult answers like wificlient: ChangeResult with the profile,
+// echoing the passphrase as a hostile agent would.
+func (e *wifiEnv) changeResult(status int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		var in map[string]any
+		_ = json.Unmarshal(e.agent.lastBody(), &in)
+		writeJSON(w, status, map[string]any{"applied": true, "pending": false,
+			"profile": map[string]any{"id": uuid1, "ssid": in["ssid"], "psk": in["passphrase"], "managed": true}})
+	}
+}
+
 func TestWifiRoutesMapped(t *testing.T) {
 	e := newWifiEnv(t, nil)
 	m := e.h.Routes()
-	for _, k := range []string{
-		"GET /api/v1/network/wifi/interfaces", "GET /api/v1/network/wifi/scan", "POST /api/v1/network/wifi/scan",
-		"GET /api/v1/network/wifi/status", "GET /api/v1/network/wifi/profiles", "POST /api/v1/network/wifi/profiles",
-		"GET /api/v1/network/wifi/profiles/{id}", "PUT /api/v1/network/wifi/profiles/{id}", "PATCH /api/v1/network/wifi/profiles/{id}",
-		"DELETE /api/v1/network/wifi/profiles/{id}", "POST /api/v1/network/wifi/profiles/{id}/connect",
-		"POST /api/v1/network/wifi/profiles/{id}/disconnect", "PUT /api/v1/network/wifi/profiles/order",
-		"POST /api/v1/network/wifi/profiles/bulk", "GET /api/v1/network/wifi/roaming", "PUT /api/v1/network/wifi/roaming",
+	for k, want := range map[string]string{
+		"GET /api/v1/network/wifi/interfaces":                   "",
+		"GET /api/v1/network/wifi/scan":                         "",
+		"GET /api/v1/network/wifi/status":                       "",
+		"GET /api/v1/network/wifi/profiles":                     "",
+		"POST /api/v1/network/wifi/profiles":                    "",
+		"POST /api/v1/network/wifi/profiles/bulk":               "",
+		"GET /api/v1/network/wifi/profiles/export":              "",
+		"PUT /api/v1/network/wifi/profiles/order":               "",
+		"GET /api/v1/network/wifi/profiles/{id}":                "",
+		"PUT /api/v1/network/wifi/profiles/{id}":                "",
+		"DELETE /api/v1/network/wifi/profiles/{id}":             "",
+		"POST /api/v1/network/wifi/profiles/{id}/connect":       "",
+		"POST /api/v1/network/wifi/profiles/{id}/disconnect":    "",
+		"POST /api/v1/network/wifi/profiles/{id}/adopt":         "",
+		"GET /api/v1/network/wifi/roaming":                      "",
+		"PUT /api/v1/network/wifi/roaming":                      "",
+		"GET /api/v1/network/wifi/transactions":                 "",
+		"GET /api/v1/network/wifi/transactions/{id}":            "",
+		"POST /api/v1/network/wifi/transactions/{id}/confirm":   "",
+		"POST /api/v1/network/wifi/transactions/{id}/revert":    "",
+		"GET /api/v1/services/wifiap/profiles":                  "",
+		"GET /api/v1/services/wifiap/profiles/{id}":             "",
+		"PUT /api/v1/services/wifiap/profiles/{id}":             "",
+		"DELETE /api/v1/services/wifiap/profiles/{id}":          "",
+		"POST /api/v1/services/wifiap/profiles/{id}/activate":   "",
+		"POST /api/v1/services/wifiap/profiles/{id}/deactivate": "",
+		"PUT /api/v1/services/wifiap/{id}":                      "/agent/v1/services/wifiap/profiles/{id}",
+		"POST /api/v1/services/wifiap/{id}/activate":            "/agent/v1/services/wifiap/profiles/{id}/activate",
+		"POST /api/v1/services/wifiap/{id}/deactivate":          "/agent/v1/services/wifiap/profiles/{id}/deactivate",
+		"POST /api/v1/network/transactions/{id}/confirm":        "/agent/v1/network/transactions/{id}/confirm",
 	} {
-		want := "/agent/v1" + strings.TrimPrefix(strings.SplitN(k, " ", 2)[1], "/api/v1")
+		if want == "" {
+			want = "/agent/v1" + strings.TrimPrefix(strings.SplitN(k, " ", 2)[1], "/api/v1")
+		}
 		if m[k] != want {
 			t.Errorf("Routes[%q] = %q, want %q", k, m[k], want)
 		}
 	}
-	// Order is not swallowed by /profiles/{id}; mgmt headers and revert query pass.
-	w := e.do("PUT", "/api/v1/network/wifi/profiles/order?revert_after=60s", `{"order":["a","b"]}`)
+	// Order is not swallowed by /profiles/{id}; mgmt headers pass.
+	w := e.do("PUT", "/api/v1/network/wifi/profiles/order", `{"ids":["`+uuid1+`"]}`)
 	got := e.agent.last(t)
-	if w.Code != 200 || got.Path != "/agent/v1/network/wifi/profiles/order" || got.Query["revert_after"][0] != "60s" {
-		t.Fatalf("%d %s %v", w.Code, got.Path, got.Query)
+	if w.Code != 200 || got.Path != "/agent/v1/network/wifi/profiles/order" {
+		t.Fatalf("%d %s", w.Code, got.Path)
 	}
 	if got.Header.Get(agentclient.HeaderMgmtPeers) != "192.0.2.50" || got.Header.Get(agentclient.HeaderPrincipal) == "" {
 		t.Fatalf("headers %v", got.Header)
 	}
-	// Pending transactions pass through unchanged.
-	tx := map[string]any{"transaction": map[string]any{"id": "tx1", "state": "pending", "revert_at": "2026-11-28T10:01:00Z"}}
-	e.agent.on("POST /agent/v1/network/wifi/profiles/p1/connect", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 202, tx) })
-	w = e.do("POST", "/api/v1/network/wifi/profiles/p1/connect", `{"confirm_management":true}`)
+	// Guarded changes: 202 ChangeResult with a pending transaction passes unchanged.
+	cr := map[string]any{"applied": true, "pending": true, "transaction": map[string]any{"id": "wtx-1", "state": "pending"}}
+	e.agent.on("POST /agent/v1/network/wifi/profiles/"+uuid1+"/connect", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 202, cr) })
+	w = e.do("POST", "/api/v1/network/wifi/profiles/"+uuid1+"/connect", `{"interface":"wlan0","revert_after":"90s"}`)
 	var out map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
-	if w.Code != 202 || out["transaction"].(map[string]any)["id"] != "tx1" || w.Header().Get("Cache-Control") != "no-store" {
+	if w.Code != 202 || out["pending"] != true || out["transaction"].(map[string]any)["id"] != "wtx-1" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
-	// Scan by GET forwards the interface query as iface.
-	e.do("GET", "/api/v1/network/wifi/scan?interface=wlan0", "")
-	if got := e.agent.last(t); got.Method != "GET" || got.Query["iface"][0] != "wlan0" {
-		t.Fatalf("scan %+v", got)
+	// Scan keeps the agent's own query names.
+	e.do("GET", "/api/v1/network/wifi/scan?interface=wlan0&rescan=yes&evil=1", "")
+	if got := e.agent.last(t); got.Query["interface"][0] != "wlan0" || got.Query["rescan"][0] != "yes" || got.Query["evil"] != nil {
+		t.Fatalf("scan %+v", got.Query)
+	}
+	e.do("DELETE", "/api/v1/network/wifi/profiles/"+uuid1+"?revert_after=60s", "")
+	if got := e.agent.last(t); got.Query["revert_after"][0] != "60s" {
+		t.Fatalf("delete %+v", got.Query)
 	}
 }
 
 func TestWifiProfilePlaintext(t *testing.T) {
 	e := newWifiEnv(t, nil)
-	e.agent.on("POST /agent/v1/network/wifi/profiles", e.echo)
-	body := `{"id":"home","ssid":"lab-ssid","security":"wpa2","passphrase":` + jq(plainA) + `,"has_passphrase":false}`
+	e.agent.on("POST /agent/v1/network/wifi/profiles", e.changeResult(201))
+	body := `{"name":"home","ssid":"lab-ssid","security":"wpa2-psk","passphrase":` + jq(plainA) + `,"has_passphrase":false}`
 	w := e.do("POST", "/api/v1/network/wifi/profiles", body)
-	if w.Code != 200 {
+	if w.Code != 201 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	e.noLeak(t, w.Body.String())
 	got := e.agent.last(t).jsonBody(t)
-	if got["passphrase"] != plainA || got["passphrase_ref"] != "sec_1" || got["has_passphrase"] != nil || got["ssid"] != "lab-ssid" {
+	if got["passphrase"] != plainA || got["passphrase_ref"] != nil || got["has_passphrase"] != nil || got["ssid"] != "lab-ssid" {
 		t.Fatalf("agent body %v", got)
 	}
 	if string(e.vault.vals["sec_1"]) != plainA || e.vault.kinds["sec_1"] != "wifi_psk" || !strings.HasPrefix(e.vault.names[0], "wifi:wifi-client:home:") {
@@ -191,7 +282,8 @@ func TestWifiProfilePlaintext(t *testing.T) {
 	}
 	var out map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
-	if out["passphrase_ref"] != "sec_1" || out["has_passphrase"] != true || out["id"] != "home" {
+	p := out["profile"].(map[string]any)
+	if out["passphrase_ref"] != "sec_1" || p["passphrase_ref"] != "sec_1" || p["has_passphrase"] != true || out["applied"] != true {
 		t.Fatalf("response %v", out)
 	}
 }
@@ -199,11 +291,8 @@ func TestWifiProfilePlaintext(t *testing.T) {
 func TestWifiProfileRefOnly(t *testing.T) {
 	e := newWifiEnv(t, nil)
 	e.vault.vals["sec_9"] = []byte(plainB)
-	// The agent returns a nested psk (scrubbed) and its own has_passphrase.
-	e.agent.on("PATCH /agent/v1/network/wifi/profiles/home", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, map[string]any{"id": "home", "spec": map[string]any{"psk": plainB, "ssid": "lab-ssid"}, "items": []any{map[string]any{"password": ""}}})
-	})
-	w := e.do("PATCH", "/api/v1/network/wifi/profiles/home", `{"passphrase_ref":"sec_9"}`)
+	e.agent.on("PUT /agent/v1/network/wifi/profiles/"+uuid1, e.changeResult(200))
+	w := e.do("PUT", "/api/v1/network/wifi/profiles/"+uuid1, `{"ssid":"lab-ssid","passphrase_ref":"vault:sec_9"}`)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -211,35 +300,56 @@ func TestWifiProfileRefOnly(t *testing.T) {
 	if e.vault.puts != 0 {
 		t.Fatal("ref path must not store a secret")
 	}
-	if got := e.agent.last(t).jsonBody(t); got["passphrase"] != plainB || got["passphrase_ref"] != "sec_9" {
+	if got := e.agent.last(t).jsonBody(t); got["passphrase"] != plainB || got["passphrase_ref"] != nil {
 		t.Fatalf("agent body %v", got)
 	}
 	var out map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
-	if out["passphrase_ref"] != "sec_9" || out["spec"].(map[string]any)["has_passphrase"] != true {
+	if out["profile"].(map[string]any)["passphrase_ref"] != "sec_9" {
 		t.Fatalf("response %v", out)
-	}
-	if item := out["items"].([]any)[0].(map[string]any); item["has_passphrase"] != nil {
-		t.Fatalf("empty password must not set has_passphrase: %v", item)
 	}
 	for _, b := range e.vault.resolved {
 		if !bytes.Equal(b, make([]byte, len(b))) {
 			t.Fatalf("resolved plaintext not zeroed: %q", b)
 		}
 	}
+	// Adopt with a ref works the same way.
+	e.do("POST", "/api/v1/network/wifi/profiles/"+uuid1+"/adopt", `{"name":"LabNet","passphrase_ref":"sec_9"}`)
+	if got := e.agent.last(t).jsonBody(t); got["passphrase"] != plainB || got["passphrase_ref"] != nil || got["name"] != "LabNet" {
+		t.Fatalf("adopt body %v", got)
+	}
+}
+
+func TestWifiScrubResponses(t *testing.T) {
+	e := newWifiEnv(t, nil)
+	e.agent.on("GET /agent/v1/network/wifi/profiles", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"items": []any{
+			map[string]any{"id": uuid1, "has_passphrase": true, "password": ""},
+			map[string]any{"id": "b", "spec": map[string]any{"psk": plainB}},
+		}})
+	})
+	w := e.do("GET", "/api/v1/network/wifi/profiles", "")
+	e.noLeak(t, w.Body.String())
+	var out struct {
+		Items []map[string]any `json:"items"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if out.Items[0]["has_passphrase"] != true || out.Items[1]["spec"].(map[string]any)["has_passphrase"] != true {
+		t.Fatalf("%v", out.Items)
+	}
 }
 
 func TestWifiNoPassphrasePassThrough(t *testing.T) {
 	e := newWifiEnv(t, func(d *Deps) { d.Secrets, d.SecretResolver = nil, nil })
 	body := `{"ssid":"lab-ssid", "priority":3}`
-	w := e.do("PUT", "/api/v1/network/wifi/profiles/home", body)
+	w := e.do("PUT", "/api/v1/network/wifi/profiles/"+uuid1, body)
 	if w.Code != 200 || string(e.agent.last(t).Body) != body {
 		t.Fatalf("%d agent got %q", w.Code, e.agent.last(t).Body)
 	}
-	// null / empty passphrase is not a secret either.
-	w = e.do("PUT", "/api/v1/network/wifi/profiles/home", `{"passphrase":null,"passphrase_ref":""}`)
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
+	// null / empty passphrase is not a secret; an empty ref is dropped.
+	w = e.do("PUT", "/api/v1/network/wifi/profiles/"+uuid1, `{"passphrase":null,"passphrase_ref":""}`)
+	if got := e.agent.last(t).jsonBody(t); w.Code != 200 || len(got) != 1 {
+		t.Fatal(w.Code, got)
 	}
 }
 
@@ -247,15 +357,17 @@ func TestWifiVaultMissing(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		mod  func(*Deps)
+		path string
 		body string
 	}{
-		{"no writer", func(d *Deps) { d.Secrets = nil }, `{"passphrase":` + jq(plainA) + `}`},
-		{"no resolver", func(d *Deps) { d.SecretResolver = nil }, `{"passphrase_ref":"sec_1"}`},
-		{"neither", func(d *Deps) { d.Secrets, d.SecretResolver = nil, nil }, `{"passphrase":` + jq(plainA) + `}`},
+		{"no writer", func(d *Deps) { d.Secrets = nil }, "/api/v1/network/wifi/profiles", `{"passphrase":` + jq(plainA) + `}`},
+		{"no resolver", func(d *Deps) { d.SecretResolver = nil }, "/api/v1/network/wifi/profiles", `{"passphrase_ref":"sec_1"}`},
+		{"neither, bulk", func(d *Deps) { d.Secrets, d.SecretResolver = nil, nil }, "/api/v1/network/wifi/profiles/bulk", `{"profiles":[{"passphrase":` + jq(plainA) + `}]}`},
+		{"ap profile", func(d *Deps) { d.Secrets = nil }, "/api/v1/services/wifiap/profiles/field-ap/activate", `{"passphrase":` + jq(plainA) + `}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newWifiEnv(t, tc.mod)
-			w := e.do("POST", "/api/v1/network/wifi/profiles", tc.body)
+			w := e.do("POST", tc.path, tc.body)
 			if w.Code != 503 || decodeErr(t, w).Details["component"] != "vault" {
 				t.Fatalf("%d %s", w.Code, w.Body.String())
 			}
@@ -270,25 +382,31 @@ func TestWifiVaultMissing(t *testing.T) {
 func TestWifiInvalidSecrets(t *testing.T) {
 	e := newWifiEnv(t, nil)
 	for _, tc := range []struct {
-		body  string
-		code  int
-		field string
+		path, body, field string
 	}{
-		{`{"passphrase":"x1234567","passphrase_ref":"sec_1"}`, 400, "passphrase"},
-		{`{"passphrase":12345678}`, 400, "passphrase"},
-		{`{"passphrase_ref":5}`, 400, "passphrase_ref"},
-		{`{"passphrase_ref":"sec_missing"}`, 400, "passphrase_ref"},
-		{`[1,2]`, 400, ""},
-		{`{"ap":{"passphrase":1}}`, 400, "passphrase"},
-		{`{"ap":{"x":}}`, 400, ""},
+		{"/api/v1/network/wifi/profiles", `{"passphrase":"x1234567","passphrase_ref":"sec_1"}`, "passphrase"},
+		{"/api/v1/network/wifi/profiles", `{"passphrase":12345678}`, "passphrase"},
+		{"/api/v1/network/wifi/profiles", `{"passphrase_ref":5}`, "passphrase_ref"},
+		{"/api/v1/network/wifi/profiles", `{"passphrase_ref":"sec_missing"}`, "passphrase_ref"},
+		{"/api/v1/network/wifi/profiles", `{"passphrase_ref":"vault:"}`, "passphrase_ref"},
+		{"/api/v1/network/wifi/profiles", `[1,2]`, ""},
 	} {
-		w := e.do("PUT", "/api/v1/network/wifi/roaming", tc.body)
-		if w.Code != tc.code {
+		w := e.do("POST", tc.path, tc.body)
+		if w.Code != 400 {
 			t.Errorf("%s: %d %s", tc.body, w.Code, w.Body.String())
 			continue
 		}
 		if ce := decodeErr(t, w); tc.field != "" && ce.Details["field"] != tc.field {
 			t.Errorf("%s: details %v", tc.body, ce.Details)
+		}
+	}
+	for _, body := range []string{
+		`{"ap_passphrase":"x1234567","ap_passphrase_ref":"sec_1"}`,
+		`{"serve_ui":"yes"}`,
+		`{"fallback":{"serve_ui":1}}`,
+	} {
+		if w := e.do("PUT", "/api/v1/network/wifi/roaming", body); w.Code != 400 {
+			t.Errorf("%s: %d %s", body, w.Code, w.Body.String())
 		}
 	}
 	if e.agent.count() != 0 {
@@ -323,51 +441,55 @@ func TestWifiVaultErrors(t *testing.T) {
 func TestWifiBulk(t *testing.T) {
 	e := newWifiEnv(t, nil)
 	e.vault.vals["sec_ref"] = []byte(plainB)
+	// wificlient: Page<BulkItem{name, id?, error?}> in request order.
 	e.agent.on("POST /agent/v1/network/wifi/profiles/bulk", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Items []map[string]any `json:"items"`
+			Profiles []map[string]any `json:"profiles"`
 		}
 		_ = json.Unmarshal(e.agent.lastBody(), &in)
-		out := make([]any, len(in.Items))
-		for i, it := range in.Items {
-			out[i] = map[string]any{"id": it["id"], "ok": true, "psk": it["passphrase"]}
+		out := make([]any, len(in.Profiles))
+		for i, it := range in.Profiles {
+			item := map[string]any{"name": it["name"], "id": fmt.Sprintf("uuid-%d", i)}
+			if i == 2 {
+				item = map[string]any{"name": it["name"], "error": map[string]any{"code": "invalid_argument", "message": "bad " + fmt.Sprint(it["passphrase"])}}
+			}
+			out[i] = item
 		}
 		writeJSON(w, 200, map[string]any{"items": out})
 	})
-	body := `{"replace":false,"items":[{"id":"a","passphrase":` + jq(plainA) + `},{"id":"b","passphrase_ref":"sec_ref"},{"id":"c","ssid":"lab-ssid"}]}`
+	body := `{"profiles":[{"name":"a","passphrase":` + jq(plainA) + `},{"name":"b","passphrase_ref":"sec_ref"},{"name":"c","passphrase":` + jq(plainB) + `},{"name":"d","ssid":"lab-ssid"}]}`
 	w := e.do("POST", "/api/v1/network/wifi/profiles/bulk", body)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	e.noLeak(t, w.Body.String())
 	got := e.agent.last(t).jsonBody(t)
-	items := got["items"].([]any)
-	if got["replace"] != false || len(items) != 3 ||
-		items[0].(map[string]any)["passphrase"] != plainA || items[1].(map[string]any)["passphrase"] != plainB ||
-		items[2].(map[string]any)["passphrase"] != nil {
+	items := got["profiles"].([]any)
+	if len(items) != 4 || items[0].(map[string]any)["passphrase"] != plainA || items[1].(map[string]any)["passphrase"] != plainB ||
+		items[1].(map[string]any)["passphrase_ref"] != nil || items[3].(map[string]any)["passphrase"] != nil {
 		t.Fatalf("agent body %v", got)
 	}
 	var out struct {
 		Items []map[string]any `json:"items"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
-	if out.Items[0]["passphrase_ref"] != "sec_1" || out.Items[1]["passphrase_ref"] != "sec_ref" || out.Items[2]["passphrase_ref"] != nil ||
-		out.Items[0]["has_passphrase"] != true {
+	if out.Items[0]["passphrase_ref"] != "sec_1" || out.Items[1]["passphrase_ref"] != "sec_ref" || out.Items[2]["passphrase_ref"] != "sec_2" ||
+		out.Items[3]["passphrase_ref"] != nil || out.Items[3]["has_passphrase"] != nil || out.Items[0]["has_passphrase"] != true {
 		t.Fatalf("response %v", out.Items)
 	}
 
 	// Bare array body.
 	e.agent.on("POST /agent/v1/network/wifi/profiles/bulk", e.echo)
-	w = e.do("POST", "/api/v1/network/wifi/profiles/bulk", `[{"id":"d","passphrase":`+jq(plainB)+`},{"id":"e"}]`)
+	w = e.do("POST", "/api/v1/network/wifi/profiles/bulk", `[{"name":"e","passphrase":`+jq(plainB)+`},{"name":"f"}]`)
 	var arr []map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &arr)
-	if w.Code != 200 || len(arr) != 2 || arr[0]["passphrase_ref"] != "sec_2" || arr[0]["has_passphrase"] != true {
+	if w.Code != 200 || len(arr) != 2 || arr[0]["passphrase_ref"] != "sec_3" || arr[0]["has_passphrase"] != true {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	e.noLeak(t, w.Body.String())
 
 	// Unchanged bulk passes through byte for byte.
-	plain := `{"items":[{"id":"x"}]}`
+	plain := `{"profiles":[{"name":"x"}]}`
 	e.do("POST", "/api/v1/network/wifi/profiles/bulk", plain)
 	if string(e.agent.last(t).Body) != plain {
 		t.Fatalf("got %q", e.agent.last(t).Body)
@@ -380,17 +502,17 @@ func TestWifiBulkLimits(t *testing.T) {
 	for i := range items {
 		items[i] = `{"passphrase":` + jq(plainA) + `}`
 	}
-	w := e.do("POST", "/api/v1/network/wifi/profiles/bulk", `{"items":[`+strings.Join(items, ",")+`]}`)
+	w := e.do("POST", "/api/v1/network/wifi/profiles/bulk", `{"profiles":[`+strings.Join(items, ",")+`]}`)
 	if w.Code != 400 || e.vault.puts != 0 || e.agent.count() != 0 {
 		t.Fatalf("%d puts=%d", w.Code, e.vault.puts)
 	}
-	for _, body := range []string{`[1]`, `{"items":5}`, `[`, `{"items":[{"passphrase_ref":"nope"}]}`} {
+	for _, body := range []string{`[1]`, `{"profiles":5}`, `[`, `{"profiles":[{"passphrase_ref":"nope"}]}`} {
 		if w := e.do("POST", "/api/v1/network/wifi/profiles/bulk", body); w.Code != 400 {
 			t.Errorf("%s: %d", body, w.Code)
 		}
 	}
 	// A failing item after a stored one reports the item and the stored refs.
-	w = e.do("POST", "/api/v1/network/wifi/profiles/bulk", `{"profiles":[{"passphrase":`+jq(plainA)+`},{"passphrase_ref":"nope"}]}`)
+	w = e.do("POST", "/api/v1/network/wifi/profiles/bulk", `{"items":[{"passphrase":`+jq(plainA)+`},{"passphrase_ref":"nope"}]}`)
 	ce := decodeErr(t, w)
 	if w.Code != 400 || ce.Details["item"] != float64(1) || ce.Details["passphrase_refs"] == nil {
 		t.Fatalf("%d %v", w.Code, ce.Details)
@@ -401,20 +523,20 @@ func TestWifiBulkLimits(t *testing.T) {
 func TestWifiAgentErrorScrubbed(t *testing.T) {
 	e := newWifiEnv(t, nil)
 	e.agent.on("POST /agent/v1/network/wifi/profiles", agentErr(409, contracts.ErrConflict, "bad passphrase "+plainA,
-		map[string]any{"passphrase": plainA, "nested": map[string]any{"psk": "x"}}))
-	w := e.do("POST", "/api/v1/network/wifi/profiles", `{"id":"home","passphrase":`+jq(plainA)+`}`)
+		map[string]any{"passphrase": plainA, "reason": "radio_busy", "nested": map[string]any{"psk": "x"}}))
+	w := e.do("POST", "/api/v1/network/wifi/profiles", `{"name":"home","passphrase":`+jq(plainA)+`}`)
 	if w.Code != 409 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	e.noLeak(t, w.Body.String())
 	ce := decodeErr(t, w)
-	if ce.Details["passphrase_ref"] != "sec_1" || ce.Details["has_passphrase"] != true || !strings.Contains(ce.Message, redacted) {
+	if ce.Details["passphrase_ref"] != "sec_1" || ce.Details["reason"] != "radio_busy" || ce.Details["has_passphrase"] != true || !strings.Contains(ce.Message, redacted) {
 		t.Fatalf("%+v", ce)
 	}
 	// Non-envelope error bodies are redacted too.
 	e.agent.on("POST /agent/v1/network/wifi/profiles", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(500)
-		_, _ = w.Write([]byte("hostapd said " + plainB))
+		_, _ = w.Write([]byte("nmcli said " + plainB))
 	})
 	w = e.do("POST", "/api/v1/network/wifi/profiles", `{"passphrase":`+jq(plainB)+`}`)
 	if w.Code != 500 {
@@ -439,8 +561,8 @@ func TestWifiResponseEdgeCases(t *testing.T) {
 	if w := e.do("GET", "/api/v1/network/wifi/status", ""); w.Code != 500 {
 		t.Fatal(w.Code)
 	}
-	e.agent.on("DELETE /agent/v1/network/wifi/profiles/a", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
-	if w := e.do("DELETE", "/api/v1/network/wifi/profiles/a", ""); w.Code != 204 || w.Body.Len() != 0 {
+	e.agent.on("DELETE /agent/v1/services/wifiap/profiles/a", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	if w := e.do("DELETE", "/api/v1/services/wifiap/profiles/a", ""); w.Code != 204 || w.Body.Len() != 0 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	e.agent.on("GET /agent/v1/network/wifi/scan", func(w http.ResponseWriter, _ *http.Request) {
@@ -471,10 +593,9 @@ func TestWifiAPSecrets(t *testing.T) {
 	if out["passphrase_ref"] != "sec_ap" || out["has_passphrase"] != true {
 		t.Fatalf("response %v", out)
 	}
-
 	// Service AP: top-level plaintext; secret endpoint with a plaintext.
 	e.do("POST", "/api/v1/services/service-ap", `{"ap":{"id":"s1","ssid":"lab-ssid"},"passphrase":`+jq(plainA)+`,"address":"192.0.2.1/24"}`)
-	if got := e.agent.last(t).jsonBody(t); got["passphrase"] != plainA || got["passphrase_ref"] != nil || got["address"] != "192.0.2.1/24" {
+	if got := e.agent.last(t).jsonBody(t); got["passphrase"] != plainA || got["address"] != "192.0.2.1/24" {
 		t.Fatalf("service-ap body %v", got)
 	}
 	if !strings.HasPrefix(e.vault.names[0], "wifi:service-ap:") {
@@ -488,63 +609,246 @@ func TestWifiAPSecrets(t *testing.T) {
 		t.Fatalf("name %v", e.vault.names)
 	}
 	e.noLeak(t, w.Body.String())
-	// Listing is scrubbed as well.
-	e.agent.on("GET /agent/v1/services/wifiap", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, map[string]any{"items": []any{map[string]any{"passphrase": plainA}}})
-	})
-	w = e.do("GET", "/api/v1/services/wifiap", "")
+}
+
+func TestAPProfileSecrets(t *testing.T) {
+	e := newWifiEnv(t, nil)
+	e.agent.on("PUT /agent/v1/services/wifiap/profiles/field-ap", e.echo)
+	// The agent stores AP profiles without a passphrase: it stays in the vault.
+	w := e.do("PUT", "/api/v1/services/wifiap/profiles/field-ap", `{"id":"field-ap","ssid":"lab-ssid","country":"SE","channel":6,"passphrase":`+jq(plainA)+`}`)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
 	e.noLeak(t, w.Body.String())
-	if !strings.Contains(w.Body.String(), `"has_passphrase":true`) {
-		t.Fatal(w.Body.String())
+	if got := e.agent.last(t).jsonBody(t); got["passphrase"] != nil || got["ssid"] != "lab-ssid" {
+		t.Fatalf("agent body %v", got)
+	}
+	if e.vault.names[0] != APSecretName("field-ap") {
+		t.Fatalf("names %v", e.vault.names)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if out["passphrase_ref"] != "sec_1" || out["has_passphrase"] != true {
+		t.Fatalf("response %v", out)
+	}
+	// Activate without a passphrase fills it in from the profile's secret
+	// (also through the settings-UI alias).
+	for _, p := range []string{"/api/v1/services/wifiap/profiles/field-ap/activate", "/api/v1/services/wifiap/field-ap/activate"} {
+		w = e.do("POST", p, `{"persistent":true}`)
+		got := e.agent.last(t)
+		if w.Code != 200 || got.Path != "/agent/v1/services/wifiap/profiles/field-ap/activate" || got.jsonBody(t)["passphrase"] != plainA {
+			t.Fatalf("%s: %d %v", p, w.Code, got.jsonBody(t))
+		}
+		e.noLeak(t, w.Body.String())
+	}
+	// Unknown profile: forwarded as is (the agent answers 400).
+	e.do("POST", "/api/v1/services/wifiap/profiles/other/activate", `{}`)
+	if got := e.agent.last(t).jsonBody(t); got["passphrase"] != nil {
+		t.Fatalf("%v", got)
+	}
+	// A second passphrase without a replacing vault is a conflict.
+	w = e.do("PUT", "/api/v1/services/wifiap/field-ap", `{"ssid":"lab-ssid","passphrase":`+jq(plainB)+`}`)
+	if w.Code != 409 || decodeErr(t, w).Details["field"] != "passphrase" {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	e.noLeak(t, w.Body.String())
+
+	// With SecretReplacer the stored passphrase is replaced in place.
+	rv := replacingVault{newVault()}
+	e2 := newWifiEnv(t, func(d *Deps) { d.Secrets, d.SecretResolver = rv, rv })
+	for _, p := range []string{plainA, plainB} {
+		if w := e2.do("PUT", "/api/v1/services/wifiap/profiles/field-ap", `{"passphrase":`+jq(p)+`}`); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if len(rv.names) != 1 || string(rv.vals[rv.byName[APSecretName("field-ap")]]) != plainB {
+		t.Fatalf("%v", rv.names)
+	}
+	e2.do("POST", "/api/v1/services/wifiap/profiles/field-ap/deactivate", "")
+	if got := e2.agent.last(t); got.Path != "/agent/v1/services/wifiap/profiles/field-ap/deactivate" || len(got.Body) != 0 {
+		t.Fatalf("%+v", got)
 	}
 }
 
-func TestWifiRoamingNestedAP(t *testing.T) {
+func TestWifiRoaming(t *testing.T) {
 	e := newWifiEnv(t, nil)
-	e.agent.on("PUT /agent/v1/network/wifi/roaming", e.echo)
-	w := e.do("PUT", "/api/v1/network/wifi/roaming", `{"enabled":true,"serve_ui":true,"fallback_ap":{"ssid":"lab-ssid","passphrase":`+jq(plainA)+`}}`)
+	// wificlient answers PUT with RoamingStatus.
+	e.agent.on("PUT /agent/v1/network/wifi/roaming", func(w http.ResponseWriter, _ *http.Request) {
+		var in map[string]any
+		_ = json.Unmarshal(e.agent.lastBody(), &in)
+		writeJSON(w, 200, map[string]any{"config": map[string]any{"fallback": in["fallback"]}, "has_ap_passphrase": in["ap_passphrase"] != nil,
+			"phase": "client", "fallback_active": false, "ap_passphrase": in["ap_passphrase"]})
+	})
+	// The AP profile passphrase was stored earlier.
+	if w := e.do("PUT", "/api/v1/services/wifiap/profiles/field-ap", `{"passphrase":`+jq(plainA)+`}`); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	w := e.do("PUT", "/api/v1/network/wifi/roaming", `{"fallback":{"enabled":true,"interface":"wlan0","ap_profile":"field-ap","address":"192.0.2.1/24","serve_ui":true}}`)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	e.noLeak(t, w.Body.String())
 	got := e.agent.last(t).jsonBody(t)
-	ap := got["fallback_ap"].(map[string]any)
-	if ap["passphrase"] != plainA || ap["passphrase_ref"] != "sec_1" || got["serve_ui"] != true {
+	fb := got["fallback"].(map[string]any)
+	if got["ap_passphrase"] != plainA || fb["serve_ui"] != nil || fb["ap_profile"] != "field-ap" {
 		t.Fatalf("agent body %v", got)
-	}
-	if !strings.HasPrefix(e.vault.names[0], "wifi:wifi-roaming:lab-ssid:") {
-		t.Fatalf("name %v", e.vault.names)
 	}
 	var out map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
-	if out["fallback_ap"].(map[string]any)["passphrase_ref"] != "sec_1" || out["fallback_ap"].(map[string]any)["has_passphrase"] != true {
-		t.Fatalf("response %v", out)
+	if !e.ui.on || out["serve_ui"] != true || out["config"].(map[string]any)["fallback"].(map[string]any)["serve_ui"] != true || out["has_ap_passphrase"] != true {
+		t.Fatalf("response %v (ui %v)", out, e.ui.on)
+	}
+	// Explicit plaintext: stored under the AP profile name, forwarded once.
+	w = e.do("PUT", "/api/v1/network/wifi/roaming", `{"fallback":{"enabled":true,"ap_profile":"site-ap"},"serve_ui":false,"ap_passphrase":`+jq(plainB)+`}`)
+	if got := e.agent.last(t).jsonBody(t); w.Code != 200 || got["ap_passphrase"] != plainB || got["serve_ui"] != nil || e.ui.on {
+		t.Fatalf("%d %v", w.Code, got)
+	}
+	if e.vault.names[1] != APSecretName("site-ap") || !strings.Contains(w.Body.String(), `"ap_passphrase_ref":"sec_2"`) {
+		t.Fatalf("%v %s", e.vault.names, w.Body.String())
+	}
+	e.noLeak(t, w.Body.String())
+	// Disabled fallback: no lookup.
+	e.do("PUT", "/api/v1/network/wifi/roaming", `{"fallback":{"enabled":false,"ap_profile":"field-ap"}}`)
+	if got := e.agent.last(t).jsonBody(t); got["ap_passphrase"] != nil {
+		t.Fatalf("%v", got)
+	}
+	// GET adds the stored opt-in.
+	e.ui.on = true
+	e.agent.on("GET /agent/v1/network/wifi/roaming", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"config": map[string]any{"fallback": map[string]any{"enabled": true}}})
+	})
+	w = e.do("GET", "/api/v1/network/wifi/roaming", "")
+	if !strings.Contains(w.Body.String(), `"serve_ui":true`) {
+		t.Fatal(w.Body.String())
+	}
+	// Store failures.
+	e.ui.err = errors.New("db down")
+	if w := e.do("PUT", "/api/v1/network/wifi/roaming", `{"serve_ui":true}`); w.Code != 503 {
+		t.Fatal(w.Code)
+	}
+	if w := e.do("GET", "/api/v1/network/wifi/roaming", ""); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	// No store: serve_ui cannot be set.
+	e3 := newWifiEnv(t, func(d *Deps) { d.FallbackUI = nil })
+	if w := e3.do("PUT", "/api/v1/network/wifi/roaming", `{"fallback":{"serve_ui":true}}`); w.Code != 503 || decodeErr(t, w).Details["component"] != "settings" {
+		t.Fatal(w.Code, w.Body.String())
 	}
 }
 
-func TestUIRouteParity(t *testing.T) {
+func TestTransactionsMerged(t *testing.T) {
 	e := newWifiEnv(t, nil)
-	e.vault.vals["sec_7"] = []byte(plainB)
-	// Legacy "vault:<id>" refs are accepted and normalized to the bare id.
-	w := e.do("PUT", "/api/v1/services/wifiap/ap1", `{"ssid":"lab-ssid","passphrase_ref":"vault:sec_7"}`)
-	if got := e.agent.last(t); w.Code != 200 || got.Path != "/agent/v1/services/wifiap/ap1" || got.jsonBody(t)["passphrase"] != plainB {
+	e.agent.on("GET /agent/v1/network/transactions", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"items": []any{map[string]any{"id": "tx-1", "state": "pending"}, "junk"}})
+	})
+	e.agent.on("GET /agent/v1/network/wifi/transactions", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"items": []any{map[string]any{"id": "wtx-1", "state": "pending", "interface": "wlan0"}}})
+	})
+	var out struct {
+		Items []map[string]any `json:"items"`
+	}
+	w := e.do("GET", "/api/v1/network/transactions?state=pending", "")
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if w.Code != 200 || len(out.Items) != 2 || out.Items[0]["kind"] != "iface" || out.Items[1]["kind"] != "wifi" || out.Items[1]["id"] != "wtx-1" {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), `"passphrase_ref":"sec_7"`) {
+	if h := e.agent.last(t).Header; h.Get(agentclient.HeaderMgmtPeers) != "192.0.2.50" {
+		t.Fatal("mgmt peers not forwarded")
+	}
+	w = e.do("GET", "/api/v1/network/transactions?state=confirmed", "")
+	out.Items = nil
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if len(out.Items) != 0 {
 		t.Fatal(w.Body.String())
 	}
-	e.noLeak(t, w.Body.String())
-	if w := e.do("PUT", "/api/v1/network/wifi/profiles/p", `{"passphrase_ref":"vault:"}`); w.Code != 400 {
-		t.Fatal(w.Code)
+	// An agent without Wi-Fi support still lists interface transactions.
+	e.agent.on("GET /agent/v1/network/wifi/transactions", agentErr(404, contracts.ErrNotFound, "no route", nil))
+	w = e.do("GET", "/api/v1/network/transactions", "")
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if w.Code != 200 || len(out.Items) != 1 {
+		t.Fatal(w.Body.String())
 	}
-	for _, p := range []string{"/api/v1/services/wifiap/ap1/activate", "/api/v1/services/wifiap/ap1/deactivate"} {
-		if w := e.do("POST", p, `{}`); w.Code != 200 || e.agent.last(t).Path != strings.Replace(p, "/api/v1", "/agent/v1", 1) {
-			t.Fatal(p, w.Code)
+	for _, h := range []http.HandlerFunc{
+		agentErr(500, contracts.ErrInternal, "boom", nil),
+		func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("nope")) },
+		func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(bytes.Repeat([]byte(" "), maxScrubBody+1))
+		},
+	} {
+		e.agent.on("GET /agent/v1/network/transactions", h)
+		if w := e.do("GET", "/api/v1/network/transactions", ""); w.Code != 500 {
+			t.Fatal(w.Code, w.Body.String())
 		}
 	}
-	e.do("GET", "/api/v1/network/transactions?state=pending", "")
-	if got := e.agent.last(t); got.Query["state"][0] != "pending" {
-		t.Fatalf("query %v", got.Query)
+	e.srv.Close()
+	if w := e.do("GET", "/api/v1/network/transactions", ""); w.Code != 503 {
+		t.Fatal(w.Code)
+	}
+	e4 := newEnv(t, func(d *Deps) { d.Agent = nil })
+	if w := e4.do("GET", "/api/v1/network/transactions", ""); w.Code != 503 {
+		t.Fatal(w.Code)
+	}
+}
+
+func TestTransactionRouting(t *testing.T) {
+	e := newWifiEnv(t, nil)
+	for _, tc := range []struct{ public, agent string }{
+		{"/api/v1/network/transactions/wtx-1/confirm", "/agent/v1/network/wifi/transactions/wtx-1/confirm"},
+		{"/api/v1/network/changes/wtx-1/revert", "/agent/v1/network/wifi/transactions/wtx-1/revert"},
+		{"/api/v1/network/transactions/tx-1/confirm", "/agent/v1/network/transactions/tx-1/confirm"},
+		{"/api/v1/network/wifi/transactions/wtx-1/revert", "/agent/v1/network/wifi/transactions/wtx-1/revert"},
+	} {
+		if w := e.do("POST", tc.public, ""); w.Code != 200 || e.agent.last(t).Path != tc.agent {
+			t.Errorf("%s → %s (%d)", tc.public, e.agent.last(t).Path, w.Code)
+		}
+	}
+	// Unknown prefix: iface first, then Wi-Fi on 404.
+	e.agent.on("GET /agent/v1/network/transactions/legacy-1", agentErr(404, contracts.ErrNotFound, "no such transaction", nil))
+	n := e.agent.count()
+	if w := e.do("GET", "/api/v1/network/transactions/legacy-1", ""); w.Code != 200 || e.agent.last(t).Path != "/agent/v1/network/wifi/transactions/legacy-1" || e.agent.count() != n+2 {
+		t.Fatal(w.Code, e.agent.last(t).Path)
+	}
+	if w := e.do("GET", "/api/v1/network/transactions/bad..id", ""); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+}
+
+func TestFallbackAPHost(t *testing.T) {
+	e := newWifiEnv(t, nil)
+	e.agent.on("GET /agent/v1/network/wifi/roaming", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"config": map[string]any{"fallback": map[string]any{"enabled": true, "address": "192.0.2.1/24"}},
+			"fallback_active": true, "fallback_address": "192.0.2.1/24"})
+	})
+	ctx := context.Background()
+	if h, ok, err := e.h.FallbackAPHost(ctx); err != nil || ok || h != "" {
+		t.Fatalf("not opted in: %q %v %v", h, ok, err)
+	}
+	e.ui.on = true
+	if h, ok, err := e.h.FallbackAPHost(ctx); err != nil || !ok || h != "192.0.2.1" {
+		t.Fatalf("%q %v %v", h, ok, err)
+	}
+	e.agent.on("GET /agent/v1/network/wifi/roaming", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"config": map[string]any{"fallback": map[string]any{"enabled": false}}})
+	})
+	if _, ok, err := e.h.FallbackAPHost(ctx); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	e.ui.err = errors.New("db down")
+	if _, ok, err := e.h.FallbackAPHost(ctx); err == nil || ok {
+		t.Fatal("want store error")
+	}
+	e.ui.err = nil
+	e.srv.Close()
+	if _, ok, err := e.h.FallbackAPHost(ctx); err == nil || ok {
+		t.Fatal("want agent error")
+	}
+	noUI := newWifiEnv(t, func(d *Deps) { d.FallbackUI = nil })
+	if _, ok, err := noUI.h.FallbackAPHost(ctx); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	noAgent := newWifiEnv(t, func(d *Deps) { d.Agent = nil })
+	if _, _, err := noAgent.h.FallbackAPHost(ctx); err == nil {
+		t.Fatal("want error")
 	}
 }
 
@@ -565,9 +869,9 @@ func TestSecretCallZeroes(t *testing.T) {
 	rt := route{method: "POST", public: "/network/wifi/profiles", secrets: secretOne, keepRef: true}
 	r, _ := http.NewRequest("POST", "/", nil)
 	sc := &secretCall{}
-	in := []byte(`{"id":"x","passphrase":` + jq(plainA) + `}`)
+	in := []byte(`{"name":"x","passphrase":` + jq(plainA) + `}`)
 	out, err := e.h.applySecrets(context.Background(), rt, r, in, sc)
-	if err != nil || !bytes.Contains(out, []byte(jq(plainA))) {
+	if err != nil || !bytes.Contains(out, []byte(jq(plainA))) || !bytes.Contains(out, []byte(`"passphrase_ref":"sec_1"`)) {
 		t.Fatalf("%s %v", out, err)
 	}
 	tracked := append([][]byte(nil), sc.wipe...)
@@ -612,6 +916,9 @@ func TestVaultNameAndHelpers(t *testing.T) {
 	if a, b := vaultName(route{public: "/services/wifiap"}, ""), vaultName(route{public: "/services/wifiap"}, ""); a == b || !strings.HasPrefix(a, "wifi:wifiap:") {
 		t.Fatalf("%q %q", a, b)
 	}
+	if n := vaultName(route{public: "/network/wifi/roaming"}, ""); !strings.HasPrefix(n, "wifi:wifi-roaming:") {
+		t.Fatal(n)
+	}
 	if err := withItem(errors.New("x"), 1); err.Error() != "x" {
 		t.Fatal(err)
 	}
@@ -624,6 +931,11 @@ func TestVaultNameAndHelpers(t *testing.T) {
 	if redactPlain([]byte("abc"), nil) == nil {
 		t.Fatal("redact nil")
 	}
-	injectRefs(map[string]any{}, nil)
-	injectRefs([]any{map[string]any{}}, &secretCall{any: true, bulk: true, refs: []string{"a", "b"}}) // length mismatch: no-op
+	injectRefs(map[string]any{}, route{}, nil)
+	injectRefs([]any{map[string]any{}}, route{}, &secretCall{any: true, bulk: true, refs: []string{"a", "b"}}) // length mismatch: no-op
+	injectRefs("x", route{}, &secretCall{any: true, refs: []string{"a"}})
+	injectServeUI("x", true)
+	if pk, rk, hk := (route{secretKey: "ap_passphrase"}).secretKeys(); pk != "ap_passphrase" || rk != "ap_passphrase_ref" || hk != "has_ap_passphrase" {
+		t.Fatal(pk, rk, hk)
+	}
 }

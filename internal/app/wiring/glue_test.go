@@ -250,3 +250,27 @@ func TestSecretExists(t *testing.T) {
 		t.Fatal("nil vault")
 	}
 }
+
+func TestFallbackUIAndReplace(t *testing.T) {
+	a, _, d := build(t)
+	ctx := context.Background()
+	f := fallbackUI{d}
+	if on, err := f.FallbackServeUI(ctx); err != nil || on {
+		t.Fatal(on, err)
+	}
+	if err := f.SetFallbackServeUI(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := f.FallbackServeUI(ctx); !on {
+		t.Fatal("not stored")
+	}
+	vp := vaultPutter{a.Services.Vault}
+	id1, err := vp.ReplaceSecret(ctx, "wifiap-profile:field-ap", "wifi_psk", []byte("first-pass-123"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := vp.ReplaceSecret(ctx, "wifiap-profile:field-ap", "wifi_psk", []byte("second-pass-456"))
+	if err != nil || id2 != id1 {
+		t.Fatal(id1, id2, err)
+	}
+}
