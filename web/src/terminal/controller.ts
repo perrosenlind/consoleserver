@@ -51,6 +51,13 @@ export interface Addons {
   serialize?: { serialize(o?: { scrollback?: number }): string };
 }
 
+/** RX output transform (shape of terminal-plus' HighlightWriter). */
+export interface RxWriter {
+  write(data: string | Uint8Array, cb?: () => void): void;
+  flush(): void;
+  dispose(): void;
+}
+
 export interface ControllerDeps {
   openStream(sessionId: string, h: StreamHandlers): TerminalStream;
   /** Called for every user keystroke/paste; the router decides where it goes (broadcast). */
@@ -111,6 +118,12 @@ export class TermController {
   private opened = false;
   private disposed = false;
   private ro: ResizeObserver | null = null;
+  /** Optional RX output transform (terminal-plus highlighter). */
+  private rxWriter: RxWriter | null = null;
+  /** Observers of user keystrokes/pastes (terminal-plus line tracking). */
+  private readonly inputTaps = new Set<(data: string) => void>();
+  /** Extra key filter (terminal-plus command assist); false = consumed. */
+  private keyHook: ((e: KeyboardEvent) => boolean) | null = null;
   private refetchTimer: ReturnType<typeof setTimeout> | null = null;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private fitRaf = 0;
@@ -148,7 +161,10 @@ export class TermController {
     this.addons = created.addons;
 
     this.term.attachCustomKeyEventHandler((e) => this.onKey(e));
-    this.term.onData((d) => this.deps.onInput(this.paneId, textToBytes(d)));
+    this.term.onData((d) => {
+      for (const tap of this.inputTaps) tap(d);
+      this.deps.onInput(this.paneId, textToBytes(d));
+    });
     this.term.onBinary((d) => {
       const b = new Uint8Array(d.length);
       for (let i = 0; i < d.length; i++) b[i] = d.charCodeAt(i) & 0xff;
@@ -240,6 +256,10 @@ export class TermController {
     if (this.fitRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.fitRaf);
     this.stream.stop();
     this.detach();
+    this.rxWriter?.dispose();
+    this.rxWriter = null;
+    this.inputTaps.clear();
+    this.keyHook = null;
     this.timestamps.clear();
     this.term.dispose();
   }
@@ -255,10 +275,32 @@ export class TermController {
     return this.stream.send(data, bid);
   }
 
+  /**
+   * Route RX output through a transform (e.g. the vendor highlighter). The
+   * factory gets the raw terminal as its write target; null restores direct
+   * writes. The previous writer is flushed and disposed.
+   */
+  setRxWriter(make: ((target: { write(data: string | Uint8Array, cb?: () => void): void }) => RxWriter) | null): void {
+    this.rxWriter?.flush();
+    this.rxWriter?.dispose();
+    this.rxWriter = make && !this.disposed ? make({ write: (d, cb) => this.term.write(d, cb) }) : null;
+  }
+
+  /** Observe user input (before routing). Returns an unsubscribe function. */
+  addInputTap(fn: (data: string) => void): () => void {
+    this.inputTaps.add(fn);
+    return () => this.inputTaps.delete(fn);
+  }
+
+  /** Install a key hook consulted before the app key filter; return false to consume. */
+  setKeyHook(fn: ((e: KeyboardEvent) => boolean) | null): void {
+    this.keyHook = fn;
+  }
+
   private writeRx(data: Uint8Array, ts: number): void {
     const buf = this.term.buffer.active;
     const from = buf.baseY + buf.cursorY;
-    this.term.write(data, () => {
+    (this.rxWriter ?? this.term).write(data, () => {
       if (this.disposed) return;
       const b = this.term.buffer.active;
       const cur = b.baseY + b.cursorY;
@@ -279,6 +321,7 @@ export class TermController {
       void this.pasteFromClipboard();
       return false;
     }
+    if (this.keyHook && !this.keyHook(e)) return false;
     if (this.deps.keyFilter && !this.deps.keyFilter(e)) return false;
     return true;
   }

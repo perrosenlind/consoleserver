@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSettingsMock } from '../../../mock/settings';
+import { createSettingsMock, createWifiMock } from '../../../mock/settings';
 import { toasts } from '../../state/toasts';
 import { currentView } from '../../state/workspace';
 import { answer, resetAll, type FakeBackend } from '../../test/fakes';
@@ -8,6 +8,7 @@ import { DialogHost, dialogs } from '../../ui/dialogs';
 import SettingsPage, { PendingChangesBanner } from './index';
 import { loadPendingChanges, pendingOnly, txnChange, txnLabel } from './pending';
 import { Bars, emptyNetwork } from './Wireless';
+import { apIdFor } from './wifiWire';
 import {
   byPriority,
   canDelete,
@@ -72,7 +73,7 @@ const page = () =>
     </>,
   );
 
-const wifiState = () => (mock._state().wifi as unknown as () => { profiles: WifiProfile[]; aps: ApProfile[]; roaming: { fallback: Record<string, unknown> }; txns: Map<string, unknown> })();
+const wifiState = () => (mock._state().wifi as unknown as () => ReturnType<ReturnType<typeof createWifiMock>['state']>)();
 
 describe('wifi logic', () => {
   it('signal bars, ordering, would-connect, delete guard', () => {
@@ -120,26 +121,38 @@ describe('wifi logic', () => {
     expect(validateProfile({ ...man, ipv4: { ...man.ipv4, address: '192.0.2.5/24', dns: ['x'] } }, undefined, [])).toMatch(/DNS/);
     expect(validateProfile({ ...man, ipv4: { method: 'manual', address: '192.0.2.5/24', gateway: '192.0.2.1', dns: ['192.0.2.53'] } }, undefined, [])).toBeNull();
 
-    const ap = { name: 'a', interface: 'wlan1', ssid: 's', security: 'wpa2-psk' };
+    const ap = { name: 'a', interface: 'wlan1', ssid: 's', security: 'wpa2-psk', country: 'SE' };
     expect(validateAp({ ...ap, name: '' })).toMatch(/Name/);
     expect(validateAp({ ...ap, ssid: '' })).toMatch(/SSID/);
     expect(validateAp({ ...ap, interface: '' })).toMatch(/radio/);
+    expect(validateAp({ ...ap, security: 'none' })).toMatch(/WPA2 or WPA3/);
+    expect(validateAp({ ...ap, country: '' })).toMatch(/Country/);
     expect(validateAp(ap)).toMatch(/passphrase is required/);
     expect(validateAp({ ...ap, passphrase: 'short' })).toMatch(/8–63/);
-    expect(validateAp({ ...ap, passphrase: 'longenough', address_cidr: 'x' })).toMatch(/address/);
     expect(validateAp({ ...ap, passphrase: 'longenough' })).toBeNull();
+    expect(validateAp({ ...ap, country: 'se', passphrase_ref: 'v1' })).toBeNull();
+    // listed profiles: has_passphrase unknown, editing keeps the vault secret
+    const apEx: ApProfile = { id: 'a1', name: 'a1', interface: 'wlan1', ssid: 's', security: 'wpa2-psk', active: false };
+    expect(validateAp(ap, apEx)).toBeNull();
 
     const aps: ApProfile[] = [
-      { id: 'a1', name: 'A', interface: 'wlan1', ssid: 's', security: 'wpa2-psk', has_passphrase: true, active: false },
-      { id: 'a2', name: 'Open', interface: 'wlan1', ssid: 'o', security: 'none', has_passphrase: false, active: false },
+      { id: 'a1', name: 'A', interface: 'wlan1', ssid: 's', security: 'wpa2-psk', active: false },
+      { id: 'a2', name: 'Open', interface: 'wlan1', ssid: 'o', security: 'none', active: false },
     ];
-    const f = { enabled: true, ap_profile_id: 'a1', timeout_s: 120, retry_interval_s: 300 };
-    expect(validateRoaming({ fallback: { ...f, enabled: false, ap_profile_id: undefined } }, aps)).toBeNull();
-    expect(validateRoaming({ fallback: { ...f, ap_profile_id: undefined } }, aps)).toMatch(/Choose/);
-    expect(validateRoaming({ fallback: { ...f, ap_profile_id: 'a2' } }, aps)).toMatch(/passphrase/);
-    expect(validateRoaming({ fallback: { ...f, timeout_s: 5 } }, aps)).toMatch(/Timeout/);
-    expect(validateRoaming({ fallback: { ...f, retry_interval_s: 5 } }, aps)).toMatch(/Retry/);
-    expect(validateRoaming({ fallback: f }, aps)).toBeNull();
+    const f = { enabled: true, interface: 'wlan0', ap_profile: 'a1', address: '192.0.2.1/24', after: '2m0s', retry_interval: '5m0s', client_window: '1m0s' };
+    expect(validateRoaming({ enabled: false }, aps)).toBeNull();
+    expect(validateRoaming({ ...f, interface: undefined }, aps)).toMatch(/client radio/);
+    expect(validateRoaming({ ...f, ap_profile: undefined }, aps)).toMatch(/Choose the access point/);
+    expect(validateRoaming({ ...f, ap_profile: 'a2' }, aps)).toMatch(/passphrase/);
+    expect(validateRoaming({ ...f, address: '192.0.2.1' }, aps)).toMatch(/IPv4 host/);
+    expect(validateRoaming({ ...f, address: '192.0.2.1/31' }, aps)).toMatch(/IPv4 host/);
+    expect(validateRoaming({ ...f, address: '192.0.2.300/24' }, aps)).toMatch(/IPv4 host/);
+    expect(validateRoaming({ ...f, after: '10s' }, aps)).toMatch(/Start after/);
+    expect(validateRoaming({ ...f, retry_interval: '30s' }, aps)).toMatch(/Retry/);
+    expect(validateRoaming({ ...f, client_window: '11m' }, aps)).toMatch(/Client window/);
+    expect(validateRoaming({ ...f, after: 'bogus' }, aps)).toMatch(/Start after/);
+    expect(validateRoaming(f, aps)).toBeNull();
+    expect(validateRoaming({ ...f, after: undefined, retry_interval: undefined, client_window: undefined }, aps)).toBeNull();
   });
 
   it('parses imports and exports without passphrases', () => {
@@ -177,7 +190,7 @@ describe('Wireless tab', () => {
     expect(screen.getByText(/highest available network in this list wins/)).toBeTruthy();
     // radios + capabilities
     const radios = screen.getByLabelText('Radios');
-    await within(radios).findByText('mt7601u');
+    await within(radios).findByText('phy1');
     expect(within(radios).getAllByText('yes').length).toBeGreaterThan(0);
     // no passphrase is ever rendered
     expect(document.body.textContent).toContain('passphrase stored');
@@ -249,29 +262,39 @@ describe('Wireless tab', () => {
     expect(be.calls.some((c) => c.path.endsWith('/disconnect'))).toBe(false);
   });
 
-  it('reorders by buttons and drag-and-drop', async () => {
-    be.on('GET', '/network/wifi/scan', () => ({ items: [{ ssid: 'Lab-Mgmt', signal: -50, security: 'wpa2-psk' }, { ssid: 'Site-B', signal: -60, security: 'wpa3-sae' }] }));
+  it('reorders by drag-and-drop (management warning) and buttons; external rows are fixed', async () => {
+    be.on('GET', '/network/wifi/scan', () => ({ items: [{ ssid: 'Lab-Mgmt', signal: 80, security: 'wpa2-psk' }, { ssid: 'Site-B', signal: 60, security: 'wpa3-sae' }] }));
     page();
-    // external (netplan / other NM) networks are read-only and not orderable until adopted
     const up = (await screen.findByLabelText('Move Corp-8021X up')) as HTMLButtonElement;
     expect(up.disabled).toBe(true);
-    fireEvent.click(screen.getByLabelText('Adopt Corp-8021X'));
-    await waitFor(() => expect(be.calls.some((c) => c.method === 'POST' && c.path === '/network/wifi/profiles/wf-3/adopt')).toBe(true));
-    await waitFor(() => expect(screen.queryByLabelText('Adopt Corp-8021X')).toBeNull());
-    expect(wifiState().profiles.find((p) => p.id === 'wf-3')!.csd_managed).toBe(true);
-    fireEvent.click(screen.getByLabelText('Move Corp-8021X up'));
-    await waitFor(() => expect(be.calls.some((c) => c.method === 'PUT' && c.path === '/network/wifi/profiles/order')).toBe(true));
-    expect(be.calls.find((c) => c.path === '/network/wifi/profiles/order')!.body).toEqual({ ids: ['wf-1', 'wf-3', 'wf-2'] });
-    await waitFor(() => expect(wifiState().profiles.find((p) => p.id === 'wf-3')!.priority).toBe(20));
     const rows = () => screen.getAllByLabelText(/^Network /);
-    await waitFor(() => expect(rows()[1]!.getAttribute('aria-label')).toBe('Network Corp-8021X'));
-    // Site-B is in range (see scan override): dragging it above the management network changes the winner
-    fireEvent.dragStart(rows()[2]!);
+    // Site-B is in range: dragging it above the management network changes the winner
+    fireEvent.dragStart(rows()[1]!);
     fireEvent.dragOver(rows()[0]!);
     fireEvent.drop(rows()[0]!);
     await screen.findByText('Management connection at risk');
     fireEvent.click(screen.getByText('Apply with auto-revert'));
-    await waitFor(() => expect(be.calls.filter((c) => c.path === '/network/wifi/profiles/order').at(-1)!.body).toEqual({ ids: ['wf-2', 'wf-1', 'wf-3'] }));
+    await waitFor(() => expect(be.calls.filter((c) => c.path === '/network/wifi/profiles/order').at(-1)?.body).toEqual({ ids: ['wf-2', 'wf-1'] }));
+    await waitFor(() => expect(wifiState().profiles.find((p) => p.id === 'wf-2')!.autoconnect_priority).toBe(700));
+    await waitFor(() => expect(rows()[0]!.getAttribute('aria-label')).toBe('Network Site-B'));
+    fireEvent.click(screen.getByLabelText('Move Lab-Mgmt up'));
+    await screen.findByText('Management connection at risk');
+    fireEvent.click(screen.getByText('Apply with auto-revert'));
+    await waitFor(() => expect(be.calls.filter((c) => c.path === '/network/wifi/profiles/order').at(-1)?.body).toEqual({ ids: ['wf-1', 'wf-2'] }));
+  });
+
+  it('adopts an external (netplan) network: the copy becomes csd-managed, the original stops autoconnecting', async () => {
+    page();
+    const row = await screen.findByLabelText('Network Corp-8021X');
+    expect(row.textContent).toContain('external');
+    fireEvent.click(within(row).getByLabelText('Adopt Corp-8021X'));
+    await waitFor(() => expect(be.calls.some((c) => c.method === 'POST' && c.path === '/network/wifi/profiles/wf-3/adopt')).toBe(true));
+    await waitFor(() => expect(wifiState().profiles.filter((p) => p.ssid === 'Corp-8021X').map((p) => p.managed).sort()).toEqual([false, true]));
+    expect(wifiState().profiles.find((p) => p.id === 'wf-3')!.autoconnect).toBe(false);
+    await waitFor(() => expect(toasts.value.some((t) => /now managed by csd/.test(t.text))).toBe(true));
+    // the original stays listed (autoconnect off) but cannot be adopted twice
+    await waitFor(() => expect(screen.queryByLabelText('Adopt Corp-8021X')).toBeNull());
+    expect(screen.getAllByLabelText('Network Corp-8021X')).toHaveLength(2);
   });
 
   it('orderIds sends every csd profile exactly once', () => {
@@ -327,15 +350,23 @@ describe('Wireless tab', () => {
     try {
       page();
       await screen.findAllByText('Lab-Mgmt');
-      fireEvent.click(screen.getByText('Export'));
+      fireEvent.click(screen.getByText('Export CSV'));
       expect(created).toHaveLength(1);
       expect(await created[0]!.text()).toContain('Lab-Mgmt,wpa2-psk');
+      fireEvent.click(screen.getByText('Export JSON'));
+      await waitFor(() => expect(created).toHaveLength(2));
+      const ex = JSON.parse(await created[1]!.text()) as { version: number; profiles: { ssid: string }[] };
+      expect(ex.version).toBe(1);
+      expect(ex.profiles.map((x) => x.ssid)).toEqual(['Lab-Mgmt', 'Site-B']);
       fireEvent.click(screen.getByText('Import…'));
       fireEvent.input(screen.getByLabelText('Import list'), { target: { value: 'Site-C,wpa2,abcdefgh1\nSite-D,open\nBad,wep' } });
       expect(screen.getByText('2 valid, 1 with errors')).toBeTruthy();
       fireEvent.click(screen.getByText('Import 2'));
       await waitFor(() => expect(wifiState().profiles.some((p) => p.ssid === 'Site-D')).toBe(true));
       await waitFor(() => expect(toasts.value.some((t) => /Imported 2/.test(t.text))).toBe(true));
+      const bulk = be.calls.find((c) => c.path === '/network/wifi/profiles/bulk')!.body as { profiles: Record<string, unknown>[] };
+      expect(Object.keys(bulk)).toEqual(['profiles']);
+      expect(bulk.profiles[0]).toEqual({ ssid: 'Site-C', security: 'wpa2-psk', ipv4: { method: 'auto' }, autoconnect: true, interface: 'wlan0', passphrase: 'abcdefgh1' });
       expect(JSON.stringify(wifiState().profiles)).not.toContain('abcdefgh1');
       fireEvent.click(screen.getByText('Import…'));
       const file = new File(['Site-E,open'], 'nets.csv', { type: 'text/csv' });
@@ -350,7 +381,7 @@ describe('Wireless tab', () => {
   it('AP profiles: create, activate (one per radio), deactivate, delete, link to Network', async () => {
     page();
     const card = await screen.findByLabelText('Access point profiles');
-    await within(card).findByText('Rescue AP');
+    await within(card).findByText('rescue-ap');
     fireEvent.click(within(card).getByText('Activate'));
     await waitFor(() => expect(wifiState().aps[0]!.active).toBe(true));
     expect(screen.queryByText('Management connection at risk')).toBeNull();
@@ -360,30 +391,38 @@ describe('Wireless tab', () => {
     fireEvent.change(screen.getByLabelText('AP radio'), { target: { value: 'wlan1' } });
     fireEvent.input(screen.getByLabelText('AP passphrase'), { target: { value: 'ap-pass-123' } });
     fireEvent.input(screen.getByLabelText('AP channel'), { target: { value: '11' } });
+    expect((screen.getByText('Save AP profile') as HTMLButtonElement).disabled).toBe(true); // country required
+    fireEvent.input(screen.getByLabelText('AP country'), { target: { value: 'se' } });
     fireEvent.click(screen.getByText('Save AP profile'));
-    await waitFor(() => expect(wifiState().aps.some((a) => a.name === 'Site AP' && a.has_passphrase)).toBe(true));
+    await waitFor(() => expect(wifiState().aps.some((a) => a.spec.id === 'Site-AP')).toBe(true));
+    const put = be.calls.find((c) => c.method === 'PUT' && c.path === '/services/wifiap/profiles/Site-AP')!.body;
+    expect(put).toEqual({ id: 'Site-AP', interface: 'wlan1', ssid: 'csd-site', security: 'wpa2', country: 'SE', channel: 11, passphrase: 'ap-pass-123' });
+    expect(wifiState().apSecrets.has('Site-AP')).toBe(true);
     expect(JSON.stringify(wifiState().aps)).not.toContain('ap-pass-123');
-    const row = (await within(card).findByText('Site AP')).closest('tr')!;
+    const row = (await within(card).findByText('Site-AP')).closest('tr')!;
     fireEvent.click(within(row).getByText('Activate'));
-    await screen.findByText(/“Rescue AP” will be deactivated/);
+    await screen.findByText(/“rescue-ap” will be deactivated/);
     await answer(true);
-    await waitFor(() => expect(wifiState().aps.find((a) => a.name === 'Rescue AP')!.active).toBe(false));
+    await waitFor(() => expect(wifiState().aps.find((a) => a.spec.id === 'rescue-ap')!.active).toBe(false));
     fireEvent.click(await within(row).findByText('Deactivate'));
-    await waitFor(() => expect(wifiState().aps.find((a) => a.name === 'Site AP')!.active).toBe(false));
-    fireEvent.click(screen.getByLabelText('Edit AP Site AP'));
+    await waitFor(() => expect(wifiState().aps.find((a) => a.spec.id === 'Site-AP')!.active).toBe(false));
+    fireEvent.click(screen.getByLabelText('Edit AP Site-AP'));
+    expect((screen.getByLabelText('AP name') as HTMLInputElement).readOnly).toBe(true);
     fireEvent.click(screen.getByText('Save AP profile'));
-    await waitFor(() => expect(be.calls.some((c) => c.method === 'PUT' && c.path.startsWith('/services/wifiap/'))).toBe(true));
-    fireEvent.click(screen.getByLabelText('Delete AP Site AP'));
+    await waitFor(() => expect(be.calls.filter((c) => c.method === 'PUT' && c.path === '/services/wifiap/profiles/Site-AP')).toHaveLength(2));
+    // a second "Site AP" never overwrites the first
+    expect(apIdFor('Site AP', ['Site-AP'])).toBe('Site-AP-2');
+    fireEvent.click(screen.getByLabelText('Delete AP Site-AP'));
     await answer(true);
-    await waitFor(() => expect(wifiState().aps.some((a) => a.name === 'Site AP')).toBe(false));
+    await waitFor(() => expect(wifiState().aps.some((a) => a.spec.id === 'Site-AP')).toBe(false));
     fireEvent.click(within(card).getByText('Network → Wi-Fi AP…'));
     expect(currentView.value).toBe('network');
   });
 
-  it('fallback access point: off by default, explains retry cycle and warns', async () => {
+  it('fallback access point: off by default, explains retry cycle, opt-in UI, durations as Go strings', async () => {
     page();
     const card = await screen.findByLabelText('Fallback access point');
-    expect(within(card).getByText(/connected as client/)).toBeTruthy();
+    expect(within(card).getByText(/now: disabled/)).toBeTruthy();
     expect((within(card).getByLabelText('Enable fallback access point') as HTMLInputElement).checked).toBe(false);
     fireEvent.click(within(card).getByLabelText('Enable fallback access point'));
     // serving the UI on the AP is an explicit, separate opt-in (default off)
@@ -392,22 +431,36 @@ describe('Wireless tab', () => {
     expect(within(card).queryByText(/web UI will also listen on the fallback AP address/)).toBeNull();
     fireEvent.click(serve);
     expect(within(card).getByText(/web UI will also listen on the fallback AP address/)).toBeTruthy();
-    expect(within(card).getByText(/supports AP and client at the same time/)).toBeTruthy();
-    fireEvent.input(within(card).getByLabelText('Fallback timeout'), { target: { value: '10' } });
     expect((within(card).getByText('Save fallback') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(card).getByLabelText('Fallback interface'), { target: { value: 'wlan1' } });
+    expect(within(card).getByText(/supports AP and client at the same time/)).toBeTruthy();
+    fireEvent.change(within(card).getByLabelText('Fallback AP profile'), { target: { value: 'rescue-ap' } });
+    fireEvent.input(within(card).getByLabelText('Fallback AP address'), { target: { value: '192.0.2.1/24' } });
+    fireEvent.input(within(card).getByLabelText('Fallback timeout'), { target: { value: '10' } });
+    expect(within(card).getByText(/Start after must be 30–3600 s/)).toBeTruthy();
     fireEvent.input(within(card).getByLabelText('Fallback timeout'), { target: { value: '180' } });
     fireEvent.input(within(card).getByLabelText('Retry interval'), { target: { value: '600' } });
+    fireEvent.input(within(card).getByLabelText('Fallback AP passphrase'), { target: { value: 'short' } });
+    expect(within(card).getByText(/AP passphrase must be 8–63/)).toBeTruthy();
+    fireEvent.input(within(card).getByLabelText('Fallback AP passphrase'), { target: { value: 'fallback-pass-1' } });
     fireEvent.click(within(card).getByText('Save fallback'));
-    await waitFor(() => expect(wifiState().roaming.fallback).toMatchObject({ enabled: true, ap_profile_id: 'ap-1', timeout_s: 180, retry_interval_s: 600, serve_ui: true }));
-    expect(wifiState().roaming).toMatchObject({ serve_ui: true });
+    await waitFor(() => expect(wifiState().roaming.fallback).toMatchObject({ enabled: true, interface: 'wlan1', ap_profile: 'rescue-ap', address: '192.0.2.1/24', after: '3m0s', retry_interval: '10m0s', client_window: '1m0s' }));
+    expect(wifiState().roaming).toMatchObject({ serve_ui: true, has_ap_passphrase: true });
+    const body = be.calls.find((c) => c.method === 'PUT' && c.path === '/network/wifi/roaming')!.body;
+    expect(body).toEqual({
+      fallback: { enabled: true, interface: 'wlan1', ap_profile: 'rescue-ap', address: '192.0.2.1/24', after: '180s', retry_interval: '600s', client_window: '1m0s', serve_ui: true },
+      serve_ui: true,
+      ap_passphrase: 'fallback-pass-1',
+    });
+    expect(document.body.textContent).not.toContain('fallback-pass-1');
   });
 
   it('roamingServeUi reads either place and defaults to false', () => {
-    const fb = { enabled: true, timeout_s: 60, retry_interval_s: 60 };
-    expect(roamingServeUi({ fallback: fb })).toBe(false);
-    expect(roamingServeUi({ fallback: fb, serve_ui: true })).toBe(true);
-    expect(roamingServeUi({ fallback: { ...fb, serve_ui: false }, serve_ui: true })).toBe(false);
-    expect(roamingServeUi({ fallback: { ...fb, serve_ui: true } })).toBe(true);
+    const fb = { enabled: true };
+    expect(roamingServeUi({ config: { fallback: fb } })).toBe(false);
+    expect(roamingServeUi({ config: { fallback: fb }, serve_ui: true })).toBe(true);
+    expect(roamingServeUi({ config: { fallback: { ...fb, serve_ui: false } }, serve_ui: true })).toBe(false);
+    expect(roamingServeUi({ config: { fallback: { ...fb, serve_ui: true } } })).toBe(true);
   });
 });
 

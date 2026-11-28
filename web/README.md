@@ -69,7 +69,8 @@ src/
                 in WorkflowEditorPage.tsx; see FEATURE_ENTRIES in FeatureView.tsx). Each `features/<name>/index.tsx`
                 default-exports its page; FeatureView finds them with `import.meta.glob`, so a
                 missing page shows a placeholder and each present one is its own lazy chunk.
-                `features/terminal-plus` is a library for terminal panes (index.ts), not a page
+                `features/terminal-plus` is a library for terminal panes (index.ts), not a page;
+                `terminal/plus.tsx` wires it into every pane as a lazy chunk
   ui/           in-app dialogs (never window.alert/confirm/prompt), settings modal, icons, toasts
   test/fakes.ts routable fake backend for the real ApiClient, fake xterm, fake stream
 mock/           dev-only fake backend (Vite plugin)
@@ -82,7 +83,7 @@ mock/           dev-only fake backend (Vite plugin)
   and config-lock holder by this id, and WS pings keep the lock lease alive.
 - **Stream.** Only `rx` frames are rendered. `tx` frames advance the sequence number, but are not
   drawn because the device already echoes input. Input typed while disconnected is dropped, not
-  queued, and the pane says so. Bytes go to xterm as `Uint8Array`, so split UTF-8 is handled.
+  queued, and the pane says so. Bytes go to xterm as `Uint8Array`, or, while vendor highlighting is on, through the highlighter's streaming `TextDecoder`. Either way, UTF-8 split across frames is handled.
 - **Broadcast.** Broadcast needs both the global toggle and a selected source pane. Input typed into
   a selected pane fans out to the other selected panes' sessions. Panes are skipped when their
   session is duplicate, empty or not writable under its TX mode. While broadcast is on, the UI shows
@@ -104,6 +105,22 @@ mock/           dev-only fake backend (Vite plugin)
   tab (`VIEW_PROPS` passes `initialTab`). `settings` renders the Settings feature, falling back to
   the built-in page when the module is absent. `#/workflows` opens the workflow editor (alias `#/workflow-editor`); `#/macros` opens it on its
   Macros tab.
+- **Terminal plus.** On first pane mount `terminal/plus.tsx` is imported. Per pane it reads the
+  session vendor (`GET /sessions/{id}/vendor`), loads `GET /vendors/{id}/highlight` (generic rules
+  otherwise) and routes RX output through the streaming highlighter (`TermController.setRxWriter`).
+  Keystrokes feed the command-assist line model (`addInputTap`; `POST /cli/complete`); its popup
+  takes Tab / arrows / Esc / Ctrl+Space (`setKeyHook`). The pane toolbar opens the CLI library
+  (`GET /cli/search`; Insert/Send go through the broadcast router), and the More menu opens replay
+  (`/sessions/{id}/replay/meta|frames`), log search (`POST /logs/search`) and the server log export
+  (text/raw/csl/asciicast, time range or `bookmark_from/to`, with `client=web&client_id`).
+  Highlighting is on and command assist is off by default (its popup takes Tab / arrows / Esc); both toggles are remembered per browser, and a reconnect or gap invalidates the assist's line model.
+- **Wi-Fi settings.** `features/settings/wifiWire.ts` maps the agent shapes (wificlient / wifiap, as
+  proxied by csd-app) to the view models, and builds every request from an explicit field list,
+  because the agent rejects unknown fields. AP profiles live at `/services/wifiap/profiles/{id}`.
+  They are created with PUT under an id derived from the name (never overwriting an existing one),
+  need a country, and offer WPA2/WPA3 only. The fallback AP is `config.fallback{…}` with Go
+  durations; its passphrase goes as `ap_passphrase` or `ap_passphrase_ref`. Bulk import is sent in
+  batches of 32. The dev mock (`mock/settings.ts`) is just as strict.
 - **Shell widgets.** `<ApprovalBadge/>` (top bar) and `<PendingChangesBanner/>` (under the
   broadcast banner, on every view) load lazily from their own files via `LazySlot`. The banner is
   re-checked on every navigation, so it also appears after reloading on a new listener address.

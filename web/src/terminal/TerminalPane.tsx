@@ -13,7 +13,17 @@ import { Icon } from '../ui/Icon';
 import { formatSerial, relativeTime, shortId } from '../util/format';
 import type { TermController } from './controller';
 import { ExportForm, type ExportChoice } from './ExportDialog';
-import { currentPlan, disposeController, ensureController, tsFormatter } from './registry';
+import { currentPlan, disposeController, ensureController, routeInput, tsFormatter } from './registry';
+import type { PanePlus } from './plus';
+import { textToBytes } from '../util/base64';
+
+/** terminal-plus glue (highlighter, CLI assist/library, replay, log search, export), loaded on first pane. */
+type PlusModule = typeof import('./plus');
+let plusModule: Promise<PlusModule> | null = null;
+export function loadPlus(): Promise<PlusModule> {
+  plusModule ??= import('./plus');
+  return plusModule;
+}
 import { SerialSettingsForm, type SerialSettingsResult } from './SerialSettingsDialog';
 import * as act from './sessionActions';
 
@@ -169,7 +179,29 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
   const [searchOpen, setSearchOpen] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [more, setMore] = useState(false);
+  const [plus, setPlus] = useState<{ m: PlusModule; p: PanePlus } | null>(null);
   const dnd = usePaneDnD(paneId, standalone);
+
+  // terminal-plus: lazily attach highlighter + command assist to this pane.
+  useEffect(() => {
+    if (!ctl) return;
+    let alive = true;
+    let p: PanePlus | null = null;
+    void loadPlus()
+      .then((m) => {
+        if (!alive || ctl.isDisposed) return;
+        p = m.attachPlus(ctl, { send: (t) => routeInput(paneId, textToBytes(t)), sessionKind: ctl.session.value?.kind });
+        setPlus({ m, p });
+      })
+      .catch(() => {
+        /* optional feature: the pane works without it */
+      });
+    return () => {
+      alive = false;
+      p?.dispose();
+      setPlus(null);
+    };
+  }, [ctl]);
 
   useLayoutEffect(() => {
     setCtl(ensureController(paneId, sessionId));
@@ -383,6 +415,16 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
           <button class={`icon-btn ${tsOn ? 'on' : ''}`} title="Timestamps" onClick={() => ctl.setTimestampDisplay(!tsOn, tsFormatter())}>
             <Icon name="clock" />
           </button>
+          {plus && (
+            <button
+              class="icon-btn"
+              title="CLI library (vendor commands)"
+              disabled={!s || !writable}
+              onClick={() => plus.m.openCliLibrary(plus.p, { send: (t) => routeInput(paneId, textToBytes(t)), disabled: !writable })}
+            >
+              <Icon name="list" />
+            </button>
+          )}
           <button class="icon-btn" title="Export / download log" disabled={!s} onClick={doExport}>
             <Icon name="download" />
           </button>
@@ -414,6 +456,16 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
                   </>
                 )}
                 <button onClick={setScrollback}>Scrollback: {settings.value.scrollback.toLocaleString()} lines…</button>
+                {plus && s && (
+                  <>
+                    <button onClick={() => void plus.m.openReplay(s)}>Replay session log…</button>
+                    <button onClick={() => void plus.m.openLogSearch(s)}>Search logs…</button>
+                    <button onClick={() => void plus.m.openLogExport(s)}>Export log (asciicast / between bookmarks)…</button>
+                    <button onClick={() => plus.p.setHighlight(!plus.p.highlighter.enabled)}>{plus.p.highlighter.enabled ? '✓ ' : ''}Vendor highlighting{plus.p.vendor.value ? ` (${plus.p.vendor.value.vendor})` : ''}</button>
+                    <button onClick={() => plus.p.setAssist(!plus.p.assist.active.value)}>{plus.p.assist.active.value ? '✓ ' : ''}Command assist (Tab, Ctrl+Space)</button>
+                    <hr />
+                  </>
+                )}
                 <button onClick={() => ctl.clear()}>Clear screen (local)</button>
                 <button onClick={() => ctl.reconnect()}>Reconnect stream</button>
                 {lock === 'mine' && s && <button onClick={() => act.releaseLock(s, ctl)}>Release config lock</button>}
@@ -451,6 +503,7 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
         }}
         onClick={() => setMenu(null)}
       >
+        {plus && <plus.m.PlusOverlay plus={plus.p} ctl={ctl} host={host.current} />}
         {menu && (
           <div class="menu ctx" style={{ left: menu.x, top: menu.y }} onMouseLeave={() => setMenu(null)}>
             <button

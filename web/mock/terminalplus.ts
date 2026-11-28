@@ -178,9 +178,9 @@ export function terminalPlusMock() {
         return HIGHLIGHT[v] ? { status: 200, body: { vendor: v, rules: HIGHLIGHT[v] } } : { status: 404, body: { error: { code: 'not_found', message: 'unknown vendor' } } };
       }
       if (method === 'GET' && path === '/cli/search') {
-        return { status: 200, body: search(query.get('q') ?? '', query.get('vendor') || undefined, query.get('platform') || undefined, Number(query.get('limit')) || 20) };
+        return { status: 200, body: { items: search(query.get('q') ?? '', query.get('vendor') || undefined, query.get('platform') || undefined, Number(query.get('limit')) || 20) } };
       }
-      if (method === 'GET' && path === '/cli/complete') return { status: 200, body: complete(query.get('vendor') || 'fortinet', query.get('line') ?? '') };
+      if (method === 'POST' && path === '/cli/complete') return { status: 200, body: { items: complete(String(body.vendor || 'fortinet'), String(body.line ?? '')) } };
       m = /^\/sessions\/([^/]+)\/vendor$/.exec(path);
       if (method === 'GET' && m) return { status: 200, body: { vendor: 'fortinet', platform: 'fortigate', confidence: 0.97, source: 'fingerprint' } };
       if (method === 'POST' && path === '/logs/search') return logSearch(body);
