@@ -48,6 +48,7 @@ type Session struct {
 	Cols       int          `json:"cols,omitempty"`
 	Rows       int          `json:"rows,omitempty"`
 	HeadSeq    uint64       `json:"head_seq,omitempty"` // newest seq in the session ring (resume cursor)
+	LogKey     string       `json:"log_key,omitempty"`  // log owner directory under logs/ (ADR-015)
 	// Lines is the current DTR/RTS (and read-only input) state of a serial
 	// session when known; nil for non-serial sessions or unknown state.
 	Lines *ModemLines `json:"lines,omitempty"`
@@ -143,7 +144,8 @@ type Broker interface {
 	CloseSession(ctx context.Context, id string, p Principal) error
 
 	// Attach returns a subscription delivering frames starting after fromSeq
-	// (0 = live tail; use Replay for history). Never blocks the session:
+	// (0 = live tail; SeqFromTail = everything retained in the ring, then
+	// live; stored history comes from the session log). Never blocks the session:
 	// a slow subscriber receives an EvGap frame.
 	Attach(ctx context.Context, id string, p Principal, fromSeq uint64, interactive bool) (Subscription, error)
 	Send(ctx context.Context, id string, req TXRequest) error
@@ -173,6 +175,11 @@ type OpenSessionRequest struct {
 	Cols      int         `json:"cols,omitempty"`
 	Rows      int         `json:"rows,omitempty"`
 	Principal Principal   `json:"principal"`
+	// Connection (ssh/telnet) overrides the stored profile / target string.
+	Connection *ConnectionTarget `json:"connection,omitempty"`
+	// Credentials (ssh/telnet) are ephemeral: held in broker memory only,
+	// never persisted, logged or echoed (ADR-011).
+	Credentials *SessionCredentials `json:"credentials,omitempty"`
 	// For serial, an existing session on the same adapter is returned instead of
 	// opening a second one: one session per physical port.
 }

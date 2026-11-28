@@ -13,15 +13,22 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
+// StateSuspended marks a session that was open when the broker shut down
+// (serial port left open in the agent); it is restored at the next start.
+const StateSuspended contracts.SessionState = "suspended"
+
 // SessionRecord is the persisted metadata of a session.
 type SessionRecord struct {
-	ID        string                `json:"id"`
-	Kind      contracts.SessionKind `json:"kind"`
-	Target    string                `json:"target"`
-	Title     string                `json:"title"`
-	LogKey    string                `json:"log_key"` // directory under logs/ (adapter id for serial)
-	CreatedAt time.Time             `json:"created_at"`
-	ClosedAt  *time.Time            `json:"closed_at,omitempty"`
+	ID        string                 `json:"id"`
+	Kind      contracts.SessionKind  `json:"kind"`
+	Target    string                 `json:"target"` // adapter id for serial
+	Title     string                 `json:"title"`
+	LogKey    string                 `json:"log_key"` // directory under logs/ (adapter id for serial)
+	State     contracts.SessionState `json:"state,omitempty"`
+	TXMode    contracts.TXMode       `json:"tx_mode,omitempty"`
+	HeadSeq   uint64                 `json:"head_seq,omitempty"` // newest session seq when saved
+	CreatedAt time.Time              `json:"created_at"`
+	ClosedAt  *time.Time             `json:"closed_at,omitempty"`
 }
 
 // Store is what the broker needs from persistence. Implementations must be
@@ -34,6 +41,9 @@ type Store interface {
 	ListBookmarks(ctx context.Context, sessionID string) ([]contracts.Bookmark, error)
 	SaveSession(ctx context.Context, rec SessionRecord) error
 	GetSession(ctx context.Context, id string) (SessionRecord, error)
+	// ListOpenSessions returns sessions without ClosedAt (open or
+	// suspended at the last broker stop / crash), oldest first.
+	ListOpenSessions(ctx context.Context) ([]SessionRecord, error)
 	// Agent stream cursor per agent port key, so a restarted broker can
 	// resume from the agent ring without losing output.
 	GetAgentCursor(ctx context.Context, key string) (seq uint64, ok bool, err error)
@@ -113,6 +123,19 @@ func (m *Memory) GetSession(_ context.Context, id string) (SessionRecord, error)
 		return r, contracts.Errf(contracts.ErrNotFound, "session not found")
 	}
 	return r, nil
+}
+
+func (m *Memory) ListOpenSessions(_ context.Context) ([]SessionRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []SessionRecord
+	for _, r := range m.sessions {
+		if r.ClosedAt == nil {
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
 }
 
 func (m *Memory) GetAgentCursor(_ context.Context, key string) (uint64, bool, error) {

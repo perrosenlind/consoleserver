@@ -6,7 +6,7 @@
 //
 //	GET    /agent/v1/health/system                 -> health.Snapshot (CPU, RAM, temp, storage, throttling, net)
 //	GET    /agent/v1/serial/ports/{key}            -> PortInfo
-//	POST   /agent/v1/pty/{key}/resize   {"cols":N,"rows":N}
+//	POST   /agent/v1/pty/{key}/resize   {"cols":N,"rows":N}   (PUT /agent/v1/pty/{key}/size: deprecated alias)
 //	DELETE /agent/v1/pty/{key}                     (same as POST serial/ports/{key}/close)
 //	POST   /agent/v1/usb/identify returns 202 {"path","duration"}; identify runs in the background.
 //
@@ -66,13 +66,19 @@ type Authorizer func(r *http.Request) error
 
 // Options configures the server. Ports and Events are required.
 type Options struct {
-	Ports        *portmgr.Manager
-	Events       *events.Log
-	USB          USB    // optional
-	PTY          PTY    // optional
-	Health       Health // optional
-	TLS          *tls.Config
-	Authorizer   Authorizer
+	Ports      *portmgr.Manager
+	Events     *events.Log
+	USB        USB    // optional
+	PTY        PTY    // optional
+	Health     Health // optional
+	TLS        *tls.Config
+	Authorizer Authorizer
+	// Middleware, when set, wraps the whole mux (after Authorizer), e.g.
+	// pki.Authorize with the agent authorization matrix.
+	Middleware func(http.Handler) http.Handler
+	// Register, when set, mounts additional endpoints (network services,
+	// PKI renewal) on the agent mux before it is served.
+	Register     func(mux *http.ServeMux)
 	Logger       *slog.Logger
 	Version      string
 	MaxStreams   int           // concurrent port streams (default 32)
@@ -122,6 +128,9 @@ func New(o Options) *Server {
 		streams: make(chan struct{}, o.MaxStreams), polls: make(chan struct{}, o.MaxLongPolls),
 		start: time.Now(), base: base, cancel: cancel}
 	s.routes()
+	if o.Register != nil {
+		o.Register(s.mux)
+	}
 	return s
 }
 
@@ -142,11 +151,16 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /agent/v1/events", s.events)
 	m.HandleFunc("POST /agent/v1/pty", s.ptyOpen)
 	m.HandleFunc("POST /agent/v1/pty/{key}/resize", s.ptyResize)
+	m.HandleFunc("PUT /agent/v1/pty/{key}/size", s.ptyResize) // deprecated alias of POST resize
 	m.HandleFunc("DELETE /agent/v1/pty/{key}", s.closePort)
 }
 
 // Handler returns the authorized HTTP handler.
 func (s *Server) Handler() http.Handler {
+	var inner http.Handler = s.mux
+	if s.o.Middleware != nil {
+		inner = s.o.Middleware(inner)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.o.Authorizer != nil {
 			if err := s.o.Authorizer(r); err != nil {
@@ -159,7 +173,7 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
-		s.mux.ServeHTTP(w, r)
+		inner.ServeHTTP(w, r)
 	})
 }
 

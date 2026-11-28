@@ -247,7 +247,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	srv, err := server.New(server.Config{Listeners: ls, StateDir: c.StateDir, Logger: log,
 		OnStarted: func() {
 			go app.AttachServer(ctx, srvRef, ls)
-			if err := obs.Notify(obs.NotifyReady); err != nil {
+			if _, err := obs.SdNotify(obs.SdReady); err != nil {
 				log.Warn("sd_notify READY", "err", err)
 			}
 			log.Info("csd-app ready", "version", obs.Version, "listeners", len(ls))
@@ -261,7 +261,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	bg, cancelBG := context.WithCancel(ctx)
 	defer cancelBG()
 	app.Start(bg)
-	go obs.WatchdogLoop(bg, liveness(app.Handler, d))
+	go obs.RunWatchdog(bg, log, liveness(app.Handler, d))
 	if ac != nil && len(ls) > 0 {
 		// Opt-in (roaming serve_ui): also serve on the Wi-Fi fallback AP address.
 		go wiring.ReconcileFallbackAP(bg, ac, srv, ls[0], 15*time.Second, log)
@@ -269,7 +269,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 	log.Info("csd-app starting", "version", obs.Version, "broker", c.App.BrokerURL, "agent", c.App.AgentURL)
 	err = srv.Run(ctx)
-	_ = obs.Notify(obs.NotifyStopping)
+	_, _ = obs.SdNotify(obs.SdStopping)
 	cancelBG()
 	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -279,14 +279,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 }
 
 // liveness checks the in-process HTTP stack (/healthz) and the database.
-func liveness(h http.Handler, d *db.DB) func() error {
-	return func() error {
+func liveness(h http.Handler, d *db.DB) func(context.Context) error {
+	return func(ctx context.Context) error {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if w.Code != http.StatusOK {
 			return fmt.Errorf("healthz: %d", w.Code)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		return d.Ping(ctx)
 	}

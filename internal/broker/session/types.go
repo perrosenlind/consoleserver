@@ -43,6 +43,9 @@ type Decision struct {
 	RuleID     string
 	Reason     string
 	ApprovalID string
+	// Err, when set for Block/NeedsApproval, is returned to the caller as
+	// is (it carries policy-specific details such as pending_approval_id).
+	Err *contracts.Error
 }
 
 // SessionInfo is the lightweight view of a session handed to TX filters.
@@ -116,6 +119,16 @@ type Config struct {
 	NetDial  NetDialer           // nil: ssh/telnet unsupported
 	Logs     LogFactory          // nil: logging disabled
 	Filters  []TXFilter
+	// NetLogKey derives the log owner key of an SSH/Telnet session
+	// (ADR-015). nil: "<kind>-<sanitized target>".
+	NetLogKey func(req contracts.OpenSessionRequest) string
+	// OnRX observes upstream output of every session (e.g. the risk
+	// filter's display-line tracker). It runs on the session's pump
+	// goroutine and must be fast and non-blocking.
+	OnRX func(sessionID string, data []byte)
+	// OnClosed is called after a session ended (also on broker shutdown),
+	// e.g. to drop per-session policy state.
+	OnClosed func(sessionID string)
 
 	RingBytes      int           // per-session ring budget; default 256 KiB
 	SubBuffer      int           // per-subscriber channel capacity; default 256

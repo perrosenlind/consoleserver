@@ -228,7 +228,7 @@ func TestSSHPasswordSession(t *testing.T) {
 	hk, path := tofu(t)
 	ctx := context.Background()
 	s, err := DialSSH(ctx, SSHOptions{Profile: profileFor(t, srv.addr()), Target: "p1",
-		Creds: staticCreds{Username: "admin", Password: "secret"}, HostKeys: hk, Cols: 132, Rows: 43})
+		Creds: staticCreds{Username: "admin", Password: []byte("secret")}, HostKeys: hk, Cols: 132, Rows: 43})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +299,7 @@ func TestSSHPasswordSession(t *testing.T) {
 
 	// Second connection: host now known, accepted by TOFU.
 	s2, err := DialSSH(ctx, SSHOptions{Profile: profileFor(t, "admin@"+srv.addr()),
-		Creds: staticCreds{Password: "secret"}, HostKeys: hk})
+		Creds: staticCreds{Password: []byte("secret")}, HostKeys: hk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestSSHErrors(t *testing.T) {
 		{"no host", SSHOptions{Profile: Profile{}, HostKeys: hk}, contracts.ErrInvalid},
 		{"no user", SSHOptions{Profile: p, HostKeys: hk}, contracts.ErrInvalid},
 		{"creds error", SSHOptions{Profile: p, HostKeys: hk, Creds: errCreds{}}, contracts.ErrNotFound},
-		{"wrong password", SSHOptions{Profile: p, HostKeys: hk, Creds: staticCreds{Username: "admin", Password: "nope"}}, contracts.ErrUnavailable},
+		{"wrong password", SSHOptions{Profile: p, HostKeys: hk, Creds: staticCreds{Username: "admin", Password: []byte("nope")}}, contracts.ErrUnavailable},
 		{"dial fails", SSHOptions{Profile: Profile{Host: "127.0.0.1", Port: 1, Username: "x", ConnectTimeout: time.Second}, HostKeys: hk}, contracts.ErrUnavailable},
 		{"bad local addr", SSHOptions{Profile: Profile{Host: "127.0.0.1", Port: 1, Username: "x", LocalAddr: "not an addr"}, HostKeys: hk}, contracts.ErrInvalid},
 	}
@@ -393,13 +393,13 @@ func TestSSHLocalBind(t *testing.T) {
 	hk, _ := tofu(t)
 	p := profileFor(t, srv.addr())
 	p.LocalAddr = "127.0.0.1"
-	s, err := DialSSH(context.Background(), SSHOptions{Profile: p, Creds: staticCreds{Username: "admin", Password: "secret"}, HostKeys: hk})
+	s, err := DialSSH(context.Background(), SSHOptions{Profile: p, Creds: staticCreds{Username: "admin", Password: []byte("secret")}, HostKeys: hk})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.Close(context.Background())
 	p.LocalAddr = "127.0.0.1:0"
-	s, err = DialSSH(context.Background(), SSHOptions{Profile: p, Creds: staticCreds{Username: "admin", Password: "secret"}, HostKeys: hk})
+	s, err = DialSSH(context.Background(), SSHOptions{Profile: p, Creds: staticCreds{Username: "admin", Password: []byte("secret")}, HostKeys: hk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +419,7 @@ func TestHostKeyPolicies(t *testing.T) {
 		}
 	}
 	prof := Profile{Host: "192.0.2.10", Username: "admin", ConnectTimeout: 3 * time.Second}
-	creds := staticCreds{Password: "secret"}
+	creds := staticCreds{Password: []byte("secret")}
 	s, err := DialSSH(ctx, SSHOptions{Profile: prof, Creds: creds, HostKeys: hk, Dial: route(a.addr())})
 	if err != nil {
 		t.Fatal(err)

@@ -44,6 +44,10 @@ type Options struct {
 	WriteTimeout time.Duration // per stream frame; default 10s
 	MaxBody      int64         // JSON body limit; default 1 MiB
 	Logger       *slog.Logger
+	// Register mounts additional endpoints (policy, approvals, ...).
+	Register func(mux *http.ServeMux)
+	// Health, when set, produces the /broker/v1/health report.
+	Health func(ctx context.Context) contracts.Health
 }
 
 // Server is the broker HTTP API.
@@ -71,6 +75,9 @@ func New(b contracts.Broker, o Options) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{b: b, o: o, log: o.Logger.With("component", "broker.api"), mux: http.NewServeMux(), started: time.Now(), base: ctx, cancel: cancel}
 	s.routes()
+	if o.Register != nil {
+		o.Register(s.mux)
+	}
 	return s
 }
 
@@ -179,6 +186,15 @@ func reply(w http.ResponseWriter, status int, v any, err error) {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	if s.o.Health != nil {
+		h := s.o.Health(r.Context())
+		code := http.StatusOK
+		if h.Status == "failing" {
+			code = http.StatusServiceUnavailable
+		}
+		writeJSON(w, code, h)
+		return
+	}
 	writeJSON(w, 200, contracts.Health{Component: "broker", Status: "ok", Version: s.o.Version, Uptime: contracts.Duration(time.Since(s.started).Truncate(time.Second))})
 }
 
@@ -382,6 +398,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		from = n
+	}
+	if v := q.Get("tail"); v == "1" || v == "true" {
+		from = contracts.SeqFromTail // replay the retained ring, then live
 	}
 	p := contracts.Principal{Name: q.Get("principal"), Source: contracts.Source(q.Get("source")), ClientID: q.Get("client_id"), Remote: q.Get("remote")}
 	if p.Name == "" {

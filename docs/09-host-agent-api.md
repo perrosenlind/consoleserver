@@ -86,7 +86,7 @@ PUT    /agent/v1/serial/ports/{key}/lines           ModemLines      -> PortInfo
 POST   /agent/v1/serial/ports/{key}/break           {"duration":"250ms"}
 GET    /agent/v1/serial/ports/{key}/stream?from_seq=N   (WebSocket, AgentFrame binary)
 POST   /agent/v1/pty                                PTYOpenRequest  -> PortInfo (key "pty:<id>")
-POST   /agent/v1/pty/{key}/resize                   {"cols":120,"rows":40}
+POST   /agent/v1/pty/{key}/resize                   {"cols":120,"rows":40}   (PUT /agent/v1/pty/{key}/size: deprecated alias)
 POST   /agent/v1/pty/{key}/signal                   {"signal":"INT"|"HUP"|"TERM"}
 DELETE /agent/v1/pty/{key}                          (SIGHUP, then SIGKILL after 5 s)
 GET    /agent/v1/usb/topology                       -> USBNode

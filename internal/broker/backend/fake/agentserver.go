@@ -69,7 +69,7 @@ func NewAgentHandler(b *Backend) http.Handler {
 		info, err := b.OpenPTY(r.Context(), req)
 		reply(w, info, err)
 	})
-	mux.HandleFunc("PUT /agent/v1/pty/{key}/size", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /agent/v1/pty/{key}/resize", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Cols, Rows int }
 		if !readJSON(w, r, &req) {
 			return

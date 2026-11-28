@@ -7,80 +7,115 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
-// systemd notify states (sd_notify(3)).
+// systemd notification protocol (sd_notify(3)), implemented in pure Go: a
+// single datagram written to the unix socket named by $NOTIFY_SOCKET. Every
+// function is a no-op when the variable is unset (not started by systemd
+// with Type=notify).
+
+// Notification states.
 const (
-	NotifyReady    = "READY=1"
-	NotifyStopping = "STOPPING=1"
-	NotifyWatchdog = "WATCHDOG=1"
+	SdReady    = "READY=1"
+	SdStopping = "STOPPING=1"
+	SdWatchdog = "WATCHDOG=1"
+	SdReload   = "RELOADING=1"
 )
 
-// notifySocket is overridable in tests.
-var notifySocket = func() string { return os.Getenv("NOTIFY_SOCKET") }
-
-// Notify sends state to the systemd notification socket ($NOTIFY_SOCKET).
-// Without a socket (not started by systemd with Type=notify) it is a no-op
-// returning nil. Abstract sockets ("@name") are supported.
-func Notify(state string) error {
-	sock := notifySocket()
-	if sock == "" {
-		return nil
+// SdNotify sends state (e.g. "READY=1" or "STATUS=...") to the service
+// manager. It reports whether a notification was sent; a nil error with
+// false means $NOTIFY_SOCKET is unset.
+func SdNotify(state string) (bool, error) {
+	addr := os.Getenv("NOTIFY_SOCKET")
+	if addr == "" {
+		return false, nil
 	}
-	if sock[0] == '@' {
-		sock = "\x00" + sock[1:]
+	if strings.HasPrefix(addr, "@") { // abstract namespace (Linux)
+		addr = "\x00" + addr[1:]
+	} else if !strings.HasPrefix(addr, "/") {
+		return false, errors.New("obs: unsupported NOTIFY_SOCKET " + addr)
 	}
-	c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: sock, Net: "unixgram"})
+	c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: addr, Net: "unixgram"})
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer c.Close()
-	_, err = c.Write([]byte(state))
-	return err
+	_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+	if _, err := c.Write([]byte(state)); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-// WatchdogInterval returns half of $WATCHDOG_USEC (the recommended ping
-// period) when the watchdog is enabled for this process, else 0.
+// WatchdogInterval returns the interval at which WATCHDOG=1 must be sent
+// (half of $WATCHDOG_USEC), or 0 when the watchdog is not enabled for this
+// process ($WATCHDOG_PID, if set, must equal our pid).
 func WatchdogInterval() time.Duration {
 	us, err := strconv.ParseInt(os.Getenv("WATCHDOG_USEC"), 10, 64)
 	if err != nil || us <= 0 {
 		return 0
 	}
-	if pid := os.Getenv("WATCHDOG_PID"); pid != "" && pid != strconv.Itoa(os.Getpid()) {
+	if p := os.Getenv("WATCHDOG_PID"); p != "" && p != strconv.Itoa(os.Getpid()) {
 		return 0
 	}
 	return time.Duration(us) * time.Microsecond / 2
 }
 
-// WatchdogLoop sends WATCHDOG=1 every WatchdogInterval() while check
-// returns nil, until ctx ends. A failing check skips the ping (so systemd
-// restarts a process that is up but not live). Without a watchdog it
-// returns immediately.
-func WatchdogLoop(ctx context.Context, check func() error) {
-	watchdogLoop(ctx, WatchdogInterval(), check, Notify)
-}
-
-func watchdogLoop(ctx context.Context, every time.Duration, check func() error, notify func(string) error) {
-	if every <= 0 {
+// RunWatchdog sends WATCHDOG=1 every WatchdogInterval while alive returns
+// nil, until ctx is done. A failing liveness check withholds the ping (so
+// systemd restarts a wedged process) and is logged. It returns at once when
+// no watchdog is configured.
+func RunWatchdog(ctx context.Context, log *slog.Logger, alive func(context.Context) error) {
+	iv := WatchdogInterval()
+	if iv <= 0 {
 		return
 	}
-	t := time.NewTicker(every)
+	if log == nil {
+		log = slog.Default()
+	}
+	t := time.NewTicker(iv)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if check != nil {
-				if err := check(); err != nil {
-					slog.Warn("watchdog: liveness check failed, not pinging", "err", err)
-					continue
-				}
-			}
-			if err := notify(NotifyWatchdog); err != nil && !errors.Is(err, net.ErrClosed) {
-				slog.Debug("watchdog notify", "err", err)
+		}
+		if alive != nil {
+			cctx, cancel := context.WithTimeout(ctx, iv)
+			err := alive(cctx)
+			cancel()
+			if err != nil {
+				log.Error("liveness check failed; withholding watchdog ping", "err", err)
+				continue
 			}
 		}
+		if _, err := SdNotify(SdWatchdog); err != nil {
+			log.Warn("sd_notify watchdog failed", "err", err)
+		}
 	}
+}
+
+// HealthAlive turns a Health registry into a liveness check: only a
+// "failing" report counts as dead.
+func HealthAlive(h *Health) func(context.Context) error {
+	return func(ctx context.Context) error {
+		rep := h.Report(ctx)
+		if rep.Status == StatusFailing {
+			return errors.New("health failing: " + strings.Join(failingChecks(rep.Checks), ", "))
+		}
+		return nil
+	}
+}
+
+func failingChecks(m map[string]string) []string {
+	var out []string
+	for k, v := range m {
+		if strings.HasPrefix(v, StatusFailing) {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
 }

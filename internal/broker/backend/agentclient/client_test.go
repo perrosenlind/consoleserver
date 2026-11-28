@@ -52,7 +52,13 @@ func TestControlCalls(t *testing.T) {
 	if err != nil || h.Status != "ok" {
 		t.Fatal(h, err)
 	}
-	if evs, err := c.Events(ctx, 0); err != nil || evs == nil {
+	if evs, err := c.Events(ctx, 0, -1); err != nil || evs == nil {
+		t.Fatal(evs, err)
+	}
+	if evs, err := c.Events(ctx, 0, time.Millisecond); err != nil || evs == nil {
+		t.Fatal(evs, err)
+	}
+	if evs, err := c.Events(ctx, 0, 0); err != nil || evs == nil {
 		t.Fatal(evs, err)
 	}
 	ps, err := c.ListPorts(ctx)

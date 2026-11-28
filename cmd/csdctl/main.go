@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/perrosenlind/consoleserver/internal/bundle/bundlecli"
 	"github.com/perrosenlind/consoleserver/internal/obs"
 	"github.com/perrosenlind/consoleserver/internal/pki/pkicli"
 )
@@ -14,6 +15,7 @@ const usage = `usage: csdctl <command> [args]
 
 commands:
   pki       manage the internal PKI (init, issue, revoke, list)
+  bundle    signed update bundles (keygen, sign, verify, inspect)
   version   print the version
 `
 
@@ -25,6 +27,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "pki":
 		return pkicli.Run(args[1:], stdout, stderr)
+	case "bundle":
+		return bundlecli.Run(args[1:], stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "csdctl", obs.Version)
 		return 0
