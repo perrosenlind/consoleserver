@@ -276,6 +276,16 @@ Notes:
   The queue is per session, so to keep deterministic ordering the broker uses one sub-queue per
   `client_id`, and merges them round-robin in arrival order. A held entry stops its own sub-queue; other
   clients continue. The approval expires by default after 10 min (`approval.expired`, request fails).
+- **Approval persistence across broker restarts.** Approvals are written through to the DB document table
+  `approvals` (row name = approval id, `enabled` = pending, body `{"approval": contracts.Approval, "hold":
+  {session_id, source, client_id, data_sha256}}`; decided rows pruned beyond 1024). On start the broker
+  reloads them: past-due pending ones expire; pending **interactive** holds (WEB/TCP/RFC2217) are dropped,
+  i.e. set `expired` with `decided_by: system:broker_restart` and an `approval.dropped` risk event (the
+  held keystroke line lived in the old broker's line assembler and must be re-entered); pending
+  **automation** approvals stay pending and waitable (`GET /broker/v1/approvals/{id}`), the client stays
+  held, and after approval its identical resend (same session, source, client id and bytes) is sent once
+  within the grant TTL (5 min) without a new approval. Serial sessions keep their ids across restarts, so
+  the hold still matches; SSH/Telnet sessions get new ids and their restored holds simply expire.
 - **Approved requests** are re-checked at stage 2 (the mode may have changed meanwhile) and then sent. They
   are **not** re-evaluated for risk.
 - **Redaction rules** (`contracts.RedactionRule`) apply to assembled lines and to line-oriented input. The

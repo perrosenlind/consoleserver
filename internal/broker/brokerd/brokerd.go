@@ -236,6 +236,11 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 			}()
 		}})
 	defer pol.Close()
+	if n, err := pol.LoadApprovals(ctx); err != nil {
+		log.Warn("persisted approvals not restored", "err", err)
+	} else if n > 0 {
+		log.Info("pending approvals restored", "count", n)
+	}
 	if _, err := pol.Reload(ctx); err != nil {
 		log.Error("policy not loaded; automation input refused until POST /broker/v1/policy/reload succeeds", "err", err)
 	}

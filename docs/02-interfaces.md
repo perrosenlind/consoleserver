@@ -150,7 +150,8 @@ Policy (broker TX filter + log redaction) is loaded from the DB document tables 
 the built-in vendor profile defaults. The app calls `POST /broker/v1/policy/reload` after changing them.
 Until a policy loaded once, automation sources get `unavailable: policy not loaded`; WEB/TCP/RFC2217 pass.
 
-Persistence used by the broker: `sessions_meta` (record incl. `log_key`, `head_seq`, `tx_mode`; state
+Persistence used by the broker: `approvals` (document table, written only by the broker: row name =
+approval id, body `{"approval": Approval, "hold": {...}}`; reloaded on start, doc 10 §7), `sessions_meta` (record incl. `log_key`, `head_seq`, `tx_mode`; state
 `suspended` = open at a clean broker stop), `bookmarks`, `events` (ULID ids), settings
 `broker.agent_cursor/<port key>` (agent stream cursor, JSON `{"epoch":"<X-CSD-Ring-Epoch>","seq":N}`; a bare
 number written by older brokers is read as a cursor with unknown epoch) and `broker.serial_over_ip`.

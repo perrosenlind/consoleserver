@@ -94,7 +94,7 @@ type Policy struct {
 	cfg       Config
 	log       *slog.Logger
 	engine    *risk.Engine
-	approvals *risk.MemStore
+	approvals *ApprovalStore
 	filter    *risk.TXFilter
 	redactor  *redact.Redactor // log copy (used by the log writers)
 	view      *redact.Redactor // ring copy: replay and live fan-out (separate state)
@@ -115,7 +115,7 @@ func New(cfg Config) *Policy {
 	}
 	p := &Policy{cfg: cfg, log: cfg.Logger.With("component", "broker.policy"), targets: map[string]cachedTarget{}}
 	p.engine, _ = risk.NewEngine(risk.Policy{}, cfg.Now)
-	p.approvals = risk.NewMemStore(risk.MemConfig{Clock: cfg.Now, Events: cfg.Events})
+	p.approvals = NewApprovalStore(ApprovalStoreConfig{DB: cfg.DB, Clock: cfg.Now, Events: cfg.Events, Logger: p.log})
 	p.redactor = redact.NewRedactor(redact.Config{Resolve: p.redactTarget})
 	p.view = redact.NewRedactor(redact.Config{Resolve: p.redactTarget})
 	p.filter = risk.NewTXFilter(risk.FilterConfig{
@@ -130,6 +130,10 @@ func New(cfg Config) *Policy {
 
 // Close releases the filter subscription.
 func (p *Policy) Close() { p.filter.Close() }
+
+// LoadApprovals restores persisted approvals after a broker restart (see
+// approvals.go). Call once at start, before serving.
+func (p *Policy) LoadApprovals(ctx context.Context) (int, error) { return p.approvals.Load(ctx) }
 
 // Approvals returns the approval queue.
 func (p *Policy) Approvals() risk.Store { return p.approvals }
@@ -385,11 +389,27 @@ func (p *Policy) Check(ctx context.Context, si session.SessionInfo, req contract
 		e := contracts.Errf(contracts.ErrUnavailable, "policy not loaded")
 		return session.Decision{Action: session.Block, Reason: e.Message, RuleID: "builtin.policy-not-loaded", Err: e}, nil
 	}
+	interactive := risk.DefaultInteractive(req.Principal.Source)
+	if !interactive {
+		// Holds of approvals restored after a broker restart (the filter
+		// only knows approvals created by this process).
+		if id, allow, ok := p.approvals.checkRestored(si.ID, req); ok {
+			if allow {
+				return session.Decision{Action: session.Allow, ApprovalID: id, Reason: "approved (" + id + ")"}, nil
+			}
+			rd := risk.Decision{Verdict: risk.Block, ApprovalID: id, Reason: "approval " + id + " pending for this client"}
+			ce, _ := rd.Err().(*contracts.Error)
+			return session.Decision{Action: session.Block, ApprovalID: id, Reason: rd.Reason, Err: ce}, nil
+		}
+	}
 	target := si.Target
 	if si.Kind == contracts.KindSerial && si.AdapterID != "" {
 		target = si.AdapterID
 	}
 	d, err := p.filter.Check(ctx, contracts.Session{ID: si.ID, Kind: si.Kind, Target: target, TXMode: si.TXMode, TXOwner: si.TXOwner}, req)
+	if d.Verdict == risk.NeedsApproval && d.ApprovalID != "" && !interactive {
+		p.approvals.recordHold(d.ApprovalID, si.ID, req)
+	}
 	var ce *contracts.Error
 	if err != nil && !errors.As(err, &ce) {
 		return session.Decision{}, err
