@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"path"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -122,6 +123,12 @@ func (s *Service) expectCommit(version string, timeout time.Duration) {
 	u := s.update
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	// The new app may already have committed (Commit accepts current ==
+	// version) before this job noticed the installer exit: never re-open a
+	// window that would roll back a healthy, committed update.
+	if lkg := u.LastKnownGood; lkg != "" && (lkg == version || strings.HasPrefix(version, lkg+"+")) {
+		return
+	}
 	u.Pending, u.CommitDeadline, u.LastError, u.retries = version, s.deps.Clock.Now().Add(timeout), "", 0
 	s.saveUpdateStateLocked()
 	s.armCommitLocked(timeout)

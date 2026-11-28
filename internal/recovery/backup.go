@@ -339,7 +339,7 @@ func (s *Server) Restore(ctx context.Context, id string) (string, error) {
 
 // sniff detects the archive format from the first bytes.
 func sniff(file string) string {
-	f, err := os.Open(file)
+	f, err := openNoFollow(file)
 	if err != nil {
 		return ""
 	}

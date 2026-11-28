@@ -187,12 +187,12 @@ func validateAppZIP(file string) (*appArchive, error) {
 
 // copyLimited copies src to a new root-only file dst (at most limit bytes).
 func copyLimited(src, dst string, limit int64) error {
-	in, err := os.Open(src)
+	in, err := openNoFollow(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -214,7 +214,7 @@ func writeWithoutSecrets(src, dst string, a *appArchive) error {
 		return err
 	}
 	defer zr.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -310,6 +310,14 @@ func (s *Server) restoreZIP(ctx context.Context, file, id string) (string, error
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return "", err
 	}
+	// app/ is owned by csd: refuse symlinked directories, and create every
+	// file exclusively (O_EXCL does not follow a planted symlink), so this
+	// root process never writes through a link.
+	for _, d := range []string{appDir, filepath.Dir(dst)} {
+		if fi, err := os.Lstat(d); err != nil || !fi.IsDir() {
+			return "", fmt.Errorf("%s is not a directory (symlinks are refused)", d)
+		}
+	}
 	chownToDir(appDir, filepath.Dir(dst))
 	staging := dst + ".tmp"
 	_ = os.Remove(staging)
@@ -319,7 +327,8 @@ func (s *Server) restoreZIP(ctx context.Context, file, id string) (string, error
 	}
 	meta, _ := json.MarshalIndent(PendingMeta{Source: id, StagedAt: s.opt.Now().UTC(), Sections: a.sections, SecretsSkipped: a.secrets, Mode: "replace"}, "", "  ")
 	metaPath := s.opt.path(filepath.Join(s.opt.StateDir, PendingRestoreMeta))
-	if err := os.WriteFile(metaPath+".tmp", append(meta, '\n'), 0o600); err != nil {
+	_ = os.Remove(metaPath + ".tmp")
+	if err := writeExclusive(metaPath+".tmp", append(meta, '\n')); err != nil {
 		os.Remove(staging)
 		return "", err
 	}
@@ -339,4 +348,31 @@ func (s *Server) restoreZIP(ctx context.Context, file, id string) (string, error
 		msg += "; restarting csd-app failed: " + err.Error() + " " + strings.TrimSpace(string(out))
 	}
 	return msg, nil
+}
+
+// openNoFollow opens a regular file without following a symlink in the last component and
+// without blocking on a FIFO.
+func openNoFollow(p string) (*os.File, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New(p + " is not a regular file")
+	}
+	return f, nil
+}
+
+// writeExclusive creates p (which must not exist; a symlink counts as existing) with mode 0600.
+func writeExclusive(p string, data []byte) error {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
