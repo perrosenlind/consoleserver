@@ -25,9 +25,12 @@ package wificlient
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -573,6 +576,13 @@ func (m *Manager) Update(ctx context.Context, id string, req ProfileRequest) (Ch
 			return ChangeResult{}, apConflict(dev, ap)
 		}
 	}
+	if !req.autoconnect() && old.Autoconnect {
+		if dev := m.lastForManagement(v, p); dev != "" {
+			e := conflict("profile %s is the last autoconnecting network for management interface %s", p.Name, dev)
+			e.(*contracts.Error).Details = map[string]any{"reason": "last_management_network", "interface": dev}
+			return ChangeResult{}, e
+		}
+	}
 	prio := old.Priority
 	if req.Priority != nil {
 		prio = *req.Priority
@@ -621,7 +631,8 @@ func devsFor(v snapshotView, p Profile) []string {
 }
 
 // lastForManagement returns the management device that would be left
-// without any saved network if p were removed.
+// without any saved autoconnecting network if p were removed (or stopped
+// autoconnecting).
 func (m *Manager) lastForManagement(v snapshotView, p Profile) string {
 	if m.cfg.Mgmt == nil {
 		return ""
@@ -632,7 +643,8 @@ func (m *Manager) lastForManagement(v snapshotView, p Profile) string {
 		}
 		others := 0
 		for _, q := range v.profiles {
-			if q.ID != p.ID && (q.Interface == "" || q.Interface == dev) {
+			// Only profiles NM will auto-join count as a way back.
+			if q.ID != p.ID && q.Autoconnect && (q.Interface == "" || q.Interface == dev) {
 				others++
 			}
 		}
@@ -1150,7 +1162,9 @@ func (m *Manager) Radios(ctx context.Context) ([]Radio, error) {
 	return out, nil
 }
 
-// wipe zero-fills a file and removes it (missing file = nil).
+// wipe zero-fills a file and removes it (missing file = nil). With the real
+// OSFS the overwrite is done in place (same inode, fsynced); other FS
+// implementations get a zero-filled replacement first.
 func wipe(fs sys.FS, p string) error {
 	fi, err := fs.Stat(p)
 	if err != nil {
@@ -1159,7 +1173,23 @@ func wipe(fs sys.FS, p string) error {
 		}
 		return err
 	}
-	if err := fs.WriteFile(p, make([]byte, fi.Size), 0o600); err != nil {
+	zeros := make([]byte, fi.Size)
+	if o, ok := fs.(sys.OSFS); ok {
+		full := p
+		if o.Root != "" {
+			full = filepath.Join(o.Root, p)
+		}
+		f, err := os.OpenFile(full, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_, werr := f.Write(zeros)
+		serr := f.Sync()
+		cerr := f.Close()
+		if err := errors.Join(werr, serr, cerr); err != nil {
+			return err
+		}
+	} else if err := fs.WriteFile(p, zeros, 0o600); err != nil {
 		return err
 	}
 	return fs.Remove(p)

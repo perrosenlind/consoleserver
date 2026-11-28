@@ -534,8 +534,46 @@ func TestConnectFromDisconnectedRevertsToDisconnected(t *testing.T) {
 		t.Fatal(res, err)
 	}
 	e.clk.Advance(DefaultRevertAfter)
-	if e.nm.active("wlan0") != "" || !e.ran("nmcli device disconnect wlan0") {
+	if e.nm.active("wlan0") != "" || !e.ran("connection down uuid "+q.ID) || e.ran("device disconnect") {
 		t.Fatal(e.cmdLines())
+	}
+}
+
+func TestAdoptThenDeleteCopyRefused(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	res, err := e.m.Adopt(ctx, netplanUUID, AdoptRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The original no longer autoconnects, so the copy is the only way back.
+	_, err = e.m.Delete(ctx, res.Profile.ID, Options{})
+	var ce *contracts.Error
+	if !errors.As(err, &ce) || ce.Details["reason"] != "last_management_network" {
+		t.Fatal(err)
+	}
+	_, err = e.m.Update(ctx, res.Profile.ID, ProfileRequest{Name: res.Profile.Name, SSID: "LabNet", Interface: "wlan0", Autoconnect: ptr(false)})
+	if !errors.As(err, &ce) || ce.Details["reason"] != "last_management_network" {
+		t.Fatal(err)
+	}
+	// With a second autoconnecting network it is fine.
+	e.create("Depot", "Depot", nil)
+	if _, err := e.m.Update(ctx, res.Profile.ID, ProfileRequest{Name: res.Profile.Name, SSID: "LabNet", Interface: "wlan0", Autoconnect: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWipeOSFS(t *testing.T) {
+	dir := t.TempDir()
+	fs := sys.OSFS{Root: dir}
+	if err := fs.WriteFile("/s.json", []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := wipe(fs, "/s.json"); err != nil {
+		t.Fatal(err)
+	}
+	if sys.Exists(fs, "/s.json") {
+		t.Fatal("not removed")
 	}
 }
 

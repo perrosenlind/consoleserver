@@ -319,8 +319,9 @@ app proxies `/agent/v1/network/*` to `/api/v1/network/*` 1:1.
     include them in the order.
 - **Delete:**
   - Refused with 409 `details.reason="last_management_network"` when it would leave a management
-    interface without any saved network. Profiles bound to the interface and unbound profiles both
-    count.
+    interface without any saved **autoconnecting** network. Profiles bound to the interface and
+    unbound profiles both count; profiles with `autoconnect: false` (for example an adopted original)
+    do not. An update that turns `autoconnect` off on that last profile is refused the same way.
   - Deleting the active management connection is guarded.
 - **Adopt** turns a foreign connection (for example `netplan-wlan0-LabNet`) into a csd profile.
   - The new profile has a new UUID and copies SSID, security, PSK, interface, IPv4 and IPv6.
@@ -358,7 +359,7 @@ The steps:
    before `deadline`.
 5. Otherwise the agent reverts:
    - rewrite and `load` the previous keyfile;
-   - `nmcli connection up uuid <previous> ifname <dev>`, or `nmcli device disconnect <dev>` if nothing
+   - `nmcli connection up uuid <previous> ifname <dev>`, or `nmcli connection down uuid <activated>` if nothing
      was active before.
 6. If applying fails, the change is reverted immediately and 503 is returned.
 

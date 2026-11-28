@@ -202,11 +202,6 @@ func (n nm) delete(ctx context.Context, uuid string) error {
 	return err
 }
 
-func (n nm) disconnectDevice(ctx context.Context, dev string) error {
-	_, err := n.run(ctx, "device", "disconnect", dev)
-	return err
-}
-
 func (n nm) setAutoconnect(ctx context.Context, uuid string, on bool) error {
 	v := "no"
 	if on {

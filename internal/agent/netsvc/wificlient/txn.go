@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/iface"
@@ -129,10 +130,23 @@ func (m *Manager) restoreLocked(ctx context.Context, pt *pendingTx) error {
 		if err := m.nm.up(ctx, prev, pt.Tx.Interface); err != nil {
 			errs = append(errs, err)
 		}
-	} else if err := m.nm.disconnectDevice(ctx, pt.Tx.Interface); err != nil {
-		errs = append(errs, err)
+	} else {
+		// Nothing was active before: deactivate what the change activated.
+		// (`nmcli device disconnect` is deliberately not used: it blocks
+		// autoconnect on the device, which would stop roaming.)
+		for _, id := range pt.Tx.Profiles {
+			if err := m.nm.down(ctx, id); err != nil && !isNotActive(err) {
+				errs = append(errs, err)
+			}
+		}
 	}
 	return errors.Join(errs...)
+}
+
+// isNotActive reports an nmcli "not an active connection" failure, which is
+// fine when reverting.
+func isNotActive(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "not an active") || strings.Contains(err.Error(), "not active"))
 }
 
 func (m *Manager) autoRevert(id string) {
