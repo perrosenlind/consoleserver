@@ -1,0 +1,2 @@
+{"vendor": "fortinet", "platform": "fortigate", "min_confidence": 0.7,
+ "fields": {"hostname": "FGT60F0000000001"}}

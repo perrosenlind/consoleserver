@@ -1,7 +1,7 @@
 // Package inventory is the device fingerprinting runtime (§22, §23).
 //
-// It watches broker sessions that belong to a device (serial adapter →
-// device, SSH/Telnet profile → device) through a non-interactive SYSTEM
+// It watches all broker serial/SSH/Telnet sessions, with or without a linked
+// device (serial adapter → device, SSH/Telnet profile → device), through a non-interactive SYSTEM
 // attachment, feeds RX into a bounded vendor.Stream and merges confident
 // results into the device inventory. Locked and manually set fields are never
 // overwritten; there is no history of inventory changes (§22 excludes it).
@@ -18,6 +18,7 @@ package inventory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -99,6 +100,8 @@ type Options struct {
 	Resolver DeviceResolver          // required
 	Events   EventPublisher          // optional
 	Settings SettingsStore           // optional; default in-memory
+	Catalog  DeviceCatalog           // optional; with Adapters enables auto-creating devices
+	Adapters AdapterLinker           // optional; with Catalog enables auto-creating devices
 	Logger   *slog.Logger
 	Clock    Clock
 
@@ -197,6 +200,7 @@ type Service struct {
 
 	mu       sync.Mutex
 	watchers map[string]*watcher // by session id
+	linkMu   sync.Mutex          // serialises auto-create/link decisions
 	closed   bool
 	wg       sync.WaitGroup
 
@@ -243,7 +247,7 @@ func (s *Service) Close() {
 	s.wg.Wait()
 }
 
-// Reconcile watches every open session with a device and forgets watchers
+// Reconcile watches every open serial/SSH/Telnet session and forgets watchers
 // whose session is gone or closed.
 func (s *Service) Reconcile(ctx context.Context) {
 	list, err := s.o.Sessions.ListSessions(ctx)
@@ -278,9 +282,12 @@ func watchable(k contracts.SessionKind) bool {
 	return k == contracts.KindSerial || k == contracts.KindSSH || k == contracts.KindTelnet
 }
 
-// Watch starts fingerprinting sess if it belongs to a device. It reports
-// whether the session is (now) watched. Re-watching a session whose device is
-// unchanged is a no-op; a changed device association restarts the watcher.
+// Watch starts fingerprinting sess, with or without a linked device (a
+// session without one is identified into the adapter's persisted result and
+// may get a device auto-created). It reports whether the session is (now)
+// watched. Re-watching a session whose device is unchanged is a no-op; a
+// device linked or unlinked meanwhile keeps the evidence, a different device
+// restarts the watcher.
 func (s *Service) Watch(ctx context.Context, sess contracts.Session) (bool, error) {
 	if !watchable(sess.Kind) || sess.State == contracts.SessionClosed {
 		return false, nil
@@ -297,7 +304,21 @@ func (s *Service) Watch(ctx context.Context, sess contracts.Session) (bool, erro
 	old := s.watchers[sess.ID]
 	s.mu.Unlock()
 	if old != nil {
-		if old.deviceID == devID {
+		cur := old.devID()
+		if cur != devID && cur != "" && devID != "" {
+			s.Unwatch(sess.ID)
+		} else {
+			if cur != devID {
+				var inv contracts.DeviceInventory
+				if devID != "" {
+					dev, err := s.o.Devices.Get(ctx, devID)
+					if err != nil {
+						return false, err
+					}
+					inv = dev.Inventory
+				}
+				old.setDevice(devID, inv)
+			}
 			// A run that ended because the subscription failed (broker
 			// restart, attach error) is resumed; stable and exhausted runs
 			// stay detached until Identify.
@@ -308,16 +329,21 @@ func (s *Service) Watch(ctx context.Context, sess contracts.Session) (bool, erro
 			}
 			return true, nil
 		}
-		s.Unwatch(sess.ID)
 	}
-	if devID == "" {
-		return false, nil
+	var inv contracts.DeviceInventory
+	if devID != "" {
+		dev, err := s.o.Devices.Get(ctx, devID)
+		if err != nil {
+			return false, err
+		}
+		inv = dev.Inventory
 	}
-	dev, err := s.o.Devices.Get(ctx, devID)
-	if err != nil {
-		return false, err
+	w := s.newWatcher(sess, devID, adID, inv)
+	if adID != "" {
+		if id, ok := s.loadIdentified(ctx, adID); ok {
+			w.ident = id
+		}
 	}
-	w := s.newWatcher(sess, devID, adID, dev.Inventory)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -362,7 +388,7 @@ func (s *Service) watchersFor(deviceID string) []*watcher {
 	defer s.mu.Unlock()
 	var out []*watcher
 	for _, w := range s.watchers {
-		if w.deviceID == deviceID {
+		if w.devID() == deviceID {
 			out = append(out, w)
 		}
 	}
@@ -376,6 +402,7 @@ type VendorInfo struct {
 	DeviceID   string  `json:"device_id,omitempty"`
 	Vendor     string  `json:"vendor,omitempty"`
 	Platform   string  `json:"platform,omitempty"`
+	Hostname   string  `json:"hostname,omitempty"`
 	Confidence float64 `json:"confidence"`
 	// Source: "manual" (device override), "fingerprint" (live detection),
 	// "inventory" (stored inventory) or "none".
@@ -447,20 +474,43 @@ func (s *Service) VendorForContext(ctx context.Context, sessionID string) (Vendo
 	if !watchable(sess.Kind) {
 		return vi, nil
 	}
-	devID, _, err := s.o.Resolver.ResolveDevice(ctx, sess)
+	devID, adID, err := s.o.Resolver.ResolveDevice(ctx, sess)
 	if err != nil {
 		return vi, err
 	}
-	if devID == "" {
-		return vi, nil
+	var inv contracts.DeviceInventory
+	if devID != "" {
+		dev, err := s.o.Devices.Get(ctx, devID)
+		if err != nil {
+			return vi, err
+		}
+		inv = dev.Inventory
+		vi.DeviceID = devID
 	}
-	dev, err := s.o.Devices.Get(ctx, devID)
-	if err != nil {
-		return vi, err
+	var ident Identified
+	if adID != "" {
+		ident, _ = s.loadIdentified(ctx, adID)
 	}
-	vi.DeviceID = devID
-	vi.Vendor, vi.Platform, vi.Confidence, vi.Source = selectVendor(dev.Inventory, vendor.FingerprintResult{}, s.o.MinConfidence)
+	fillInfo(&vi, inv, vendor.FingerprintResult{}, ident, s.o.MinConfidence)
 	return vi, nil
+}
+
+// fillInfo sets vi's vendor, platform, hostname, confidence and source from
+// the manual override, the live result, the stored inventory and the
+// persisted per-adapter identification (in that priority).
+func fillInfo(vi *VendorInfo, inv contracts.DeviceInventory, live vendor.FingerprintResult, ident Identified, minConf float64) {
+	vi.Vendor, vi.Platform, vi.Confidence, vi.Source = selectVendor(inv, live, minConf)
+	if vi.Source == SourceNone && ident.Vendor != "" {
+		vi.Vendor, vi.Platform, vi.Confidence, vi.Source = ident.Vendor, ident.Platform, ident.Confidence, SourceInventory
+	}
+	switch {
+	case vi.Source == SourceFingerprint && live.Fields[vendor.FieldHostname].Value != "":
+		vi.Hostname = live.Fields[vendor.FieldHostname].Value
+	case inv.Hostname.Value != "":
+		vi.Hostname = inv.Hostname.Value
+	case vi.Source != SourceManual:
+		vi.Hostname = ident.Hostname
+	}
 }
 
 // ---- settings ----
@@ -469,6 +519,9 @@ func (s *Service) VendorForContext(ctx context.Context, sessionID string) (Vendo
 type DeviceSettings struct {
 	// AllowActiveProbe permits read-only command probes on Identify.
 	AllowActiveProbe bool `json:"allow_active_probe"`
+	// NoAutoLink stops the runtime from auto-creating/linking a device for
+	// this adapter (set it after unlinking a device on purpose).
+	NoAutoLink bool `json:"no_auto_link,omitempty"`
 }
 
 func deviceKey(id string) string  { return "inventory.device." + id }
@@ -523,38 +576,37 @@ func (s *Service) activeAllowed(ctx context.Context, deviceID, adapterID string)
 	return as.AllowActiveProbe, err
 }
 
-// MemSettings is a bounded in-memory SettingsStore.
+// MemSettings is a bounded in-memory SettingsStore holding JSON documents
+// (objects and booleans).
 type MemSettings struct {
 	mu  sync.Mutex
 	max int
-	m   map[string]DeviceSettings
+	m   map[string][]byte
 }
 
 // NewMemSettings returns a store holding at most max keys.
 func NewMemSettings(max int) *MemSettings {
-	return &MemSettings{max: max, m: map[string]DeviceSettings{}}
+	return &MemSettings{max: max, m: map[string][]byte{}}
 }
 
-// Get implements SettingsStore (only *DeviceSettings targets are supported).
+// Get implements SettingsStore.
 func (m *MemSettings) Get(_ context.Context, key string, out any) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	v, ok := m.m[key]
+	b, ok := m.m[key]
+	m.mu.Unlock()
 	if !ok {
 		return contracts.Errf(contracts.ErrNotFound, "setting "+key+" not found")
 	}
-	p, ok := out.(*DeviceSettings)
-	if !ok {
+	if err := json.Unmarshal(b, out); err != nil {
 		return contracts.Errf(contracts.ErrInvalid, "unsupported setting type")
 	}
-	*p = v
 	return nil
 }
 
 // Set implements SettingsStore.
 func (m *MemSettings) Set(_ context.Context, key string, v any) error {
-	ds, ok := v.(DeviceSettings)
-	if !ok {
+	b, err := json.Marshal(v)
+	if err != nil || len(b) == 0 || (b[0] != '{' && b[0] != 't' && b[0] != 'f') {
 		return contracts.Errf(contracts.ErrInvalid, "unsupported setting type")
 	}
 	m.mu.Lock()
@@ -562,7 +614,7 @@ func (m *MemSettings) Set(_ context.Context, key string, v any) error {
 	if _, exists := m.m[key]; !exists && len(m.m) >= m.max {
 		return contracts.Errf(contracts.ErrResourceLimit, "settings store full")
 	}
-	m.m[key] = ds
+	m.m[key] = b
 	return nil
 }
 

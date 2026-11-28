@@ -1,0 +1,2 @@
+{"vendor": "fortinet", "platform": "fortiswitch", "min_confidence": 0.7,
+ "fields": {"hostname": "S124EF0000000001"}}

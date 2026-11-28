@@ -115,6 +115,10 @@ type fakeDevices struct {
 	applyErr  error
 	updateErr error
 	applies   int
+	createErr error
+	findErr   error
+	seq       int
+	created   []string
 }
 
 func newFakeDevices(devs ...contracts.Device) *fakeDevices {

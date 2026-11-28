@@ -249,7 +249,6 @@ func TestWatchFilters(t *testing.T) {
 	cases := []contracts.Session{
 		{ID: "sh", Kind: contracts.KindShell, State: contracts.SessionActive},
 		{ID: "c", Kind: contracts.KindSerial, State: contracts.SessionClosed},
-		{ID: "nodev", Kind: contracts.KindSSH, State: contracts.SessionActive},
 	}
 	for _, s := range cases {
 		if ok, err := h.svc.Watch(ctx, s); ok || err != nil {
@@ -291,9 +290,12 @@ func TestDeviceChangeRestarts(t *testing.T) {
 	default:
 		t.Fatal("old subscription not closed")
 	}
+	// Unlinking the device keeps watching (and the evidence): sessions are
+	// fingerprinted with or without a device.
 	h.res.set("s1", "", "")
-	if ok, _ := h.svc.Watch(context.Background(), serialSession("s1")); ok || h.svc.watcher("s1") != nil {
-		t.Fatal("device removal should unwatch")
+	if ok, _ := h.svc.Watch(context.Background(), serialSession("s1")); !ok || h.svc.watcher("s1") == nil ||
+		h.svc.VendorFor("s1").DeviceID != "" || h.br.subCount("s1") != 2 {
+		t.Fatalf("device removal should keep watching: %+v", h.svc.VendorFor("s1"))
 	}
 }
 

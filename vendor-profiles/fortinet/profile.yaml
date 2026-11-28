@@ -9,8 +9,12 @@ platforms:
 fingerprint:
   prompts:
     # "FGT-LAB-A # ", "FGT-LAB-A (global) # ", "FGT-LAB-A (port1) # " (note the space before #)
-    - {id: prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) (\([\w.-]+\) )?[#$] ?', weight: 25, evidence: 20}
-    - {id: login-prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) login: ?$', weight: 20, evidence: 5}
+    - {id: prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) (\([\w.-]+\) )?[#$] ?', weight: 25, evidence: 40}
+    # "DC-FW01 login:" is ambiguous on its own (many systems print it); login plus the later "DC-FW01 #" prompt is confident.
+    - {id: login-prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) login: ?\S*$', weight: 20, evidence: 35}
+    # Factory-default hostnames are the serial number: "FGT60F0000000001 login:", "S124EF0000000001 login:"
+    - {id: login-fg-serial, pattern: '^(?P<hostname>FG[A-Z0-9]{4}\d{10}) login: ?\S*$', weight: 30, evidence: 70, platform: fortigate}
+    - {id: login-fs-serial, pattern: '^(?P<hostname>S\d{3}[A-Z]{2}\d{10}) login: ?\S*$', weight: 30, evidence: 70, platform: fortiswitch}
   banners:
     # boot banner: "FortiGate-60F (13:24-03.13.2024)"
     - id: boot-model
@@ -18,6 +22,8 @@ fingerprint:
       weight: 70
       map: {platform: {gate: fortigate, switch: fortiswitch, ap: fortiap, wifi: fortiap}}
     - {id: boot-serial, pattern: '^Serial number: ?(?P<serial>F[A-Z0-9]{9,19})$', weight: 50, evidence: 30}
+    # FortiOS boot messages
+    - {id: boot-fw, pattern: '^(Initializing firewall\.\.\.|Reading boot image\.\.\. \d+ bytes\.)$', weight: 40, platform: fortigate}
     - {id: fortiguard, pattern: 'FortiGuard|FortiOS|Fortinet', weight: 30, ignore_case: true}
   rules:
     # get system status

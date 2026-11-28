@@ -1,0 +1,12 @@
+DC-FW01 # get system status
+Version: FortiGate-60F v7.4.3,build2573,240201 (GA.F)
+Virus-DB: 1.00000(2018-04-09 18:07)
+Serial-Number: FGT60F0000000001
+BIOS version: 04000028
+Hostname: DC-FW01
+Operation Mode: NAT
+Current virtual domain: root
+Current HA mode: standalone
+System time: Mon Mar 18 10:00:00 2024
+
+DC-FW01 # 
