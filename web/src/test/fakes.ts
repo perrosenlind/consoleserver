@@ -38,7 +38,8 @@ export function fakeBackend(clientId = 'web-me'): FakeBackend {
       const r = routes.get(`${method} ${path}`) ?? routes.get(`${method} *`);
       if (!r) return new Response(JSON.stringify({ error: { code: 'not_found', message: `no route ${method} ${path}` } }), { status: 404 });
       const out = r(body, url) as { status?: number; body?: unknown } | undefined;
-      const isEnv = out && typeof out === 'object' && ('status' in out || 'body' in out);
+      const isEnv =
+        !!out && typeof out === 'object' && Object.keys(out).every((k) => k === 'status' || k === 'body') && (typeof out.status === 'number' || 'body' in out);
       const status = isEnv ? (out.status ?? 200) : 200;
       const payload = isEnv ? out.body : out;
       return new Response(payload === undefined ? null : JSON.stringify(payload), { status });
