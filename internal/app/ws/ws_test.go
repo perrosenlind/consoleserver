@@ -154,7 +154,21 @@ func TestStreamProtocol(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _, err := c.Read(ctx)
+	// Control replies (pong/error) travel on a separate queue from data
+	// frames, so one may still arrive after the closed event: drain them
+	// (bounded) before checking the close status.
+	var err error
+	for i := 0; i < 16; i++ {
+		var b []byte
+		if _, b, err = c.Read(ctx); err != nil {
+			break
+		}
+		var m ServerMsg
+		_ = json.Unmarshal(b, &m)
+		if m.T == "rx" || m.T == "tx" {
+			t.Fatalf("data after close: %+v", m)
+		}
+	}
 	if websocket.CloseStatus(err) != websocket.StatusNormalClosure {
 		t.Fatalf("close status: %v", err)
 	}
