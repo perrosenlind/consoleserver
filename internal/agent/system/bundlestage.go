@@ -149,6 +149,9 @@ func (s *Service) importBundle(ctx context.Context, src string, progress func(st
 		return nil, cerr
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, unavailable("staging canceled")
+		}
 		return nil, verifyError(err)
 	}
 	if cw.n > MaxBundleBytes {
