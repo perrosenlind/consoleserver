@@ -833,6 +833,21 @@ func (m *Manager) Get(id string) (Info, error) {
 	return m.info(rec), nil
 }
 
+// Requested returns the capabilities requested by the manifest of the
+// plugin's current version (what an approval of it would grant).
+func (m *Manager) Requested(id string) (Capabilities, error) {
+	rec, err := m.get(id)
+	if err != nil {
+		return Capabilities{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec.manifest == nil {
+		return Capabilities{}, nil
+	}
+	return rec.manifest.Capabilities, nil
+}
+
 // List returns all plugins sorted by id.
 func (m *Manager) List() []Info {
 	m.mu.Lock()

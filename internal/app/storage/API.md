@@ -7,11 +7,24 @@ uniform envelope `{"error": contracts.Error}` (`invalid_argument`→400,
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/v1/storage/targets` | — | `Page<Target>` |
+| POST | `/api/v1/storage/targets` | `Target` | 201 `Target` (409 id/mount point taken, 429 beyond 64 targets) |
+| PUT | `/api/v1/storage/targets/{id}` | `Target` (id optional, must match) | `Target`; routed categories must stay allowed |
+| DELETE | `/api/v1/storage/targets/{id}?migrate_to=<id>\|orphan=1` | — | 204; 409 `target_in_use` (details `routes`, `has_data`) without a choice |
 | GET | `/api/v1/storage/routes` | — | `Page<Route>` |
+| PUT | `/api/v1/storage/routes` | `{"items":[Route]}` | `Page<Route>`; replaces all routes |
 | GET | `/api/v1/storage/health` | — | `Page<TargetHealth>` (read-only: mount check + statfs) |
 | GET | `/api/v1/storage/retention` | — | `Page<Policy>` (effective; forced protection applied) |
 | PUT | `/api/v1/storage/retention` | `{"items":[Policy]}` | `Page<Policy>`; only listed categories change |
 | POST | `/api/v1/storage/retention/run?dry_run=1` | — | `Report` |
+
+Changes are persisted through `Config.Persist` (`*dbstore.StorageStore`) before
+they take effect; a save failure leaves the running config unchanged (500).
+`pcap` may only be routed to `local`, `usb` or `ssd` targets. `migrate_to`
+re-routes the removed target's categories (data is not copied); `orphan=1`
+leaves data on the medium and falls back to the first local target (or leaves
+the categories unrouted when there is none). The last local target cannot be
+removed. Every handler runs `Config.Authz` (`storage_targets.*`,
+`storage_routes.*`, `storage_health.read`, `storage_retention.*`).
 
 `retention/run` defaults to a **dry run**; deletion requires `dry_run=0` (or
 `false`). A second run while one is in progress returns 409 `conflict`.
