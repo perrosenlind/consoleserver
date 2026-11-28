@@ -1,0 +1,299 @@
+/* Files + diff + transfers (feature-local; uses the app's theme tokens). */
+
+.fx-page .view-head h1 {
+  margin-right: 8px;
+}
+.fx-tabs {
+  margin-bottom: 0;
+}
+.fx-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  display: inline-block;
+}
+.fx-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fx-pad {
+  padding: 8px;
+}
+
+/* browser */
+.fx-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fx-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.fx-protected {
+  margin-left: auto;
+  font-size: 10px;
+}
+.fx-trash-item {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.fx-drop {
+  min-height: 320px;
+  transition: outline-color 0.1s;
+  outline: 2px dashed transparent;
+  outline-offset: -4px;
+}
+.fx-dragging {
+  outline-color: var(--accent);
+  background: var(--accent-soft);
+}
+.fx-toolbar {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fx-crumbs {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-family: var(--font-mono);
+}
+.fx-upload-opts {
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px 0 8px;
+}
+.fx-expected {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.fx-expected input {
+  width: 34ch;
+}
+.fx-uploads {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  background: var(--bg-3);
+}
+.fx-upload {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 160px minmax(120px, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 2px 0;
+}
+.fx-up-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fx-list td.num,
+.fx-list th.num,
+.table .num {
+  text-align: right;
+}
+.fx-hash {
+  word-break: break-all;
+  user-select: all;
+}
+.fx-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+/* editor */
+.fx-editor-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 70vh;
+}
+.fx-editor {
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  min-height: 60vh;
+  display: flex;
+  flex-direction: column;
+}
+.fx-editor-host {
+  flex: 1;
+  min-height: 0;
+}
+.fx-editor-host > .cm-editor {
+  height: 100%;
+  max-height: 75vh;
+}
+.fx-fallback {
+  width: 100%;
+  min-height: 50vh;
+}
+.fx-editor-foot {
+  margin-top: 4px;
+}
+
+/* diff */
+.fx-diff-controls {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fx-seg {
+  margin-bottom: 0;
+}
+.fx-diff-head {
+  gap: 8px;
+  margin: 6px 0;
+}
+.fx-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 45%;
+  white-space: nowrap;
+}
+.fx-diff-panel {
+  min-width: 0;
+}
+.fx-diff {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+  border: 1px solid var(--border);
+}
+.fx-diff td {
+  padding: 0 6px;
+  vertical-align: top;
+  white-space: pre-wrap;
+  word-break: break-all;
+  line-height: 1.45;
+}
+.fx-diff td.fx-no {
+  width: 4.5ch;
+  text-align: right;
+  color: var(--fg-3);
+  background: var(--bg-3);
+  user-select: none;
+}
+.fx-diff td.fx-cell {
+  width: 50%;
+}
+.fx-remove .fx-l,
+.fx-modify .fx-l {
+  background: var(--err-bg);
+}
+.fx-add .fx-r,
+.fx-modify .fx-r {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.fx-modify .fx-l,
+.fx-modify .fx-r {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+.fx-empty {
+  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--bg-3) 4px 8px);
+}
+.fx-ignored td.fx-cell {
+  opacity: 0.55;
+  font-style: italic;
+  background: none;
+}
+.fx-span-remove {
+  background: color-mix(in srgb, var(--err) 32%, transparent);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--err) 60%, transparent);
+}
+.fx-span-add {
+  background: color-mix(in srgb, var(--ok) 34%, transparent);
+}
+.fx-stats {
+  font-family: var(--font-mono);
+}
+.fx-stat-add {
+  color: var(--ok);
+}
+.fx-stat-remove {
+  color: var(--err);
+}
+.fx-stat-modify {
+  color: var(--warn);
+}
+.fx-unified {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 0;
+  font-size: 12px;
+  overflow: auto;
+  max-height: 70vh;
+  margin: 0;
+}
+.fx-unified > div {
+  padding: 0 8px;
+  white-space: pre;
+}
+.fx-u-add {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.fx-u-remove {
+  background: var(--err-bg);
+}
+.fx-u-hunk {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.fx-u-head {
+  color: var(--fg-2);
+  font-weight: 600;
+}
+.fx-diff-pick {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.fx-source {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* forms */
+.fx-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.fx-fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px 8px;
+  margin: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fx-fieldset legend {
+  font-size: 11.5px;
+  color: var(--fg-2);
+  padding: 0 4px;
+}
+.fx-narrow {
+  width: 9ch;
+}
+.fx-progress-cell {
+  min-width: 160px;
+}
+.fx-progress-cell progress {
+  width: 100%;
+  display: block;
+}
