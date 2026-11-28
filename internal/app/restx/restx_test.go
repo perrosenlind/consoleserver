@@ -127,7 +127,9 @@ func TestAllow(t *testing.T) {
 	if _, ok := Allow(deny, w, r, "x.write", "x"); ok || w.Code != 403 {
 		t.Fatal("deny", w.Code)
 	}
-	deny2 := authz.Func(func(contracts.Principal, string, string) error { return contracts.Errf(contracts.ErrNotFound, "hidden") })
+	deny2 := authz.Func(func(contracts.Principal, string, string) error {
+		return contracts.Errf(contracts.ErrNotFound, "hidden")
+	})
 	w = httptest.NewRecorder()
 	if _, ok := Allow(deny2, w, r, "x.write", "x"); ok || w.Code != 404 {
 		t.Fatal("deny2", w.Code)

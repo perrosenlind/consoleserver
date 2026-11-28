@@ -1,0 +1,230 @@
+package wiring
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/perrosenlind/consoleserver/internal/app/api"
+	"github.com/perrosenlind/consoleserver/internal/app/macro"
+	"github.com/perrosenlind/consoleserver/internal/app/risk"
+	"github.com/perrosenlind/consoleserver/internal/app/riskapi"
+	"github.com/perrosenlind/consoleserver/internal/app/secrets"
+	"github.com/perrosenlind/consoleserver/internal/app/trigger"
+	"github.com/perrosenlind/consoleserver/internal/app/workflow"
+	"github.com/perrosenlind/consoleserver/internal/app/workflowapi"
+	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/db"
+)
+
+// Event sinks with the per-package method shapes. All publish
+// synchronously into the DB event store (one bounded insert); none of them
+// sit on the serial data path.
+type (
+	vaultSink  struct{ eventSink } // secrets.EventSink: Emit(ev)
+	riskSink   struct{ eventSink } // risk.EventSink: Emit(e)
+	pluginSink struct{ eventSink } // plugin.EventSink: Publish(ctx, ev) error
+)
+
+func (p pluginSink) Publish(ctx context.Context, ev contracts.Event) error {
+	p.publish(ctx, ev)
+	return nil
+}
+
+// approvalNotifier forwards decisions on session-held TX to the broker
+// (ADR-022). A broker without the endpoint (404) is not an error: the
+// broker may observe decisions via the shared approvals table instead.
+type approvalNotifier struct {
+	b   BrokerClient
+	log *slog.Logger
+}
+
+func (n approvalNotifier) NotifyDecision(ctx context.Context, a contracts.Approval) error {
+	if a.SessionID == "" {
+		return nil
+	}
+	err := n.b.DecideApproval(ctx, a.SessionID, a.ID, string(a.State))
+	var ce *contracts.Error
+	if err != nil && asErr(err, &ce) && ce.Code == contracts.ErrNotFound {
+		n.log.Debug("broker has no approval endpoint; decision stays in the approvals table", "approval", a.ID)
+		return nil
+	}
+	return err
+}
+
+func asErr(err error, ce **contracts.Error) bool {
+	e, ok := err.(*contracts.Error)
+	if ok {
+		*ce = e
+	}
+	return ok
+}
+
+// riskResolver maps a session/device to the risk scope (vendor from the
+// device inventory).
+func riskResolver(adapters api.AdapterRepo, devices api.DeviceRepo, b contracts.Broker) riskapi.Resolver {
+	return func(ctx context.Context, sessionID, deviceID string) (risk.Target, error) {
+		t := risk.Target{Device: deviceID}
+		if deviceID == "" && sessionID != "" {
+			id, err := sessionDevice(adapters, b)(ctx, sessionID)
+			if err != nil {
+				return t, nil // unknown device: global rules only
+			}
+			t.Device = id
+		}
+		if t.Device != "" {
+			if d, err := devices.GetDevice(ctx, t.Device); err == nil {
+				t.Vendor = d.Inventory.Vendor.Value
+			}
+		}
+		return t, nil
+	}
+}
+
+// sessionDevice maps a session to its device id (serial: adapter → device;
+// ssh/telnet: the session target when it names a device).
+func sessionDevice(adapters api.AdapterRepo, b contracts.Broker) func(ctx context.Context, sessionID string) (string, error) {
+	return func(ctx context.Context, sessionID string) (string, error) {
+		s, err := b.GetSession(ctx, sessionID)
+		if err != nil {
+			return "", err
+		}
+		if s.Kind == contracts.KindSerial {
+			a, err := adapters.GetAdapter(ctx, s.Target)
+			if err != nil {
+				return "", err
+			}
+			if a.DeviceID == "" {
+				return "", contracts.Errf(contracts.ErrNotFound, "adapter has no device")
+			}
+			return a.DeviceID, nil
+		}
+		return "", contracts.Errf(contracts.ErrNotFound, "session has no device")
+	}
+}
+
+// sessionVendor returns the vendor of the device behind a session.
+func sessionVendor(adapters api.AdapterRepo, devices api.DeviceRepo, b contracts.Broker) func(ctx context.Context, sessionID string) string {
+	sd := sessionDevice(adapters, b)
+	return func(ctx context.Context, sessionID string) string {
+		id, err := sd(ctx, sessionID)
+		if err != nil {
+			return ""
+		}
+		d, err := devices.GetDevice(ctx, id)
+		if err != nil {
+			return ""
+		}
+		return d.Inventory.Vendor.Value
+	}
+}
+
+// mgmtPeers lists the remote addresses of attached interactive clients
+// (ADR-027), so the agent protects the interfaces carrying them.
+func mgmtPeers(b contracts.Broker) func() []string {
+	return func() []string {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		ss, err := b.ListSessions(ctx)
+		if err != nil {
+			return nil
+		}
+		seen := map[string]bool{}
+		var out []string
+		for _, s := range ss {
+			for _, c := range s.Clients {
+				if c.Remote != "" && !seen[c.Remote] && len(out) < 64 {
+					seen[c.Remote] = true
+					out = append(out, c.Remote)
+				}
+			}
+		}
+		return out
+	}
+}
+
+// triggerMacros implements trigger.MacroRunner.
+type triggerMacros struct {
+	store  *workflowapi.MacroStore
+	runner *macro.Runner
+}
+
+// maxTriggerMacro bounds a macro started by a trigger.
+const maxTriggerMacro = 10 * time.Minute
+
+func (t triggerMacros) RunMacro(ctx context.Context, macroID, sessionID string, vars map[string]string, p contracts.Principal) (string, error) {
+	m, err := t.store.GetMacro(ctx, macroID)
+	if err != nil {
+		return "", err
+	}
+	runID := fmt.Sprintf("trg-%d", time.Now().UnixNano())
+	go func() {
+		rctx, cancel := context.WithTimeout(context.Background(), maxTriggerMacro)
+		defer cancel()
+		_, _ = t.runner.Run(rctx, sessionID, m, macro.Options{Source: contracts.SourceTrigger, PrincipalName: p.Name, ClientID: runID, Vars: vars})
+	}()
+	return runID, nil
+}
+
+// triggerFlows implements trigger.WorkflowRunner.
+type triggerFlows struct {
+	engine *workflow.Engine
+	defs   *workflowapi.WorkflowStore
+}
+
+func (t triggerFlows) RunWorkflow(ctx context.Context, req trigger.WorkflowRunRequest) (string, error) {
+	def, err := t.defs.GetDefinition(ctx, req.WorkflowID)
+	if err != nil {
+		return "", err
+	}
+	p := req.Principal
+	if p.Source == "" {
+		p.Source = contracts.SourceTrigger
+	}
+	run, err := t.engine.Start(ctx, def, req.Inputs, workflow.Trigger{Type: "trigger", Principal: p})
+	if err != nil {
+		return "", err
+	}
+	return run.ID, nil
+}
+
+// redactionRules returns the enabled redaction rules of the policy
+// service for the diagnostics redactor.
+func redactionRules(s *riskapi.Service) []contracts.RedactionRule {
+	var out []contracts.RedactionRule
+	for _, r := range s.RedactionRules() {
+		out = append(out, r.RedactionRule)
+	}
+	return out
+}
+
+// vaultPutter implements settingsapi.SecretStore on the vault.
+type vaultPutter struct{ v *secrets.Vault }
+
+func (p vaultPutter) PutSecret(ctx context.Context, name, kind string, value []byte) (string, error) {
+	md, err := p.v.Put(ctx, secrets.PutRequest{Name: name, Kind: secrets.Kind(kind), Value: value},
+		contracts.Principal{Name: "anonymous", Source: contracts.SourceWeb})
+	if err != nil {
+		return "", err
+	}
+	return md.ID, nil
+}
+
+func dbHealth(d *db.DB) api.HealthFunc {
+	return func(ctx context.Context) (contracts.Health, error) {
+		if err := d.Ping(ctx); err != nil {
+			return contracts.Health{}, contracts.Errf(contracts.ErrUnavailable, "database unreachable")
+		}
+		return contracts.Health{Component: "database", Status: "ok"}, nil
+	}
+}
+
+func vaultHealth(v *secrets.Vault) api.HealthFunc {
+	return func(context.Context) (contracts.Health, error) {
+		if v == nil {
+			return contracts.Health{}, contracts.Errf(contracts.ErrUnavailable, "vault not open")
+		}
+		return contracts.Health{Component: "vault", Status: "ok"}, nil
+	}
+}

@@ -1,6 +1,13 @@
 // Command csd-app serves the web UI, the public REST API (/api/v1), the
 // terminal WebSocket and the MCP endpoint (/mcp) on explicitly configured
-// listeners. See docs/01-architecture.md and docs/02-interfaces.md.
+// listeners, and hosts the app's logical services (events/triggers,
+// notifications, files, transfers, secrets, vendors, config management,
+// risk/approvals, workflows, plugins). See docs/01-architecture.md and
+// docs/02-interfaces.md.
+//
+// systemd contract (Type=notify, WatchdogSec=30s): READY=1 after config,
+// certificates and listeners are up; WATCHDOG=1 every WATCHDOG_USEC/2 while
+// the HTTP stack and the database answer; STOPPING=1 on shutdown.
 package main
 
 import (
@@ -11,99 +18,142 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/agentclient"
-	"github.com/perrosenlind/consoleserver/internal/app/api"
 	"github.com/perrosenlind/consoleserver/internal/app/brokerclient"
-	"github.com/perrosenlind/consoleserver/internal/app/mcp"
 	"github.com/perrosenlind/consoleserver/internal/app/server"
-	"github.com/perrosenlind/consoleserver/internal/app/webui"
-	"github.com/perrosenlind/consoleserver/internal/app/ws"
+	"github.com/perrosenlind/consoleserver/internal/app/wiring"
+	"github.com/perrosenlind/consoleserver/internal/config"
+	"github.com/perrosenlind/consoleserver/internal/db"
+	"github.com/perrosenlind/consoleserver/internal/obs"
+	"github.com/perrosenlind/consoleserver/internal/pki"
 )
 
-// version is set at build time (-ldflags "-X main.version=...").
-var version = "dev"
+type options struct {
+	configPath    string
+	insecureDev   bool
+	allowWildcard bool
+	showVersion   bool
+	healthcheck   bool
+	listens       []string
+	brokerURL     string // overrides app.broker_url (dev; http:// needs --insecure-dev)
+	agentURL      string // overrides app.agent_url; "none" disables the agent
+}
 
 type listFlag []string
 
 func (l *listFlag) String() string     { return strings.Join(*l, " ") }
 func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
-type options struct {
-	listens       listFlag
-	allowWildcard bool
-	brokerURL     string
-	agentURL      string
-	stateDir      string
-	pkiDir        string
-	insecureDev   bool
-	logLevel      string
-	showVersion   bool
-}
-
-func envOr(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
-	}
-	return def
-}
-
 func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	o := &options{}
 	fs := flag.NewFlagSet("csd-app", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Var(&o.listens, "listen", "public listener `host:port[,tls=self-signed|uploaded|plain][,cert=FILE,key=FILE]` (repeatable)")
-	fs.BoolVar(&o.allowWildcard, "allow-wildcard", false, "permit binding 0.0.0.0 / :: (all interfaces)")
-	fs.StringVar(&o.brokerURL, "broker-url", "", "broker internal API URL (default https://127.0.0.1:7444; http:// with --insecure-dev)")
-	fs.StringVar(&o.agentURL, "agent-url", "", "host agent internal API URL (default https://127.0.0.1:7443; \"none\" disables)")
-	fs.StringVar(&o.stateDir, "state-dir", envOr("CSD_STATE_DIR", "/var/lib/csd"), "state directory")
-	fs.StringVar(&o.pkiDir, "pki-dir", "", "directory with the app mTLS cert.pem/key.pem/ca.pem (default <state-dir>/pki/app)")
-	fs.BoolVar(&o.insecureDev, "insecure-dev", false, "local development: plain HTTP on loopback and non-mTLS broker/agent connections")
-	fs.StringVar(&o.logLevel, "log-level", envOr("CSD_LOG_LEVEL", "info"), "debug|info|warn|error")
+	cfg := config.AddFlag(fs)
+	var listens listFlag
+	fs.Var(&listens, "listen", "override listeners: `host:port[,tls=self-signed|uploaded|plain][,cert=F,key=F][,service=web|api|mcp]` (repeatable)")
+	fs.BoolVar(&o.allowWildcard, "allow-wildcard", false, "permit binding 0.0.0.0 / :: for --listen overrides")
+	fs.BoolVar(&o.insecureDev, "insecure-dev", false, "local development: plain HTTP to broker/agent (http:// URLs), plain loopback listeners only")
 	fs.BoolVar(&o.showVersion, "version", false, "print version and exit")
+	fs.StringVar(&o.brokerURL, "broker-url", "", "override app.broker_url (http:// only with --insecure-dev)")
+	fs.StringVar(&o.agentURL, "agent-url", "", "override app.agent_url (\"none\" disables the host agent)")
+	fs.BoolVar(&o.healthcheck, "healthcheck", false, "probe GET /api/v1/health on the first listener; exit 0 if healthy")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
 	if fs.NArg() > 0 {
 		return nil, fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	scheme := "https"
-	if o.insecureDev {
-		scheme = "http"
-		if len(o.listens) == 0 {
-			o.listens = listFlag{"127.0.0.1:8080,tls=plain"}
-		}
-	}
-	if o.brokerURL == "" {
-		o.brokerURL = scheme + "://127.0.0.1:7444"
-	}
-	if o.agentURL == "" {
-		o.agentURL = scheme + "://127.0.0.1:7443"
-	}
-	if o.pkiDir == "" {
-		o.pkiDir = filepath.Join(o.stateDir, "pki", "app")
-	}
-	if !o.insecureDev {
-		for _, u := range []string{o.brokerURL, o.agentURL} {
-			if strings.HasPrefix(u, "http://") {
-				return nil, fmt.Errorf("%s: plain http to internal services requires --insecure-dev", u)
-			}
-		}
-	}
+	o.configPath = *cfg
+	o.listens = listens
 	return o, nil
 }
 
-func newLogger(level string, w io.Writer) (*slog.Logger, error) {
-	var l slog.Level
-	if err := l.UnmarshalText([]byte(level)); err != nil {
-		return nil, fmt.Errorf("log level %q: %w", level, err)
+// listeners resolves the public listeners: --listen overrides, else the
+// set saved through the settings API, else csd.yaml.
+func listeners(ctx context.Context, o *options, c *config.Config, d *db.DB, log *slog.Logger) ([]server.Listener, error) {
+	var ls []server.Listener
+	if len(o.listens) > 0 {
+		for _, s := range o.listens {
+			l, err := server.ParseListen(s)
+			if err != nil {
+				return nil, err
+			}
+			l.AllowAny = o.allowWildcard
+			ls = append(ls, l)
+		}
+	} else if d != nil {
+		if st, ok := wiring.StoredListeners(ctx, d, "", "", log); ok {
+			ls = st
+		}
 	}
-	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: l})).With("service", "csd-app"), nil
+	if ls == nil {
+		var err error
+		if ls, err = wiring.MapListeners(c.App.Listeners); err != nil {
+			return nil, err
+		}
+	}
+	if o.insecureDev {
+		for _, l := range ls {
+			if l.TLS != server.TLSPlain || !server.IsLoopback(l.Host()) {
+				return nil, fmt.Errorf("--insecure-dev only allows plain loopback listeners, got %s (%s)", l.Address, l.TLS)
+			}
+		}
+	}
+	return ls, nil
+}
+
+// healthcheck probes the first listener's /api/v1/health.
+func healthcheck(ctx context.Context, ls []server.Listener, stdout io.Writer) error {
+	if len(ls) == 0 {
+		return errors.New("no listeners configured")
+	}
+	l := ls[0]
+	host, port, err := net.SplitHostPort(l.Address)
+	if err != nil {
+		return err
+	}
+	if server.IsWildcard(host) {
+		host = "127.0.0.1"
+	}
+	scheme := "https"
+	if l.TLS == server.TLSPlain {
+		scheme = "http"
+	}
+	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		// Self-signed local certificate; this only checks liveness.
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, //nolint:gosec
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+net.JoinHostPort(host, port)+"/api/v1/health", nil)
+	if err != nil {
+		return err
+	}
+	res, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(stdout, io.LimitReader(res.Body, 64<<10))
+	if res.StatusCode/100 != 2 {
+		return fmt.Errorf("health: HTTP %d", res.StatusCode)
+	}
+	return nil
+}
+
+// internalTLS builds the mTLS client configs to broker and agent from the
+// pki Rotator (renewal at 2/3 lifetime via the agent; expected server
+// identities "broker" and "agent").
+func internalTLS(c *config.Config, log *slog.Logger) (*pki.Rotator, error) {
+	return pki.NewRotator(pki.RotatorOptions{StateDir: c.StateDir, Component: pki.IdentityApp,
+		AgentURL: c.App.AgentURL, Logger: log})
 }
 
 // run is main without process exit, for tests.
@@ -113,76 +163,122 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if o.showVersion {
-		_, _ = fmt.Fprintln(stdout, "csd-app", version)
+		_, _ = fmt.Fprintln(stdout, "csd-app", obs.Version)
 		return nil
 	}
-	log, err := newLogger(o.logLevel, stderr)
+	c, err := config.Load(o.configPath)
+	if err != nil {
+		return err
+	}
+	if o.brokerURL != "" {
+		c.App.BrokerURL = o.brokerURL
+	}
+	if o.agentURL != "" {
+		c.App.AgentURL = o.agentURL
+	}
+	log, err := obs.NewLogger(stderr, "csd-app", c.Log.Level)
 	if err != nil {
 		return err
 	}
 	slog.SetDefault(log)
 
-	var listeners []server.Listener
-	for _, s := range o.listens {
-		l, err := server.ParseListen(s)
+	if o.healthcheck {
+		ls, err := listeners(ctx, o, c, nil, log)
 		if err != nil {
 			return err
 		}
-		if o.insecureDev && (l.TLS != server.TLSPlain || !server.IsLoopback(l.Host())) {
-			return fmt.Errorf("--insecure-dev only allows plain loopback listeners, got %q", s)
-		}
-		listeners = append(listeners, l)
+		return healthcheck(ctx, ls, stdout)
+	}
+
+	d, err := db.Open(ctx, db.FromConfig(c))
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer d.Close()
+
+	ls, err := listeners(ctx, o, c, d, log)
+	if err != nil {
+		return err
 	}
 
 	var brokerTLS, agentTLS *tls.Config
-	if !o.insecureDev {
-		if brokerTLS, err = clientTLS(o.pkiDir, "broker"); err != nil {
-			return err
-		}
-		if agentTLS, err = clientTLS(o.pkiDir, "agent"); err != nil {
-			return err
+	if o.insecureDev {
+		log.Warn("INSECURE DEV MODE: no mTLS to broker/agent")
+		for _, u := range []string{c.App.BrokerURL, c.App.AgentURL} {
+			if u != "" && u != "none" && !strings.HasPrefix(u, "http://") {
+				return fmt.Errorf("--insecure-dev needs http:// internal URLs, got %s", u)
+			}
 		}
 	} else {
-		log.Warn("INSECURE DEV MODE: plain HTTP listeners and no mTLS to broker/agent")
+		for _, u := range []string{c.App.BrokerURL, c.App.AgentURL} {
+			if strings.HasPrefix(u, "http://") {
+				return fmt.Errorf("%s: plain http to internal services requires --insecure-dev", u)
+			}
+		}
+		rot, err := internalTLS(c, log)
+		if err != nil {
+			return fmt.Errorf("app certificate: %w", err)
+		}
+		go rot.Run(ctx)
+		brokerTLS = rot.ClientTLSConfig(pki.IdentityBroker)
+		agentTLS = rot.ClientTLSConfig(pki.IdentityAgent)
 	}
 
-	bc, err := brokerclient.New(o.brokerURL, brokerTLS, brokerclient.Options{Logger: log})
+	bc, err := brokerclient.New(c.App.BrokerURL, brokerTLS, brokerclient.Options{Logger: log})
 	if err != nil {
 		return err
 	}
-	deps := api.Deps{Broker: bc, Logs: bc, Version: version, Logger: log,
-		Health: map[string]api.HealthFunc{"broker": bc.Health}}
-	if o.agentURL != "none" {
-		ac, err := agentclient.New(o.agentURL, agentTLS, nil)
-		if err != nil {
+	var ac *agentclient.Client
+	if c.App.AgentURL != "" && c.App.AgentURL != "none" {
+		if ac, err = agentclient.New(c.App.AgentURL, agentTLS, nil); err != nil {
 			return err
 		}
-		deps.Agent = ac
-		deps.Health["agent"] = ac.Health
 	}
-	// Repositories default to in-memory until internal/db is wired in.
-	a := api.New(deps)
-	d := a.Deps()
 
-	m := mcp.NewServer(mcp.Options{Version: version, Logger: log,
-		Instructions: "csd console server: use list_adapters/list_sessions, open_session, then read_output (cursor next_seq) and send_input or send_and_expect."})
-	core := mcp.CoreDeps{Broker: bc, Adapters: d.Adapters, Devices: d.Devices, Bookmarks: d.Bookmarks, Agent: d.Agent}
-	if err := m.Register(mcp.Core(core)); err != nil {
-		return err
-	}
-	m.RegisterResources(mcp.CoreResources(core))
-
-	h := server.NewHandler(server.Handlers{
-		API: a, Stream: ws.New(bc, ws.Options{Logger: log}), MCP: m, WebUI: webui.New(),
-	}, log)
-	srv, err := server.New(server.Config{Listeners: listeners, AllowWildcard: o.allowWildcard, StateDir: o.stateDir, Logger: log}, h)
+	app, err := wiring.Build(ctx, wiring.Options{Config: c, DB: d, Logger: log, Version: obs.Version, Broker: bc, Agent: ac})
 	if err != nil {
 		return err
 	}
-	log.Info("csd-app starting", "version", version, "broker", o.brokerURL, "agent", o.agentURL)
+	srv, err := server.New(server.Config{Listeners: ls, StateDir: c.StateDir, Logger: log,
+		OnStarted: func() {
+			if err := obs.Notify(obs.NotifyReady); err != nil {
+				log.Warn("sd_notify READY", "err", err)
+			}
+			log.Info("csd-app ready", "version", obs.Version, "listeners", len(ls))
+		}}, app.Handler)
+	if err != nil {
+		_ = app.Close(context.Background())
+		return err
+	}
+
+	bg, cancelBG := context.WithCancel(ctx)
+	defer cancelBG()
+	app.Start(bg)
+	go obs.WatchdogLoop(bg, liveness(app.Handler, d))
+
+	log.Info("csd-app starting", "version", obs.Version, "broker", c.App.BrokerURL, "agent", c.App.AgentURL)
 	err = srv.Run(ctx)
+	_ = obs.Notify(obs.NotifyStopping)
+	cancelBG()
+	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	err = errors.Join(err, app.Close(sctx))
 	log.Info("csd-app stopped")
 	return err
+}
+
+// liveness checks the in-process HTTP stack (/healthz) and the database.
+func liveness(h http.Handler, d *db.DB) func() error {
+	return func() error {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		if w.Code != http.StatusOK {
+			return fmt.Errorf("healthz: %d", w.Code)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return d.Ping(ctx)
+	}
 }
 
 func main() {
