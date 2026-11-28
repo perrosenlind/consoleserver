@@ -10,7 +10,8 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
-// Internal directory names at the top of the files root. They are never
+// Internal directory names inside each category directory (kept on the
+// category's filesystem so renames never cross devices). They are never
 // reachable through the public API.
 const (
 	tmpDirName   = ".csd-tmp"
@@ -27,7 +28,7 @@ const MaxPathLen = 1024
 //   - absolute paths are rejected ("/x", "\\x", "C:..." style volume names)
 //   - any ".." component is rejected (even if it would stay inside the root)
 //   - NUL bytes, backslashes, invalid UTF-8 and over-long paths are rejected
-//   - the internal directories (.csd-tmp, .csd-trash) are not addressable
+//   - the internal names (.csd-tmp*, .csd-trash) are not addressable at any depth
 func CleanPath(p string) (string, error) {
 	if len(p) > MaxPathLen {
 		return "", contracts.Errf(contracts.ErrInvalid, "path too long")
@@ -50,9 +51,10 @@ func CleanPath(p string) (string, error) {
 		}
 	}
 	c := path.Clean(p)
-	first, _, _ := strings.Cut(c, "/")
-	if first == tmpDirName || first == trashDirName {
-		return "", contracts.Errf(contracts.ErrInvalid, "reserved path")
+	for _, el := range strings.Split(c, "/") {
+		if strings.HasPrefix(el, tmpDirName) || el == trashDirName {
+			return "", contracts.Errf(contracts.ErrInvalid, "reserved path")
+		}
 	}
 	return c, nil
 }

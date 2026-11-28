@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
@@ -66,6 +67,11 @@ type Manager struct {
 	cats    map[string]Category
 	cache   *checksumCache
 	writeMu sync.Mutex // serializes text writes (etag check + replace)
+
+	// Filesystem primitives; replaceable in tests to simulate FAT/CIFS
+	// (no hard links) and cross-device categories.
+	link   func(oldname, newname string) error
+	rename func(oldname, newname string) error
 }
 
 // Entry describes a file or directory.
@@ -112,7 +118,8 @@ func New(cfg Config) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{cfg: cfg, root: r, cats: map[string]Category{}, cache: newChecksumCache(cfg.CacheEntries)}
+	m := &Manager{cfg: cfg, root: r, cats: map[string]Category{}, cache: newChecksumCache(cfg.CacheEntries),
+		link: r.Link, rename: r.Rename}
 	for _, c := range cfg.Categories {
 		if _, err := CleanPath(c.Name); err != nil || strings.Contains(c.Name, "/") || c.Name == "." {
 			r.Close()
@@ -124,16 +131,21 @@ func New(cfg Config) (*Manager, error) {
 			return nil, err
 		}
 	}
-	// Stale temp files from a crash are discarded.
-	_ = r.RemoveAll(tmpDirName)
-	if err := r.MkdirAll(tmpDirName, 0o700); err != nil {
-		r.Close()
-		return nil, err
-	}
-	if cfg.Trash {
-		if err := r.MkdirAll(trashDirName, 0o700); err != nil {
+	// Temp and trash directories live inside each category so that
+	// renames stay on one filesystem even when a category is a separate
+	// mount (storage targets bind-mounted under the files root). Stale temp
+	// files from a crash are discarded.
+	for _, c := range cfg.Categories {
+		_ = r.RemoveAll(path.Join(c.Name, tmpDirName))
+		if err := r.MkdirAll(path.Join(c.Name, tmpDirName), 0o700); err != nil {
 			r.Close()
 			return nil, err
+		}
+		if cfg.Trash {
+			if err := r.MkdirAll(path.Join(c.Name, trashDirName), 0o700); err != nil {
+				r.Close()
+				return nil, err
+			}
 		}
 	}
 	return m, nil
@@ -238,7 +250,7 @@ func (m *Manager) List(ctx context.Context, dir, cursor string, limit int) (cont
 	page.Items = []Entry{}
 	for _, de := range ents {
 		name := de.Name()
-		if rel == "." && (name == tmpDirName || name == trashDirName) {
+		if strings.HasPrefix(name, tmpDirName) || name == trashDirName {
 			continue
 		}
 		if cursor != "" && name <= cursor {
@@ -271,6 +283,9 @@ func (m *Manager) Mkdir(ctx context.Context, p string, parents bool) (Entry, err
 	}
 	if rel == "." {
 		return Entry{}, contracts.Errf(contracts.ErrInvalid, "cannot create root")
+	}
+	if !strings.Contains(rel, "/") {
+		return Entry{}, contracts.Errf(contracts.ErrInvalid, "top-level directories are the fixed categories")
 	}
 	if parents {
 		err = m.root.MkdirAll(rel, 0o750)
@@ -344,7 +359,11 @@ func (m *Manager) upload(ctx context.Context, p string, r io.Reader, opts Upload
 			return UploadResult{}, contracts.Errf(contracts.ErrConflict, "file exists")
 		}
 	}
-	tmp := path.Join(tmpDirName, "up-"+randHex(8))
+	tmp := path.Join(topLevel(rel), tmpDirName, "up-"+randHex(8))
+	if _, ok := m.cats[topLevel(rel)]; !ok {
+		// Uncategorised top-level directory: stage next to the target.
+		tmp = path.Join(path.Dir(rel), tmpDirName+"-up-"+randHex(8))
+	}
 	f, err := m.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
 	if err != nil {
 		return UploadResult{}, mapFSError(err)
@@ -382,14 +401,7 @@ func (m *Manager) upload(ctx context.Context, p string, r io.Reader, opts Upload
 		return UploadResult{}, mapFSError(err)
 	}
 	committed = true
-	if opts.Overwrite {
-		err = m.root.Rename(tmp, rel)
-	} else {
-		// Link fails atomically if rel appeared meanwhile.
-		err = m.root.Link(tmp, rel)
-		_ = m.root.Remove(tmp)
-	}
-	if err != nil {
+	if err := m.place(tmp, rel, opts.Overwrite); err != nil {
 		_ = m.root.Remove(tmp)
 		return UploadResult{}, mapFSError(err)
 	}
@@ -399,6 +411,35 @@ func (m *Manager) upload(ctx context.Context, p string, r io.Reader, opts Upload
 	}
 	m.cache.put(rel, ent.Size, ent.ModTime, Checksums{SHA256: sum})
 	return UploadResult{Entry: ent, SHA256: sum}, nil
+}
+
+// linkUnsupported reports errors meaning "hard links are not available
+// here" (FAT/exFAT, CIFS, cross-device), as opposed to "target exists".
+func linkUnsupported(err error) bool {
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EXDEV) ||
+		errors.Is(err, syscall.EMLINK) || errors.Is(err, syscall.ENOSYS)
+}
+
+// place moves the regular file src to dst on the same filesystem. Without
+// overwrite it hard-links (atomic no-clobber) and removes src; where links
+// are unsupported it falls back to Lstat+Rename, which leaves a small race
+// window in which a concurrently created dst could be replaced.
+func (m *Manager) place(src, dst string, overwrite bool) error {
+	if overwrite {
+		return m.rename(src, dst)
+	}
+	err := m.link(src, dst)
+	if err == nil {
+		return m.root.Remove(src)
+	}
+	if !linkUnsupported(err) {
+		return err
+	}
+	if _, err := m.root.Lstat(dst); err == nil {
+		return fs.ErrExist
+	}
+	return m.rename(src, dst)
 }
 
 // Open opens a regular file for reading (download). Caller closes it.
@@ -475,18 +516,39 @@ func (m *Manager) Move(ctx context.Context, from, to string, overwrite bool) (En
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return Entry{}, mapFSError(err)
 	}
-	if !overwrite && sfi.Mode().IsRegular() {
-		// Atomic no-clobber for regular files.
-		if err := m.root.Link(src, dst); err != nil {
-			return Entry{}, mapFSError(err)
+	if sfi.Mode().IsRegular() {
+		err = m.place(src, dst, overwrite)
+	} else {
+		err = m.rename(src, dst)
+	}
+	if errors.Is(err, syscall.EXDEV) {
+		// Categories on different storage targets: copy, then remove.
+		if !sfi.Mode().IsRegular() {
+			return Entry{}, contracts.Errf(contracts.ErrInvalid, "directories cannot be moved across storage targets")
 		}
-		if err := m.root.Remove(src); err != nil {
-			return Entry{}, mapFSError(err)
-		}
-	} else if err := m.root.Rename(src, dst); err != nil {
+		return m.copyMove(ctx, src, dst, overwrite)
+	}
+	if err != nil {
 		return Entry{}, mapFSError(err)
 	}
 	return m.Stat(ctx, dst)
+}
+
+// copyMove streams src into dst via the atomic upload path, then removes src.
+func (m *Manager) copyMove(ctx context.Context, src, dst string, overwrite bool) (Entry, error) {
+	f, err := m.root.Open(src)
+	if err != nil {
+		return Entry{}, mapFSError(err)
+	}
+	res, err := m.upload(ctx, dst, f, UploadOptions{Overwrite: overwrite}, 1<<62)
+	f.Close()
+	if err != nil {
+		return Entry{}, err
+	}
+	if err := m.root.Remove(src); err != nil {
+		return Entry{}, mapFSError(err)
+	}
+	return res.Entry, nil
 }
 
 // DeleteOptions control Delete.
@@ -522,7 +584,10 @@ func (m *Manager) Delete(ctx context.Context, p string, opts DeleteOptions) erro
 	}
 	if m.cfg.Trash && !opts.Permanent {
 		id := m.cfg.Now().UTC().Format("20060102T150405Z") + "-" + randHex(4)
-		dir := path.Join(trashDirName, id)
+		dir := path.Join(topLevel(rel), trashDirName, id)
+		if _, ok := m.cats[topLevel(rel)]; !ok {
+			return contracts.Errf(contracts.ErrInvalid, "trash is only available inside category directories; use permanent=1")
+		}
 		if err := m.root.Mkdir(dir, 0o700); err != nil {
 			return mapFSError(err)
 		}
@@ -542,6 +607,7 @@ type TrashItem struct {
 	ID        string    `json:"id"`
 	Path      string    `json:"path"`
 	DeletedAt time.Time `json:"deleted_at"`
+	dir       string    // root-relative trash entry directory
 }
 
 // ListTrash returns the trashed items (bounded by MaxListItems).
@@ -550,25 +616,31 @@ func (m *Manager) ListTrash(ctx context.Context) ([]TrashItem, error) {
 	if !m.cfg.Trash {
 		return out, nil
 	}
-	d, err := m.root.Open(trashDirName)
-	if err != nil {
-		return nil, mapFSError(err)
-	}
-	defer d.Close()
-	ids, err := d.Readdirnames(m.cfg.MaxListItems)
-	if err != nil && err != io.EOF {
-		return nil, mapFSError(err)
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		ts, _, _ := strings.Cut(id, "-")
-		t, _ := time.Parse("20060102T150405Z", ts)
-		orig, err := m.root.ReadFile(path.Join(trashDirName, id, "path"))
+	for _, c := range m.cfg.Categories {
+		tdir := path.Join(c.Name, trashDirName)
+		d, err := m.root.Open(tdir)
 		if err != nil {
-			continue
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, mapFSError(err)
 		}
-		out = append(out, TrashItem{ID: id, Path: string(orig), DeletedAt: t})
+		ids, err := d.Readdirnames(m.cfg.MaxListItems)
+		d.Close()
+		if err != nil && err != io.EOF {
+			return nil, mapFSError(err)
+		}
+		for _, id := range ids {
+			ts, _, _ := strings.Cut(id, "-")
+			t, _ := time.Parse("20060102T150405Z", ts)
+			orig, err := m.root.ReadFile(path.Join(tdir, id, "path"))
+			if err != nil {
+				continue
+			}
+			out = append(out, TrashItem{ID: id, Path: string(orig), DeletedAt: t, dir: path.Join(tdir, id)})
+		}
 	}
+	slices.SortFunc(out, func(a, b TrashItem) int { return strings.Compare(a.ID, b.ID) })
 	return out, nil
 }
 
@@ -595,10 +667,10 @@ func (m *Manager) Restore(ctx context.Context, id string) (Entry, error) {
 		if err := m.root.MkdirAll(path.Dir(rel), 0o750); err != nil {
 			return Entry{}, mapFSError(err)
 		}
-		if err := m.root.Rename(path.Join(trashDirName, id, "item"), rel); err != nil {
+		if err := m.root.Rename(path.Join(it.dir, "item"), rel); err != nil {
 			return Entry{}, mapFSError(err)
 		}
-		_ = m.root.RemoveAll(path.Join(trashDirName, id))
+		_ = m.root.RemoveAll(it.dir)
 		return m.Stat(ctx, rel)
 	}
 	return Entry{}, contracts.Errf(contracts.ErrNotFound, "trash item not found")
@@ -617,7 +689,7 @@ func (m *Manager) EmptyTrash(ctx context.Context, olderThan time.Duration) (int,
 		if olderThan > 0 && !it.DeletedAt.Before(cut) {
 			continue
 		}
-		if err := m.root.RemoveAll(path.Join(trashDirName, it.ID)); err != nil {
+		if err := m.root.RemoveAll(it.dir); err != nil {
 			return n, mapFSError(err)
 		}
 		n++

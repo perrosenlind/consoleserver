@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -61,7 +62,11 @@ func TestCleanPath(t *testing.T) {
 		{strings.Repeat("a", MaxPathLen+1), "", true},
 		{".csd-tmp/x", "", true},
 		{".csd-trash", "", true},
-		{"misc/.csd-tmp", "misc/.csd-tmp", false},
+		{"misc/.csd-tmp", "", true},
+		{"misc/.csd-tmp-up-1", "", true},
+		{"misc/a/.csd-trash/x", "", true},
+		{"misc/.csd-tmpfoo", "", true},
+		{"misc/csd-tmp", "misc/csd-tmp", false},
 	}
 	for _, tt := range tests {
 		got, err := CleanPath(tt.in)
@@ -123,8 +128,8 @@ func TestNewValidation(t *testing.T) {
 
 func TestNewCreatesCategoriesAndCleansTemp(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "files")
-	os.MkdirAll(filepath.Join(dir, tmpDirName), 0o700)
-	os.WriteFile(filepath.Join(dir, tmpDirName, "stale"), []byte("x"), 0o600)
+	os.MkdirAll(filepath.Join(dir, "firmware", tmpDirName), 0o700)
+	os.WriteFile(filepath.Join(dir, "firmware", tmpDirName, "stale"), []byte("x"), 0o600)
 	m, err := New(Config{Root: dir, Trash: true})
 	if err != nil {
 		t.Fatal(err)
@@ -135,11 +140,16 @@ func TestNewCreatesCategoriesAndCleansTemp(t *testing.T) {
 			t.Errorf("category %s missing", c.Name)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, tmpDirName, "stale")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "firmware", tmpDirName, "stale")); !os.IsNotExist(err) {
 		t.Error("stale temp not removed")
 	}
-	if _, err := os.Stat(filepath.Join(dir, trashDirName)); err != nil {
-		t.Error("trash dir missing")
+	for _, c := range DefaultCategories {
+		if _, err := os.Stat(filepath.Join(dir, c.Name, trashDirName)); err != nil {
+			t.Errorf("trash dir missing in %s", c.Name)
+		}
+		if _, err := os.Stat(filepath.Join(dir, c.Name, tmpDirName)); err != nil {
+			t.Errorf("tmp dir missing in %s", c.Name)
+		}
 	}
 	if got := len(m.Categories()); got != len(DefaultCategories) {
 		t.Errorf("categories=%d", got)
@@ -246,9 +256,11 @@ func (f *failingReader) Read(p []byte) (int, error) {
 
 func tmpEmpty(t *testing.T, dir string) {
 	t.Helper()
-	ents, _ := os.ReadDir(filepath.Join(dir, tmpDirName))
-	if len(ents) != 0 {
-		t.Errorf("temp dir not empty: %d entries", len(ents))
+	for _, c := range DefaultCategories {
+		ents, _ := os.ReadDir(filepath.Join(dir, c.Name, tmpDirName))
+		if len(ents) != 0 {
+			t.Errorf("temp dir of %s not empty: %d entries", c.Name, len(ents))
+		}
 	}
 }
 
@@ -388,7 +400,8 @@ func TestListCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Items) != 3 {
+	// The cap bounds raw directory entries (internal dirs included).
+	if len(p.Items) == 0 || len(p.Items) > 3 {
 		t.Errorf("cap not applied: %d", len(p.Items))
 	}
 }
@@ -405,6 +418,9 @@ func TestMkdir(t *testing.T) {
 	}
 	if _, err := m.Mkdir(ctx, "configs/a", false); code(err) != contracts.ErrConflict {
 		t.Errorf("exists: %v", err)
+	}
+	if _, err := m.Mkdir(ctx, "newtop", true); code(err) != contracts.ErrInvalid {
+		t.Errorf("top-level mkdir: %v", err)
 	}
 	if _, err := m.Mkdir(ctx, ".", true); code(err) != contracts.ErrInvalid {
 		t.Errorf("root: %v", err)
@@ -669,5 +685,163 @@ func TestChecksumsHelpers(t *testing.T) {
 	}
 	if _, ok := cc.get("p", 2, now); ok {
 		t.Error("size must be part of key")
+	}
+}
+
+// blockingReader lets a test observe the filesystem mid-upload.
+type blockingReader struct {
+	first   []byte
+	started chan struct{}
+	release chan struct{}
+	sent    bool
+}
+
+func (b *blockingReader) Read(p []byte) (int, error) {
+	if !b.sent {
+		b.sent = true
+		n := copy(p, b.first)
+		close(b.started)
+		return n, nil
+	}
+	<-b.release
+	return 0, io.EOF
+}
+
+func TestUploadTempLivesInCategory(t *testing.T) {
+	m, dir := newTestManager(t, nil)
+	br := &blockingReader{first: []byte("partial"), started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Upload(context.Background(), "pcap/cap.pcap", br, UploadOptions{})
+		done <- err
+	}()
+	<-br.started
+	time.Sleep(20 * time.Millisecond)
+	ents, _ := os.ReadDir(filepath.Join(dir, "pcap", tmpDirName))
+	if len(ents) != 1 {
+		t.Errorf("temp file not staged inside the category: %d", len(ents))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pcap", "cap.pcap")); !os.IsNotExist(err) {
+		t.Error("partial file visible at destination")
+	}
+	// Hidden from listings while in flight.
+	p, _ := m.List(context.Background(), "pcap", "", 0)
+	if len(p.Items) != 0 {
+		t.Errorf("temp listed: %+v", p.Items)
+	}
+	close(br.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	tmpEmpty(t, dir)
+}
+
+func TestLinkUnsupportedFallback(t *testing.T) {
+	for _, e := range []error{syscall.EPERM, syscall.ENOTSUP, syscall.EXDEV, syscall.EMLINK, syscall.ENOSYS} {
+		if !linkUnsupported(&os.LinkError{Op: "link", Err: e}) {
+			t.Errorf("%v not treated as unsupported", e)
+		}
+	}
+	if linkUnsupported(&os.LinkError{Op: "link", Err: syscall.EEXIST}) {
+		t.Error("EEXIST is not 'unsupported'")
+	}
+	m, dir := newTestManager(t, nil)
+	m.link = func(string, string) error { return &os.LinkError{Op: "link", Err: syscall.EPERM} } // e.g. exFAT
+	ctx := context.Background()
+	if _, err := m.Upload(ctx, "firmware/a.bin", strings.NewReader("A"), UploadOptions{}); err != nil {
+		t.Fatalf("upload without hard links: %v", err)
+	}
+	if _, err := m.Upload(ctx, "firmware/a.bin", strings.NewReader("B"), UploadOptions{}); code(err) != contracts.ErrConflict {
+		t.Errorf("no-clobber without links: %v", err)
+	}
+	m.Upload(ctx, "firmware/b.bin", strings.NewReader("B"), UploadOptions{})
+	if _, err := m.Move(ctx, "firmware/b.bin", "firmware/c.bin", false); err != nil {
+		t.Fatalf("move without links: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "firmware", "a.bin")); string(b) != "A" {
+		t.Errorf("content %q", b)
+	}
+	tmpEmpty(t, dir)
+	// Other link errors propagate.
+	m.link = func(string, string) error { return &os.LinkError{Op: "link", Err: syscall.EIO} }
+	if _, err := m.Upload(ctx, "firmware/d.bin", strings.NewReader("D"), UploadOptions{}); err == nil {
+		t.Error("EIO swallowed")
+	}
+	tmpEmpty(t, dir)
+}
+
+func TestMoveAcrossDevices(t *testing.T) {
+	m, dir := newTestManager(t, nil)
+	ctx := context.Background()
+	real := m.rename
+	m.rename = func(o, n string) error {
+		if topLevel(o) != topLevel(n) {
+			return &os.LinkError{Op: "rename", Old: o, New: n, Err: syscall.EXDEV}
+		}
+		return real(o, n)
+	}
+	m.link = func(o, n string) error {
+		if topLevel(o) != topLevel(n) {
+			return &os.LinkError{Op: "link", Old: o, New: n, Err: syscall.EXDEV}
+		}
+		return m.root.Link(o, n)
+	}
+	m.Upload(ctx, "pcap/a.pcap", strings.NewReader("capture"), UploadOptions{})
+	e, err := m.Move(ctx, "pcap/a.pcap", "exports/a.pcap", false)
+	if err != nil || e.Category != "exports" {
+		t.Fatalf("cross-device move: %+v %v", e, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "exports", "a.pcap")); string(b) != "capture" {
+		t.Errorf("content %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pcap", "a.pcap")); !os.IsNotExist(err) {
+		t.Error("source not removed")
+	}
+	// Overwrite across devices.
+	m.Upload(ctx, "pcap/b.pcap", strings.NewReader("new"), UploadOptions{})
+	if _, err := m.Move(ctx, "pcap/b.pcap", "exports/a.pcap", true); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "exports", "a.pcap")); string(b) != "new" {
+		t.Errorf("overwrite content %q", b)
+	}
+	m.Mkdir(ctx, "pcap/d", false)
+	if _, err := m.Move(ctx, "pcap/d", "exports/d", false); code(err) != contracts.ErrInvalid {
+		t.Errorf("cross-device dir move: %v", err)
+	}
+	tmpEmpty(t, dir)
+}
+
+func TestCopyMoveErrors(t *testing.T) {
+	m, _ := newTestManager(t, nil)
+	ctx := context.Background()
+	if _, err := m.copyMove(ctx, "pcap/none", "exports/x", false); code(err) != contracts.ErrNotFound {
+		t.Errorf("missing src: %v", err)
+	}
+	m.Upload(ctx, "pcap/a", strings.NewReader("a"), UploadOptions{})
+	m.Upload(ctx, "exports/a", strings.NewReader("b"), UploadOptions{})
+	if _, err := m.copyMove(ctx, "pcap/a", "exports/a", false); code(err) != contracts.ErrConflict {
+		t.Errorf("conflict: %v", err)
+	}
+}
+
+func TestTrashUncategorised(t *testing.T) {
+	m, dir := newTestManager(t, func(c *Config) { c.Trash = true })
+	os.MkdirAll(filepath.Join(dir, "legacy"), 0o750)
+	os.WriteFile(filepath.Join(dir, "legacy", "x"), []byte("x"), 0o600)
+	ctx := context.Background()
+	if err := m.Delete(ctx, "legacy/x", DeleteOptions{}); code(err) != contracts.ErrInvalid {
+		t.Errorf("trash outside category: %v", err)
+	}
+	if err := m.Delete(ctx, "legacy/x", DeleteOptions{Permanent: true}); err != nil {
+		t.Error(err)
+	}
+	// Upload into an externally created top-level dir stages next to the target.
+	if _, err := m.Upload(ctx, "legacy/y", strings.NewReader("y"), UploadOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(filepath.Join(dir, "legacy"))
+	if len(ents) != 1 {
+		t.Errorf("leftovers in legacy: %d", len(ents))
 	}
 }

@@ -15,12 +15,14 @@ All paths are **relative** to the files root and slash-separated, passed in the 
 - Absolute paths, `..` components, backslashes, NUL bytes, invalid UTF-8 and paths over
   1024 bytes are rejected with `invalid_argument`.
 - `""` and `"."` mean the root.
-- The internal `.csd-tmp` and `.csd-trash` directories cannot be addressed.
+- The internal names `.csd-tmp*` and `.csd-trash` cannot be addressed at any depth. Each
+  category holds its own `.csd-tmp/` and `.csd-trash/`, so renames never cross
+  filesystems when a category is a separately mounted storage target.
 - All I/O goes through `os.Root`. A symlink that points outside the root, absolute or
   relative, fails with `invalid_argument`. Symlinks inside the root are followed. Uploads
   never overwrite a symlink.
 - Files can only be stored inside a category directory. Category directories cannot be
-  moved or deleted.
+  created, moved or deleted through the API.
 
 ## Categories
 
@@ -76,15 +78,19 @@ enforces this.
 
 ## Semantics
 
-- **Uploads are atomic.** Data streams into `.csd-tmp/`, is fsynced, and then:
+- **Uploads are atomic.** Data streams into `<category>/.csd-tmp/`, is fsynced, and then:
   - with `overwrite`, is renamed over the destination;
   - without it, is hard-linked into place, which fails if the destination exists, so there
-    is no clobber race.
+    is no clobber race. Where hard links are unsupported (FAT/exFAT, CIFS), it falls back
+    to an existence check followed by a rename, which leaves a small race window.
 
   Readers never see a partial file. Cancellation, a read error, exceeding the size limit
   (`resource_limit`, default 4 GiB) or a checksum mismatch (`invalid_argument`, with
   `details.sha256`) leaves the destination untouched. Stale temp files are removed at
   startup.
+- **Moves across storage targets.** When a rename fails with EXDEV, a regular file is
+  copied through the atomic upload path and the source is then removed. Directories cannot
+  be moved across targets (`invalid_argument`).
 - **Checksums** are computed in one streaming pass for all requested algorithms. MD5 and
   SHA-1 exist only because vendor firmware portals publish them.
   - Results go into a bounded LRU cache keyed by (path, size, mtime), so a changed file
