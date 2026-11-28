@@ -21,7 +21,9 @@ const (
 
 // CoreResources returns the M1 resource provider: csd://adapters and
 // csd://sessions/{id}/buffer.
-func CoreResources(d CoreDeps) ResourceProvider { return &coreRes{d: d, idle: 100 * time.Millisecond, total: 2 * time.Second} }
+func CoreResources(d CoreDeps) ResourceProvider {
+	return &coreRes{d: d, idle: 100 * time.Millisecond, total: 2 * time.Second}
+}
 
 type coreRes struct {
 	d     CoreDeps

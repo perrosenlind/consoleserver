@@ -115,6 +115,31 @@ type Server struct {
 	addrs   []net.Addr
 	errs    chan error
 	cancel  context.CancelFunc
+
+	connMu   sync.Mutex
+	newConns map[net.Conn]struct{} // accepted, no request read yet
+}
+
+// trackConn records connections that have not sent a request yet, so a
+// shutdown does not wait the stdlib's 5s grace for speculative
+// pre-connections (browsers, HTTP client dial races).
+func (s *Server) trackConn(c net.Conn, st http.ConnState) {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if st == http.StateNew {
+		s.newConns[c] = struct{}{}
+	} else {
+		delete(s.newConns, c)
+	}
+}
+
+func (s *Server) closeNewConns() {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	for c := range s.newConns {
+		_ = c.Close()
+		delete(s.newConns, c)
+	}
 }
 
 // New validates the listeners and prepares TLS providers (generating the
@@ -132,7 +157,7 @@ func New(cfg Config, handler http.Handler) (*Server, error) {
 	if cfg.Providers == nil {
 		cfg.Providers = map[string]TLSProvider{}
 	}
-	s := &Server{cfg: cfg, handler: handler, log: cfg.Logger.With("component", "server")}
+	s := &Server{cfg: cfg, handler: handler, log: cfg.Logger.With("component", "server"), newConns: map[net.Conn]struct{}{}}
 	var selfSigned *SelfSigned
 	for _, l := range cfg.Listeners {
 		if _, ok := cfg.Providers[l.Address]; ok {
@@ -201,6 +226,7 @@ func (s *Server) Start(ctx context.Context) error {
 			MaxHeaderBytes:    64 << 10,
 			BaseContext:       func(net.Listener) context.Context { return base },
 			ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
+			ConnState:         s.trackConn,
 		}
 		srv.RegisterOnShutdown(cancel) // ends hijacked WebSockets and long-polls
 		if p := s.cfg.Providers[l.Address]; p != nil {
@@ -235,6 +261,17 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	cancel := s.cancel
 	s.mu.Unlock()
 	var errs []error
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		// Pre-connections that never send a request would otherwise hold
+		// Shutdown for 5s; give in-flight request headers a moment first.
+		select {
+		case <-time.After(100 * time.Millisecond):
+			s.closeNewConns()
+		case <-stop:
+		}
+	}()
 	for _, srv := range servers {
 		if err := srv.Shutdown(ctx); err != nil {
 			errs = append(errs, err)

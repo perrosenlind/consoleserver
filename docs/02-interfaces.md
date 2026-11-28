@@ -40,6 +40,8 @@ app:
   agent_url: https://127.0.0.1:7443
   listeners:                      # PUBLIC; explicit only. Never 0.0.0.0 unless configured.
     - { service: web, address: "192.0.2.10:443", tls: self-signed }
+    # tls: self-signed (persisted in <state_dir>/app/tls) | uploaded (+ cert_file, key_file)
+    #      | plain (loopback only) | acme (M6). Wildcard hosts need allow_wildcard: true.
 log:
   level: info
 ```
@@ -78,13 +80,22 @@ PUT    /broker/v1/sessions/{id}/lines              {"lines","principal"}
 POST   /broker/v1/sessions/{id}/break              {"duration","principal"}
 PUT    /broker/v1/sessions/{id}/logging            {"enabled","principal"}
 POST   /broker/v1/sessions/{id}/bookmarks          {"comment","principal"}        -> Bookmark
+GET    /broker/v1/sessions/{id}/log?from=RFC3339&to=RFC3339&format=text|raw|csl   (streamed download;
+                                                   from/to optional = whole session; Content-Type per format)
 GET    /broker/v1/sessions/{id}/stream?from_seq=N&client_id=..&source=..&interactive=1   (WebSocket)
 GET    /broker/v1/health
 ```
 
-Stream: server→client **binary** messages, each one `contracts.Frame` encoded as:
+`DELETE /sessions/{id}` and `DELETE .../config-lock` carry a JSON body `{"principal":Principal}`.
+`ttl`/`duration` fields are Go duration strings (`contracts.Duration`); an omitted `ttl` means the
+broker default. Errors use the same `{"error": contracts.Error}` envelope as the public API.
+`Session.head_seq` is the newest seq in the session ring.
+
+Stream: server→client **binary** messages, each one `contracts.Frame` encoded **big endian** as:
 `u8 dir(1 rx,2 tx,3 event) | u64 seq | i64 ts_ns | u8 len(source) | source | u16 len(client) | client | u32 len | payload`
 where payload for events is JSON `SessionEvent`. Client→server: binary = TX bytes.
+`from_seq` is exclusive (frames with seq > from_seq; 0 = live tail); when from_seq is older than the
+ring tail the stream starts with an `EvGap` event frame. Query `principal`/`remote` may also be sent.
 
 The broker also hosts adapters' runtime state: it consumes agent hotplug events and keeps the
 `adapters` table in sync (via the shared DB). **Only the broker writes adapter presence fields;
@@ -133,13 +144,28 @@ GET    /api/v1/sessions/{id}/log?from=RFC3339&to=RFC3339&format=text|raw|csl   (
 
 GET    /api/v1/events?since=<id>&category=..&limit=..
 WS     /api/v1/sessions/{id}/stream?client_id=..&from_seq=N
+
+POST   /api/v1/sessions/{id}/resize                {"cols","rows"}
+GET    /api/v1/openapi.yaml                        OpenAPI 3.1 description of all of the above
+GET    /healthz                                    liveness (outside /api/v1)
 ```
+
+Output cursor (`/output`, MCP `read_output`, WS `from_seq`): `from_seq` is **exclusive** — frames with
+seq > from_seq are returned, 0 = live tail. `next_seq` is the seq of the last returned frame (or the
+session `head_seq` if none); pass it back as `from_seq`. Lost frames appear as `ev` frames of type `gap`.
+List pagination: `?limit=` (1..1000, default 100) and opaque `?cursor=` from `next_cursor`
+(`/events` pages with `?since=<next_cursor>`). Mutating requests reject unknown JSON fields.
 
 Web UI WebSocket protocol (`/api/v1/sessions/{id}/stream`), JSON text messages:
 - server→client: `{"t":"rx"|"tx"|"ev","seq":N,"ts":<ns>,"src":"WEB","cid":"..","d":"<base64>","ev":{SessionEvent}}`;
-  first message is `{"t":"hello","session":Session,"head_seq":N}`.
+  first message is `{"t":"hello","session":Session,"head_seq":N}`. Errors for a client message (e.g.
+  `tx_denied`, invalid input) arrive as `{"t":"error","error":contracts.Error}` without closing the socket.
+  A slow browser loses frames, reported as one `ev` of type `gap` (message "websocket client too slow").
 - client→server: `{"t":"in","d":"<base64>"}`, `{"t":"resize","cols":N,"rows":N}`,
   `{"t":"ping"}` (server replies `{"t":"pong"}`; also keeps config-lock heartbeats alive for this client).
+- Browsers cannot set headers on the upgrade, so the stream principal has source `WEB` and its client id
+  from `?client_id=` (send the same id as `X-CSD-Client-Id` on REST calls, e.g. to acquire the lock).
+  Cross-origin upgrades are refused.
 
 ## 6. MCP (`/mcp`, Streamable HTTP, protocol 2025-06-18+)
 
@@ -149,6 +175,11 @@ Tools (M1): `list_adapters`, `list_devices`, `list_sessions`, `open_session{kind
 `close_session`, `send_break`, `set_tx_mode`, `add_bookmark`, `get_usb_topology`.
 Resources: `csd://adapters`, `csd://sessions/{id}/buffer`. All input via MCP is tagged `Source=MCP`
 and passes the same risk/redaction pipeline as REST.
+Transport: POST JSON-RPC (single or batch) → `application/json` responses; notifications → 202; no SSE
+stream (GET → 405); `Mcp-Session-Id` issued on `initialize`, `DELETE /mcp` ends it; versions 2025-06-18
+and 2025-03-26; browser `Origin` must match `Host`. Argument errors → JSON-RPC -32602; tool failures →
+`isError:true` results carrying the `contracts.Error` JSON. Other packages add tools via
+`mcp.ToolProvider` (`Server.Register`).
 
 ## 7. mTLS identities
 
