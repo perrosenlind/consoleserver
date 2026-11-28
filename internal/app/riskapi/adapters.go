@@ -56,9 +56,12 @@ func (c configRisk) Evaluate(ctx context.Context, in configmgmt.RiskInput) (conf
 	best := risk.Decision{}
 	for i, ln := range splitLines(in.Command) {
 		d := c.s.engine.Evaluate(risk.Input{Kind: risk.MatchLine, Text: ln, Principal: contracts.Principal{Source: src}, Target: t})
-		if i == 0 || d.Verdict > best.Verdict {
+		if i == 0 || d.Verdict.Rank() > best.Verdict.Rank() {
 			best = d
 		}
+	}
+	if best.Verdict == risk.NeedsConfirm {
+		best.Verdict = risk.NeedsApproval // config deploys are automation: no in-pane confirmation
 	}
 	return configmgmt.RiskDecision{Action: actionOf(best.Verdict), RuleID: best.RuleID, Reason: best.Reason}, nil
 }

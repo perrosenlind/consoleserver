@@ -120,11 +120,16 @@ func TestBuiltinRiskRules(t *testing.T) {
 			t.Errorf("duplicate rule id %s", rule.ID)
 		}
 		ids[rule.ID] = true
-		if !strings.HasPrefix(rule.Scope, "vendor:") || !strings.HasPrefix(rule.ID, "vendor.") {
+		vendorRule := strings.HasPrefix(rule.Scope, "vendor:") && strings.HasPrefix(rule.ID, "vendor.")
+		globalRule := rule.Scope == "global" && strings.HasPrefix(rule.ID, "global.")
+		if !vendorRule && !globalRule {
 			t.Errorf("%s: bad scope/id %q", rule.ID, rule.Scope)
 		}
+		if rule.Action == contracts.RiskConfirm && rule.Consequence == "" {
+			t.Errorf("%s: confirm rule without consequence", rule.ID)
+		}
 		switch rule.Action {
-		case contracts.RiskBlock, contracts.RiskApproval, contracts.RiskAllow:
+		case contracts.RiskBlock, contracts.RiskConfirm, contracts.RiskApproval, contracts.RiskAllow:
 		default:
 			t.Errorf("%s: bad action %q", rule.ID, rule.Action)
 		}

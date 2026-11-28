@@ -49,3 +49,40 @@ highlight:
     - {class: ip, pattern: '\b(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(\/[0-9]{1,2})?\b'}
     - {class: ip, pattern: '\b([0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}(\/[0-9]{1,3})?\b'}
     - {class: string, pattern: '"[^"\n]*"'}
+
+# Global default risk rules (ids global.<id>, scope global): defence in depth
+# for unmistakable destructive commands on any vendor, including devices whose
+# vendor is not (yet) known. Vendor rules still win where they match (more
+# specific scope). Keep these narrow: they apply to every session.
+risk:
+  - id: factory-reset
+    name: Factory reset / zeroize (any vendor)
+    pattern: '^\s*(exec(ute)?\s+factoryreset2?|factory-reset\s+(all|config)|request\s+system\s+(zeroize|private-data-reset)|load\s+factory-default|restore\s+factory-defaults|reset\s+(saved|factory)-configuration|/?system\s+reset-configuration|unconfig(ure)?\s+switch\s+all|erase\s+all\s+zeroize)\b'
+    action: confirm
+    critical: true
+    consequence: Wipes the configuration and resets the device to factory defaults
+    match: [execute factoryreset, execute factoryreset full, exec factoryreset2, request system zeroize, request system private-data-reset, load factory-default, restore factory-defaults, reset saved-configuration, /system reset-configuration, unconfigure switch all, factory-reset all, erase all zeroize]
+    nomatch: [show system status, '# execute factoryreset is dangerous', get system interface, show factory-default, request system information]
+  - id: erase-startup
+    name: Erase startup configuration (any vendor)
+    pattern: '^\s*(wr(ite)?\s+erase|erase\s+(startup-config|nvram:)|delete\s+(flash:/?)?startup-config)(\s|$)'
+    action: confirm
+    critical: true
+    consequence: Erases the startup configuration; the next reload comes up unconfigured
+    match: [write erase, wr erase, erase startup-config, 'erase nvram:', delete startup-config, delete flash:startup-config]
+    nomatch: [show startup-config, write memory, copy running-config startup-config, show running-config | include erase]
+  - id: format
+    name: Format storage (any vendor)
+    pattern: '^\s*(format\s+(flash|bootflash|disk\d*|usbflash\d*|usb\d*|sdflash|sd\d*|slot\d*|nvram|cf\d*)\d?:|exec(ute)?\s+(formatlogdisk|disk\s+format)\b)'
+    action: confirm
+    critical: true
+    consequence: Formats a storage device; images, logs and files on it are lost
+    match: ['format flash:', 'format bootflash:', 'format usbflash0:', execute formatlogdisk, execute disk format 1]
+    nomatch: [show flash, dir flash:, set format csv, execute disk list]
+  - id: reboot
+    name: Reboot / reload (any vendor)
+    pattern: '^\s*((reload|reboot)(\s|$)|exec(ute)?\s+(reboot|shutdown)\b|request\s+system\s+(reboot|halt|power-off)\b|/system\s+(reboot|shutdown)\b)'
+    action: approval
+    consequence: Restarts the device; traffic through it is interrupted
+    match: [reload, reload in 5, reboot, execute reboot, exec shutdown, request system reboot, /system reboot]
+    nomatch: [show reload, show system reboot-history, diagnose debug crashlog read, show reboot-reason, set reboot-on-fail enable]

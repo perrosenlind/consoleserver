@@ -207,15 +207,43 @@ func grantKey(ck clientKey, pre []byte, data []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (f *TXFilter) emit(typ, sev, msg string, sess contracts.Session, src contracts.Source, data map[string]any) {
+func (f *TXFilter) emit(typ, sev, msg string, sess contracts.Session, tgt Target, src contracts.Source, data map[string]any) {
 	if f.cfg.Events == nil {
 		return
 	}
-	f.cfg.Events.Emit(contracts.Event{
+	ev := contracts.Event{
 		ID: typ + ":" + sess.ID + ":" + f.cfg.Clock().UTC().Format(time.RFC3339Nano),
 		TS: f.cfg.Clock().UTC(), Severity: sev, Category: "risk", Type: typ, Message: msg,
-		SessionID: sess.ID, Source: src, Data: data,
-	})
+		SessionID: sess.ID, DeviceID: tgt.Device, Source: src, Data: data,
+	}
+	if sess.Kind == contracts.KindSerial {
+		ev.AdapterID = sess.Target
+	}
+	f.cfg.Events.Emit(ev)
+}
+
+// decisionData is the event payload of a block/approval decision.
+func decisionData(d Decision, ck clientKey, tgt Target) map[string]any {
+	m := map[string]any{"rule_id": d.RuleID, "client_id": ck.client, "command": d.Command}
+	for k, v := range map[string]string{"rule_name": d.RuleName, "scope": d.Scope, "vendor": tgt.Vendor,
+		"approval_id": d.ApprovalID, "mode": d.Mode} {
+		if v != "" {
+			m[k] = v
+		}
+	}
+	if d.VendorUnknown {
+		m["vendor_unknown"] = true
+	}
+	return m
+}
+
+// ConfirmPhrase is what an interactive user types to confirm a critical
+// rule: the device name when known, else "RUN".
+func ConfirmPhrase(t Target) string {
+	if n := strings.TrimSpace(t.DeviceName); n != "" {
+		return n
+	}
+	return "RUN"
 }
 
 func (f *TXFilter) redact(cmd string, t Target) string {
@@ -338,7 +366,8 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 		if ln.overflow {
 			d := Decision{Verdict: Block, RuleID: "builtin.line-too-long",
 				Reason: "input line exceeds " + strconv.Itoa(f.cfg.MaxLine) + " bytes and cannot be risk-checked"}
-			f.emit("risk.blocked", "warning", d.Reason, sess, src, map[string]any{"rule_id": d.RuleID, "client_id": ck.client})
+			f.emit("risk.blocked", "warning", d.Reason, sess, tgt, src, map[string]any{"rule_id": d.RuleID, "client_id": ck.client})
+			d.Audited = f.cfg.Events != nil
 			return d, d.Err()
 		}
 	}
@@ -362,16 +391,16 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 				p := req.Principal
 				p.Source = ls
 				d := f.cfg.Engine.Evaluate(Input{Kind: MatchLine, Text: txt, Principal: p, Target: tgt, At: now})
-				if first || d.Verdict > lineWorst.Verdict {
+				if first || d.Verdict.Rank() > lineWorst.Verdict.Rank() {
 					lineWorst, first = d, false
 				}
 			}
 		}
-		if lineWorst.Verdict == NeedsApproval {
+		if lineWorst.Verdict.Held() {
 			needing = append(needing, ln.text)
 			ruleIDs = append(ruleIDs, lineWorst.RuleID)
 		}
-		if lineWorst.Verdict > worst.Verdict || worst.Reason == "" {
+		if lineWorst.Verdict.Rank() > worst.Verdict.Rank() || worst.Reason == "" {
 			worst, worstLine = lineWorst, ln.text
 		}
 	}
@@ -380,14 +409,33 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 	case Allow:
 		commit()
 		if worst.PreAuthID != "" {
-			f.emit("risk.preauthorized", "notice", worst.Reason, sess, src,
+			f.emit("risk.preauthorized", "notice", worst.Reason, sess, tgt, src,
 				map[string]any{"rule_id": worst.RuleID, "pre_auth_id": worst.PreAuthID, "window": worst.Window, "command": f.redact(worstLine, tgt)})
 		}
 		return worst, nil
 	case Block:
-		f.emit("risk.blocked", "warning", worst.Reason, sess, src,
-			map[string]any{"rule_id": worst.RuleID, "client_id": ck.client, "command": f.redact(worstLine, tgt)})
+		worst.Command = f.redact(worstLine, tgt)
+		worst.Vendor, worst.DeviceID, worst.DeviceName = tgt.Vendor, tgt.Device, tgt.DeviceName
+		f.emit("risk.blocked", "warning", worst.Reason, sess, tgt, src, decisionData(worst, ck, tgt))
+		worst.Audited = f.cfg.Events != nil
 		return worst, worst.Err()
+	}
+
+	// Held (approval or confirm). Only the interactive user who typed the
+	// line may confirm it in-pane; automation sources always need an
+	// approval from a human.
+	worst.Vendor, worst.DeviceID, worst.DeviceName = tgt.Vendor, tgt.Device, tgt.DeviceName
+	worst.Mode = ModeApproval
+	if worst.Verdict == NeedsConfirm {
+		if interactive {
+			worst.Mode = ModeConfirm
+		} else {
+			worst.Verdict = NeedsApproval
+			worst.Reason += " (approval required for " + string(src) + ")"
+		}
+	}
+	if worst.Critical && worst.Verdict.Held() {
+		worst.ConfirmPhrase = ConfirmPhrase(tgt)
 	}
 
 	// NeedsApproval: one-shot grant?
@@ -403,26 +451,39 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 		}
 	}
 	cmd := strings.Join(needing, "\n")
+	worst.Command = f.redact(cmd, tgt)
 	a := contracts.Approval{
 		ExpiresAt: now.Add(f.cfg.ApprovalTTL),
 		Source:    src,
 		SessionID: sess.ID,
 		DeviceID:  tgt.Device,
 		Action:    "send",
-		Command:   f.redact(cmd, tgt),
+		Command:   worst.Command,
 		RuleID:    worst.RuleID,
 		Context: map[string]any{
 			"client_id":   ck.client,
 			"principal":   req.Principal.Name,
 			"interactive": interactive,
 			"rule_ids":    ruleIDs,
+			"rule_name":   worst.RuleName,
 			"reason":      worst.Reason,
 			"lines":       len(lines),
 			"bytes":       len(cmd),
 			"vendor":      tgt.Vendor,
 			"profile":     tgt.Profile,
+			"device_name": tgt.DeviceName,
 			"session":     sess.Title,
+			"mode":        worst.Mode,
+			// The typing interactive client may decide it in-pane.
+			"self_decidable": interactive,
+			"consequence":    worst.Consequence,
+			"critical":       worst.Critical,
+			"confirm_phrase": worst.ConfirmPhrase,
+			"vendor_unknown": worst.VendorUnknown,
 		},
+	}
+	if sess.Kind == contracts.KindSerial {
+		a.Context["adapter_id"] = sess.Target
 	}
 	// Placeholder hold (no id yet) keeps the session/client held while the
 	// approval is created outside the session lock.
@@ -433,15 +494,17 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 	} else {
 		s.holds[ck] = h
 	}
-	pc = &pendingCreate{a: a, h: h, sid: sess.ID, d: worst}
+	pc = &pendingCreate{a: a, h: h, sess: sess, tgt: tgt, ck: ck, d: worst}
 	return worst, nil // replaced by finishCreate in the deferred function
 }
 
 type pendingCreate struct {
-	a   contracts.Approval
-	h   *hold
-	sid string
-	d   Decision
+	a    contracts.Approval
+	h    *hold
+	sess contracts.Session
+	tgt  Target
+	ck   clientKey
+	d    Decision
 }
 
 // finishCreate creates the approval for a placeholder hold. Called without
@@ -466,7 +529,7 @@ func (f *TXFilter) finishCreate(ctx context.Context, s *filterSession, pc *pendi
 		return d, contracts.Errf(contracts.ErrInternal, d.Reason)
 	}
 	f.mu.Lock()
-	f.pending[created.ID] = pc.sid
+	f.pending[created.ID] = pc.sess.ID
 	f.mu.Unlock()
 	s.mu.Lock()
 	h.approvalID = created.ID
@@ -482,6 +545,8 @@ func (f *TXFilter) finishCreate(ctx context.Context, s *filterSession, pc *pendi
 	}
 	d := pc.d
 	d.ApprovalID = created.ID
+	f.emit("risk.approval_requested", "warning", d.Reason, pc.sess, pc.tgt, pc.ck.src, decisionData(d, pc.ck, pc.tgt))
+	d.Audited = f.cfg.Events != nil
 	return d, d.Err()
 }
 
@@ -639,6 +704,9 @@ func actionKey(r ActionRequest) (string, bool) {
 func (g *ActionGuard) Check(ctx context.Context, r ActionRequest) (Decision, error) {
 	now := g.engine.Now()
 	d := g.engine.Evaluate(Input{Kind: MatchAction, Text: r.Action, Principal: r.Principal, Target: r.Target, At: now})
+	if d.Verdict == NeedsConfirm {
+		d.Verdict = NeedsApproval // actions have no in-pane confirmation
+	}
 	switch d.Verdict {
 	case Allow:
 		return d, nil

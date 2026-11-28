@@ -143,8 +143,10 @@ func TestReloadAndChecks(t *testing.T) {
 	if d := check("nuke\r", mcp("m1")); d.Action != session.Block || d.Err == nil || d.Err.Code != contracts.ErrRiskBlocked {
 		t.Fatalf("%+v", d)
 	}
-	// Vendor default (cisco, via adapter -> device inventory).
-	if d := check("write erase\r", mcp("m1")); d.Action != session.Block || !strings.HasPrefix(d.RuleID, "vendor.cisco.") {
+	// Vendor default (cisco, via adapter -> device inventory): a confirm
+	// rule, which automation sources get as an approval.
+	if d := check("write erase\r", mcp("m4")); d.Action != session.NeedsApproval || !strings.HasPrefix(d.RuleID, "vendor.cisco.") ||
+		d.Err.Details["mode"] != risk.ModeApproval {
 		t.Fatalf("%+v", d)
 	}
 	d := check("debug all\r", mcp("m2"))

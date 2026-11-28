@@ -413,6 +413,8 @@ func TestResolveAndScopes(t *testing.T) {
 				return Target{Vendor: "cisco", Device: "r1"}, nil
 			case "broken":
 				return Target{}, errors.New("db down")
+			case "other":
+				return Target{Vendor: "juniper"}, nil
 			}
 			return Target{}, nil
 		}
@@ -423,6 +425,10 @@ func TestResolveAndScopes(t *testing.T) {
 	}
 	if d, _ := fx.f.Check(ctx, contracts.Session{ID: "other"}, contracts.TXRequest{Data: []byte("reload\r"), Principal: webC1}); d.Verdict != Allow {
 		t.Fatal("other vendor")
+	}
+	// Unknown vendor: vendor block rules of every vendor apply.
+	if d, _ := fx.f.Check(ctx, contracts.Session{ID: "unknown"}, contracts.TXRequest{Data: []byte("reload\r"), Principal: webC1}); d.Verdict != Block || !d.VendorUnknown {
+		t.Fatalf("unknown vendor: %+v", d)
 	}
 	d, err := fx.f.Check(ctx, contracts.Session{ID: "broken"}, contracts.TXRequest{Data: []byte("x"), Principal: webC1})
 	if d.Verdict != Block || errCode(err) != contracts.ErrUnavailable {

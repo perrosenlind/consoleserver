@@ -11,8 +11,8 @@ import (
 // Rule origins.
 const (
 	OriginUser   = "user"   // stored in risk_rules, fully editable
-	OriginVendor = "vendor" // from vendor profiles; only enabled is patchable
-	OriginPlugin = "plugin" // from plugins; only enabled is patchable
+	OriginVendor = "vendor" // from vendor profiles (and global defaults); only enabled and action are patchable
+	OriginPlugin = "plugin" // from plugins; only enabled and action are patchable
 )
 
 // RiskRule is the risk_rules table body and the REST representation.
@@ -31,9 +31,12 @@ type RiskRule struct {
 	Priority    int            `json:"priority"` // higher is listed (and tie-broken) first
 	Description string         `json:"description,omitempty"`
 	Origin      string         `json:"origin,omitempty"`
-	// Overridden marks a vendor/plugin row whose enabled state was set by
-	// the user (DELETE reverts it to the source default).
-	Overridden bool      `json:"overridden,omitempty"`
+	// Overridden marks a vendor/plugin row whose enabled state or action was
+	// set by the user (DELETE reverts it to the source default).
+	Overridden bool `json:"overridden,omitempty"`
+	// ActionOverride is the user's action for a vendor/plugin rule ("" =
+	// the source default action, which Action then holds).
+	ActionOverride contracts.RiskAction `json:"action_override,omitempty"`
 	CreatedAt  time.Time `json:"created_at,omitzero"`
 	UpdatedAt  time.Time `json:"updated_at,omitzero"`
 }
@@ -132,12 +135,4 @@ type EvalResult struct {
 	MatchedRules []MatchedRule        `json:"matched_rules"`
 }
 
-func actionOf(v risk.Verdict) contracts.RiskAction {
-	switch v {
-	case risk.Block:
-		return contracts.RiskBlock
-	case risk.NeedsApproval:
-		return contracts.RiskApproval
-	}
-	return contracts.RiskAllow
-}
+func actionOf(v risk.Verdict) contracts.RiskAction { return v.Action() }

@@ -10,6 +10,26 @@
       "type": "object",
       "additionalProperties": {"type": "array", "items": {"type": "string", "minLength": 1}}
     },
+    "risk": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "pattern"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "maxLength": 64},
+          "name": {"type": "string", "minLength": 1},
+          "pattern": {"type": "string", "minLength": 1, "description": "Go RE2 regex matched against each sent line"},
+          "action": {"type": "string", "enum": ["block", "confirm", "approval", "allow"]},
+          "consequence": {"type": "string", "minLength": 1, "maxLength": 200, "description": "What the command does, shown in confirmation prompts"},
+          "critical": {"type": "boolean", "description": "Interactive confirmation requires typing the device name (or RUN)"},
+          "platforms": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "maxLength": 64}},
+          "enabled": {"type": "boolean"},
+          "match": {"type": "array", "items": {"type": "string"}},
+          "nomatch": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
     "highlight": {
       "type": "object",
       "required": ["rules"],

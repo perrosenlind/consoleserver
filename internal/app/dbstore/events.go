@@ -399,6 +399,88 @@ func (s *EventStore) RunRetention(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// DefaultImportBatch bounds the foreign events moved per ImportForeign call.
+const DefaultImportBatch = 500
+
+// ImportForeign moves events that other processes wrote straight into the
+// events table (the broker: risk, audit and lock events with ULID or
+// "<type>:<session>:<ts>" ids) into this store's id sequence: each is
+// re-published (new ev_ id, original timestamp, live fan-out) and its
+// original row deleted. Without this, queries — which only cover ev_ ids —
+// would never return them. At most limit rows (<= 0: DefaultImportBatch)
+// are moved, oldest first. A crash between publish and delete can
+// duplicate an event, never lose one.
+func (s *EventStore) ImportForeign(ctx context.Context, limit int) (int, error) {
+	if limit <= 0 {
+		limit = DefaultImportBatch
+	}
+	rows, err := s.d.QueryContext(ctx, s.d.Rebind("SELECT "+eventCols+" FROM events WHERE id < ? OR id >= ? ORDER BY ts, id LIMIT ?"), idLo, idHi, limit)
+	if err != nil {
+		return 0, err
+	}
+	var evs []contracts.Event
+	for rows.Next() {
+		ev, err := scanEvent(rows)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		evs = append(evs, ev)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, ev := range evs {
+		orig := ev.ID
+		if !events.ValidSeverity(ev.Severity) {
+			ev.Severity = "info"
+		}
+		if ev.Type == "" {
+			ev.Type = "unknown"
+		}
+		if _, err := s.Publish(ctx, ev); err != nil {
+			return n, err
+		}
+		if _, err := s.d.ExecContext(ctx, s.d.Rebind("DELETE FROM events WHERE id = ?"), orig); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// RunImport calls ImportForeign every interval (default 1s) until ctx is
+// done, draining backlogs in batches. Errors are logged.
+func (s *EventStore) RunImport(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		for {
+			n, err := s.ImportForeign(ctx, DefaultImportBatch)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				slog.Warn("dbstore: importing broker events failed", "err", err)
+				break
+			}
+			if n < DefaultImportBatch {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // AppendEvent implements api.EventRepo via Publish (live subscribers see it).
 func (s *EventStore) AppendEvent(ctx context.Context, e contracts.Event) (contracts.Event, error) {
 	return s.Publish(ctx, e)

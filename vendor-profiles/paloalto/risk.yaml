@@ -3,13 +3,17 @@ risk:
   - id: private-data-reset
     name: Private data reset (factory reset)
     pattern: '^\s*request\s+system\s+private-data-reset\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Erases all configuration, logs and private data
     match: [request system private-data-reset, '  request system private-data-reset shutdown']
     nomatch: [show log system | match private-data-reset, show system info]
   - id: maintenance-mode
     name: Reboot into maintenance mode
     pattern: '^\s*debug\s+system\s+maintenance-mode\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Reboots the firewall into maintenance mode (traffic stops)
     match: [debug system maintenance-mode]
     nomatch: [debug system show]
   - id: restart

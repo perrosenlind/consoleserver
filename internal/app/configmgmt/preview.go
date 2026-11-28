@@ -241,7 +241,7 @@ func (r *RiskSummary) add(pc PreviewCommand) {
 	case contracts.RiskBlock:
 		r.Blocked++
 		r.Highest = contracts.RiskBlock
-	case contracts.RiskApproval:
+	case contracts.RiskApproval, contracts.RiskConfirm:
 		r.Approval++
 		if r.Highest != contracts.RiskBlock {
 			r.Highest = contracts.RiskApproval

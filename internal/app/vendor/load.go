@@ -338,6 +338,9 @@ func Load(opts Options) (*Registry, error) {
 	if err := compileHighlight(common.Highlight, "common"); err != nil {
 		return nil, fmt.Errorf("builtin common: %w", err)
 	}
+	if err := compileCommon(&common); err != nil {
+		return nil, fmt.Errorf("builtin common: %w", err)
+	}
 
 	r := &Registry{manifest: man, builtinVersion: man.Version}
 	overlay := opts.Overlay
@@ -409,6 +412,9 @@ func applyOverlay(sc schemas, fsys fs.FS, opts Options, profiles map[string]*Pro
 		}
 		if err == nil {
 			err = compileHighlight(c.Highlight, "common")
+		}
+		if err == nil {
+			err = compileCommon(&c)
 		}
 		if err != nil {
 			warns = append(warns, "common: "+err.Error())

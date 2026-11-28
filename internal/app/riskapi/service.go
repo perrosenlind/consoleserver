@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -94,7 +95,7 @@ type snapshot struct {
 	user      []RiskRule           // origin user, by id
 	source    []RiskRule           // effective source rules (overrides applied)
 	rows      map[string]sourceRow // source rule id → materialized row
-	defaults  map[string]bool      // source rule id → source default enabled
+	defaults  map[string]RiskRule  // source rule id → source default (enabled, action)
 	matchers  []matcher            // enabled rules, policy order
 	windows   []Window
 	redaction []RedactionRule
@@ -260,7 +261,7 @@ func (s *Service) Rebuild(ctx context.Context) error {
 }
 
 func (s *Service) rebuildLocked(ctx context.Context) error {
-	sn := &snapshot{rows: map[string]sourceRow{}, defaults: map[string]bool{}}
+	sn := &snapshot{rows: map[string]sourceRow{}, defaults: map[string]RiskRule{}}
 	docs, err := s.loadDocs(ctx, s.wins)
 	if err != nil {
 		return err
@@ -342,10 +343,13 @@ func (s *Service) rebuildLocked(ctx context.Context) error {
 			ids[r.ID] = true
 			rr := RiskRule{RiskRule: r.RiskRule, Kind: r.Kind, Origin: src.origin}
 			rr.Name = ruleName(rr)
-			sn.defaults[r.ID] = rr.Enabled
+			sn.defaults[r.ID] = rr
 			row, ok := sn.rows[r.ID]
 			if ok && row.rule.Overridden {
 				rr.Enabled, rr.Overridden = row.rule.Enabled, true
+				if ao := row.rule.ActionOverride; ao != "" && validAction(ao) {
+					rr.Action, rr.ActionOverride = ao, ao
+				}
 			}
 			if err := s.materialize(ctx, sn, rr, row, ok); err != nil {
 				return err
@@ -466,10 +470,8 @@ func checkRule(r RiskRule, windows map[string]bool) error {
 	if _, err := regexp.Compile(r.Pattern); err != nil {
 		return restInvalid("pattern", err.Error())
 	}
-	switch r.Action {
-	case contracts.RiskBlock, contracts.RiskApproval, contracts.RiskAllow:
-	default:
-		return restInvalid("action", "must be block, approval or allow")
+	if !validAction(r.Action) {
+		return restInvalid("action", "must be block, confirm, approval or allow")
 	}
 	if r.Kind != risk.MatchLine && r.Kind != risk.MatchAction {
 		return restInvalid("kind", "must be 0 (line) or 1 (action)")
@@ -500,6 +502,14 @@ func checkRedaction(r contracts.RedactionRule) error {
 		return restInvalid("pattern", err.Error())
 	}
 	return nil
+}
+
+func validAction(a contracts.RiskAction) bool {
+	switch a {
+	case contracts.RiskBlock, contracts.RiskConfirm, contracts.RiskApproval, contracts.RiskAllow:
+		return true
+	}
+	return false
 }
 
 func validSource(s contracts.Source) bool {
@@ -614,7 +624,8 @@ func (s *Service) CreateRule(ctx context.Context, r RiskRule) (RiskRule, string,
 }
 
 // UpdateRule replaces a user rule, or (for vendor/plugin rules) stores an
-// enabled override; other fields of source rules must be unchanged.
+// enabled and/or action override; other fields of source rules must be
+// unchanged.
 func (s *Service) UpdateRule(ctx context.Context, id string, r RiskRule) (RiskRule, string, error) {
 	cur, err := s.Rule(id)
 	if err != nil {
@@ -622,12 +633,24 @@ func (s *Service) UpdateRule(ctx context.Context, id string, r RiskRule) (RiskRu
 	}
 	var warn string
 	if cur.Origin != OriginUser {
-		want := cur
-		want.Enabled = r.Enabled
-		if !sameRule(want, r) {
-			return RiskRule{}, "", contracts.Errf(contracts.ErrInvalid, cur.Origin+" rules: only enabled can be changed")
+		if r.Action == "" {
+			r.Action = cur.Action
 		}
-		warn, err = s.commit(ctx, func() error { return s.setOverride(ctx, cur, r.Enabled, true) })
+		if !validAction(r.Action) {
+			return RiskRule{}, "", restInvalid("action", "must be block, confirm, approval or allow")
+		}
+		want := cur
+		want.Enabled, want.Action = r.Enabled, r.Action
+		// Clients may echo back the override bookkeeping fields.
+		r.Overridden, r.ActionOverride = cur.Overridden, cur.ActionOverride
+		if !sameRule(want, r) {
+			return RiskRule{}, "", contracts.Errf(contracts.ErrInvalid, cur.Origin+" rules: only enabled and action can be changed")
+		}
+		ao := r.Action
+		if def, ok := s.snap.Load().defaults[id]; ok && def.Action == ao {
+			ao = "" // back to the default action
+		}
+		warn, err = s.commit(ctx, func() error { return s.setOverride(ctx, cur, r.Enabled, ao, true) })
 	} else {
 		normalizeRule(&r)
 		r.ID = id
@@ -658,10 +681,17 @@ func sameRule(a, b RiskRule) bool {
 	return string(ja) == string(jb)
 }
 
-// setOverride writes a source rule row with the given enabled state;
-// overridden=false reverts to the source default.
-func (s *Service) setOverride(ctx context.Context, r RiskRule, enabled, overridden bool) error {
-	r.Enabled, r.Overridden = enabled, overridden
+// setOverride writes a source rule row with the given enabled state and
+// action override ("" = the source default action); overridden=false reverts
+// to the source default.
+func (s *Service) setOverride(ctx context.Context, r RiskRule, enabled bool, action contracts.RiskAction, overridden bool) error {
+	r.Enabled, r.Overridden, r.ActionOverride = enabled, overridden, action
+	if def, ok := s.snap.Load().defaults[r.ID]; ok {
+		r.Action = def.Action
+	}
+	if action != "" {
+		r.Action = action
+	}
 	r.CreatedAt, r.UpdatedAt = time.Time{}, time.Time{}
 	if row, ok := s.snap.Load().rows[r.ID]; ok {
 		_, err := s.rules.Update(ctx, row.docID, ruleName(r), r, enabled)
@@ -682,7 +712,7 @@ func (s *Service) DeleteRule(ctx context.Context, id string) (string, error) {
 		if !cur.Overridden || !ok {
 			return "", contracts.Errf(contracts.ErrConflict, cur.Origin+" rules cannot be deleted; disable them instead")
 		}
-		return s.commit(ctx, func() error { return s.setOverride(ctx, cur, def, false) })
+		return s.commit(ctx, func() error { return s.setOverride(ctx, cur, def.Enabled, "", false) })
 	}
 	return s.commit(ctx, func() error { return s.rules.Delete(ctx, id) })
 }
@@ -992,7 +1022,7 @@ func (s *Service) Evaluate(ctx context.Context, req EvalRequest, p contracts.Pri
 	first := true
 	for _, ln := range lines {
 		d := s.engine.Evaluate(risk.Input{Kind: kind, Text: ln, Principal: p, Target: t})
-		if first || d.Verdict > best.Verdict {
+		if first || d.Verdict.Rank() > best.Verdict.Rank() {
 			best, res.Line, first = d, ln, false
 		}
 		seen := map[string]bool{}
@@ -1028,14 +1058,55 @@ type decider interface {
 	Decide(ctx context.Context, id string, st contracts.ApprovalState, decidedBy, comment string) (contracts.Approval, error)
 }
 
+// DecideOptions are optional inputs of DecideWith.
+type DecideOptions struct {
+	Comment string
+	// Confirm is the typed phrase for critical approvals (see
+	// CheckConfirmPhrase).
+	Confirm string
+}
+
+// CheckConfirmPhrase enforces the typed confirmation of a critical
+// approval: when a.Context has critical=true and a confirm_phrase, approving
+// requires typed to equal it (case-insensitive, surrounding space ignored).
+func CheckConfirmPhrase(a contracts.Approval, typed string) error {
+	crit, _ := a.Context["critical"].(bool)
+	phrase, _ := a.Context["confirm_phrase"].(string)
+	phrase = strings.TrimSpace(phrase)
+	if !crit || phrase == "" {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(typed), phrase) {
+		return nil
+	}
+	e := restInvalid("confirm", "type "+strconv.Quote(phrase)+" to confirm this critical command")
+	e.Details["confirm_phrase"] = phrase
+	return e
+}
+
 // Decide approves or denies an approval on behalf of p. MCP principals are
 // refused (ADR-024). Notifier failures become a warning.
 func (s *Service) Decide(ctx context.Context, id string, approve bool, p contracts.Principal, comment string) (contracts.Approval, string, error) {
+	return s.DecideWith(ctx, id, approve, p, DecideOptions{Comment: comment})
+}
+
+// DecideWith is Decide with a typed confirmation phrase.
+func (s *Service) DecideWith(ctx context.Context, id string, approve bool, p contracts.Principal, o DecideOptions) (contracts.Approval, string, error) {
+	comment := o.Comment
 	if p.Source == contracts.SourceMCP {
 		return contracts.Approval{}, "", contracts.Errf(contracts.ErrForbidden, "approvals cannot be decided through MCP")
 	}
 	if len(comment) > 4096 {
 		return contracts.Approval{}, "", restInvalid("comment", "too long")
+	}
+	if approve {
+		cur, err := s.store.Get(ctx, id)
+		if err != nil {
+			return cur, "", err
+		}
+		if err := CheckConfirmPhrase(cur, o.Confirm); err != nil {
+			return contracts.Approval{}, "", err
+		}
 	}
 	st := contracts.ApprovalDenied
 	if approve {

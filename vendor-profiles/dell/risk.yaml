@@ -3,13 +3,17 @@ risk:
   - id: delete-startup
     name: Delete startup configuration
     pattern: '^\s*(delete\s+(startup-configuration|config://startup|flash://startup-config)|erase\s+startup-config)\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Deletes the startup configuration; the next reload comes up unconfigured
     match: [delete startup-configuration, erase startup-config, 'delete flash://startup-config']
     nomatch: [show startup-configuration, show running-configuration | grep delete]
   - id: factory-defaults
     name: Restore factory defaults
     pattern: '^\s*restore\s+factory-defaults\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Resets the device to factory defaults
     platforms: [os9]
     match: [restore factory-defaults stack-unit all clear-all]
     nomatch: [show restore-status]
@@ -22,7 +26,9 @@ risk:
   - id: format
     name: Format a filesystem
     pattern: '^\s*format\s+(flash|usbflash|sd)\S*:'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Formats a storage device; images and files on it are lost
     platforms: [os9]
     match: ['format flash:']
     nomatch: ['dir flash:']

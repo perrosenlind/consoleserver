@@ -17,8 +17,17 @@
 // regex never voids the whole policy. The app calls
 // POST /broker/v1/policy/reload after changing rules.
 //
-// Scope targets: serial sessions resolve adapter -> device -> inventory
-// vendor; ssh/telnet sessions use their target as profile id.
+// Scope targets: serial sessions resolve adapter -> device; the vendor is
+// the linked device's inventory vendor (a manual/locked value is simply what
+// is stored there), else the passive identification the app persisted for
+// the adapter (settings key inventory.identified.<adapterId>). Vendor names
+// are normalized to vendor profile ids; a name no profile knows counts as
+// unknown. ssh/telnet sessions use their target as profile id. Targets are
+// cached per session for targetTTL (unknownTargetTTL while the vendor is
+// unknown) and dropped on every Reload, so a new device link or
+// identification takes effect without a restart. While the vendor is unknown
+// the risk engine applies every vendor's approval/confirm/block rules
+// (risk package doc, "unknown vendor").
 //
 // Until a policy has been loaded successfully, automation sources are
 // refused (unavailable: policy not loaded) while interactive sources pass
@@ -48,9 +57,19 @@ import (
 // Limits.
 const (
 	maxRules       = 2000
-	maxTargetCache = 1024
-	targetTTL      = 30 * time.Second
+	maxTargetCache   = 1024
+	targetTTL        = 30 * time.Second
+	unknownTargetTTL = 5 * time.Second
 )
+
+// identifiedPrefix is the settings key prefix of the app's persisted passive
+// identification per adapter (internal/app/inventory).
+const identifiedPrefix = "inventory.identified."
+
+// identified mirrors the fields of inventory.Identified the broker needs.
+type identified struct {
+	Vendor string `json:"vendor"`
+}
 
 // SessionRef is the kind and target of a session (for scope resolution).
 type SessionRef struct {
@@ -185,16 +204,11 @@ func (p *Policy) Reload(ctx context.Context) (Summary, error) {
 	var dropped []string
 	if p.cfg.DB != nil {
 		var err error
-		var userRisk []contracts.RiskRule
-		if userRisk, err = loadDocs(ctx, p.cfg.DB, db.TableRiskRules, func(d db.Doc) (contracts.RiskRule, error) {
-			var r contracts.RiskRule
-			err := d.Decode(&r)
-			r.ID, r.Name, r.Enabled = d.ID, orStr(r.Name, d.Name), d.Enabled
-			return r, err
-		}, &dropped); err != nil {
+		var userRisk []riskRow
+		if userRisk, err = loadDocs(ctx, p.cfg.DB, db.TableRiskRules, decodeRiskRow, &dropped); err != nil {
 			return p.Summary(), err
 		}
-		riskRules = mergeRisk(riskRules, userRisk)
+		riskRules = mergeRisk(riskRules, lineRules(userRisk))
 		var userRed []contracts.RedactionRule
 		if userRed, err = loadDocs(ctx, p.cfg.DB, db.TableRedactionRules, func(d db.Doc) (contracts.RedactionRule, error) {
 			var r contracts.RedactionRule
@@ -275,6 +289,40 @@ func (p *Policy) vendorRules() ([]contracts.RiskRule, []contracts.RedactionRule)
 	return p.cfg.Vendors.RiskRules(""), p.cfg.Vendors.RedactionRules("")
 }
 
+// riskRow is a risk_rules row body as riskapi writes it (a superset of
+// contracts.RiskRule).
+type riskRow struct {
+	contracts.RiskRule
+	Kind   risk.MatchKind `json:"kind"`
+	Origin string         `json:"origin,omitempty"`
+}
+
+// decodeRiskRow converts a risk_rules row. User rules are keyed by the row
+// id; rows that mirror a vendor/plugin rule (origin != user) carry that
+// rule's id in the body and are keyed by it, so they replace the vendor
+// default (with the user's enabled/action override) instead of running
+// next to it.
+func decodeRiskRow(d db.Doc) (riskRow, error) {
+	var r riskRow
+	err := d.Decode(&r)
+	if r.Origin == "" || r.Origin == "user" || r.ID == "" {
+		r.ID = d.ID
+	}
+	r.Name, r.Enabled = orStr(r.Name, d.Name), d.Enabled
+	return r, err
+}
+
+// lineRules drops action rules (the broker only checks TX lines).
+func lineRules(rs []riskRow) []contracts.RiskRule {
+	out := make([]contracts.RiskRule, 0, len(rs))
+	for _, r := range rs {
+		if r.Kind == risk.MatchLine {
+			out = append(out, r.RiskRule)
+		}
+	}
+	return out
+}
+
 // mergeRisk overlays user rules on defaults by id.
 func mergeRisk(defaults, user []contracts.RiskRule) []contracts.RiskRule {
 	byID := map[string]int{}
@@ -342,27 +390,79 @@ func (p *Policy) resolveTarget(ctx context.Context, id string, kind contracts.Se
 		t.Profile = target
 	case contracts.KindSerial:
 		if p.cfg.DB != nil && target != "" {
-			a, err := p.cfg.DB.Adapters().Get(ctx, target)
-			if err != nil && !db.IsNotFound(err) {
+			var err error
+			if t, err = p.serialTarget(ctx, target); err != nil {
 				return t, err
 			}
-			if err == nil && a.DeviceID != "" {
-				t.Device = a.DeviceID
-				dv, err := p.cfg.DB.Devices().Get(ctx, a.DeviceID)
-				if err != nil && !db.IsNotFound(err) {
-					return t, err
-				}
-				t.Vendor = strings.ToLower(dv.Inventory.Vendor.Value)
-			}
 		}
+	}
+	ttl := targetTTL
+	if t.Vendor == "" {
+		ttl = unknownTargetTTL
 	}
 	p.mu.Lock()
 	if len(p.targets) >= maxTargetCache {
 		p.targets = map[string]cachedTarget{}
 	}
-	p.targets[id] = cachedTarget{risk: t, expires: now.Add(targetTTL)}
+	p.targets[id] = cachedTarget{risk: t, expires: now.Add(ttl)}
 	p.mu.Unlock()
 	return t, nil
+}
+
+// serialTarget resolves an adapter: linked device (id, name, inventory
+// vendor), else the persisted identification of the adapter.
+func (p *Policy) serialTarget(ctx context.Context, adapterID string) (risk.Target, error) {
+	var t risk.Target
+	a, err := p.cfg.DB.Adapters().Get(ctx, adapterID)
+	if err != nil && !db.IsNotFound(err) {
+		return t, err
+	}
+	if err == nil && a.DeviceID != "" {
+		t.Device = a.DeviceID
+		dv, err := p.cfg.DB.Devices().Get(ctx, a.DeviceID)
+		if err != nil && !db.IsNotFound(err) {
+			return t, err
+		}
+		t.DeviceName = dv.Name
+		t.Vendor = p.normVendor(dv.Inventory.Vendor.Value)
+	}
+	if t.Vendor == "" {
+		var id identified
+		err := p.cfg.DB.Settings().Get(ctx, identifiedPrefix+adapterID, &id)
+		if err != nil && !db.IsNotFound(err) {
+			p.log.Debug("identification lookup failed", "adapter", adapterID, "err", err)
+		}
+		if err == nil {
+			t.Vendor = p.normVendor(id.Vendor)
+		}
+	}
+	return t, nil
+}
+
+// normVendor maps a vendor name to a vendor profile id (id, name or alias,
+// case-insensitive). Without a registry the lowercased name is used; with
+// one, a name no profile knows is "" (unknown), so the unknown-vendor union
+// protects it instead of no vendor rules at all.
+func (p *Policy) normVendor(v string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" || p.cfg.Vendors == nil {
+		return v
+	}
+	if _, ok := p.cfg.Vendors.Get(v); ok {
+		return v
+	}
+	for _, pi := range p.cfg.Vendors.Profiles() {
+		pr, _ := p.cfg.Vendors.Get(pi.ID)
+		if strings.EqualFold(pr.Name, v) {
+			return pr.ID
+		}
+		for _, al := range pr.Aliases {
+			if strings.EqualFold(al, v) {
+				return pr.ID
+			}
+		}
+	}
+	return ""
 }
 
 func (p *Policy) resolveRisk(ctx context.Context, s contracts.Session) (risk.Target, error) {
@@ -410,14 +510,14 @@ func (p *Policy) Check(ctx context.Context, si session.SessionInfo, req contract
 		target = si.AdapterID
 	}
 	d, err := p.filter.Check(ctx, contracts.Session{ID: si.ID, Kind: si.Kind, Target: target, TXMode: si.TXMode, TXOwner: si.TXOwner}, req)
-	if d.Verdict == risk.NeedsApproval && d.ApprovalID != "" && !interactive {
+	if d.Verdict.Held() && d.ApprovalID != "" && !interactive {
 		p.approvals.recordHold(d.ApprovalID, si.ID, req)
 	}
 	var ce *contracts.Error
 	if err != nil && !errors.As(err, &ce) {
 		return session.Decision{}, err
 	}
-	out := session.Decision{RuleID: d.RuleID, Reason: d.Reason, ApprovalID: d.ApprovalID, Err: ce}
+	out := session.Decision{RuleID: d.RuleID, Reason: d.Reason, ApprovalID: d.ApprovalID, Err: ce, Audited: d.Audited}
 	switch d.Verdict {
 	case risk.Allow:
 		if err != nil {
@@ -426,7 +526,7 @@ func (p *Policy) Check(ctx context.Context, si session.SessionInfo, req contract
 		out.Action = session.Allow
 	case risk.Block:
 		out.Action = session.Block
-	case risk.NeedsApproval:
+	case risk.NeedsApproval, risk.NeedsConfirm:
 		out.Action = session.NeedsApproval
 	default:
 		return session.Decision{}, contracts.Errf(contracts.ErrInternal, "unknown risk verdict")
