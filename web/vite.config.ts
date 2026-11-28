@@ -26,8 +26,12 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => {
   const isMock = mode === 'mock';
   if (isMock) {
     // Dev-only fake backend; never imported by src/ so it can't reach the bundle.
+    // Feature mocks come first: the main mock answers every other /api/v1 path
+    // (404 included). Ops and terminal-plus are mounted inside mockBackend().
     const { mockBackend } = await import('./mock/plugin.ts');
-    plugins.push(mockBackend());
+    const { networkMock } = await import('./mock/network.ts');
+    const { filesMockPlugin } = await import('./mock/files.ts');
+    plugins.push(networkMock(), filesMockPlugin(), mockBackend());
   }
   const apiTarget = process.env.CSD_API_TARGET ?? 'http://127.0.0.1:8080';
 

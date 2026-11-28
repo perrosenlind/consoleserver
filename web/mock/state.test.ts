@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { MockState, type StreamFrame } from './state.ts';
+import { MOCK_MAX_WORKSPACES, MockState, type StreamFrame } from './state.ts';
 
 const text = (f: StreamFrame) => Buffer.from(f.d ?? '', 'base64').toString();
 
@@ -68,5 +68,23 @@ describe('mock backend state', () => {
     expect(flat.some((n) => n.unstable)).toBe(true);
     expect(flat.filter((n) => n.adapter_key)).toHaveLength(5);
     expect(st.lockFor('c').holder).toBe('c');
+  });
+
+  it('upserts workspaces with validation and a bound', () => {
+    const st = new MockState();
+    expect(st.putWorkspace('bad id', 'x', {})).toMatch(/invalid/);
+    expect(st.putWorkspace('w1', '  ', {})).toMatch(/name/);
+    expect(st.putWorkspace('w1', 'Lab', null)).toMatch(/layout/);
+    const r = st.putWorkspace('w1', ' Lab ', { version: 1 });
+    expect(r).toMatchObject({ id: 'w1', name: 'Lab', layout: { version: 1 } });
+    expect(st.putWorkspace('w1', 'Lab 2', {})).toMatchObject({ name: 'Lab 2' });
+    for (let i = 1; i < MOCK_MAX_WORKSPACES; i++) st.putWorkspace(`x${i}`, 'n', {});
+    expect(st.putWorkspace('overflow', 'n', {})).toMatch(/too many/);
+    expect(st.putWorkspace('w1', 'still ok', {})).toMatchObject({ name: 'still ok' });
+  });
+
+  it('reports DTR/RTS lines on new sessions', () => {
+    const st = new MockState();
+    expect(st.openSession('a-07', undefined, 'c').lines).toEqual({ dtr: true, rts: true });
   });
 });

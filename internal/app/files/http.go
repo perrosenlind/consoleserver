@@ -26,6 +26,9 @@ func (m *Manager) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/files/stat", m.hStat)
 	mux.HandleFunc("GET /api/v1/files/download", m.hDownload)
 	mux.HandleFunc("HEAD /api/v1/files/download", m.hDownload)
+	// Alias used by the Network UI and docs/06 §5.8 (GET /files/content?path=).
+	mux.HandleFunc("GET /api/v1/files/content", m.hDownload)
+	mux.HandleFunc("HEAD /api/v1/files/content", m.hDownload)
 	mux.HandleFunc("PUT /api/v1/files/upload", m.hUploadRaw)
 	mux.HandleFunc("POST /api/v1/files/upload", m.hUploadMultipart)
 	mux.HandleFunc("POST /api/v1/files/mkdir", m.hMkdir)

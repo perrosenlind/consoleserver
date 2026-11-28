@@ -49,6 +49,9 @@ type Session struct {
 	Rows       int          `json:"rows,omitempty"`
 	HeadSeq    uint64       `json:"head_seq,omitempty"` // newest seq in the session ring (resume cursor)
 	LogKey     string       `json:"log_key,omitempty"`  // log owner directory under logs/ (ADR-015)
+	// Lines is the current DTR/RTS (and read-only input) state of a serial
+	// session when known; nil for non-serial sessions or unknown state.
+	Lines *ModemLines `json:"lines,omitempty"`
 }
 
 type Attachment struct {

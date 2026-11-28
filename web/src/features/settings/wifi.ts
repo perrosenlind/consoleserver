@@ -90,6 +90,12 @@ export interface Transaction {
   id: string;
   expires_at: string;
   interface?: string;
+  /** /network/transactions lists interface and Wi-Fi transactions together. */
+  kind?: 'iface' | 'wifi' | string;
+  /** Interface transactions carry `deadline` instead of `expires_at`. */
+  deadline?: string;
+  description?: string;
+  state?: string;
 }
 
 export interface ApProfile {
@@ -110,7 +116,16 @@ export interface ApProfile {
 export type ApProfileInput = Omit<ApProfile, 'id' | 'active' | 'has_passphrase'> & { passphrase?: string };
 
 export interface RoamingConfig {
-  fallback: { enabled: boolean; ap_profile_id?: string; timeout_s: number; retry_interval_s: number };
+  fallback: {
+    enabled: boolean;
+    ap_profile_id?: string;
+    timeout_s: number;
+    retry_interval_s: number;
+    /** Opt-in: also bind the web UI/API listener on the fallback AP address (default false). */
+    serve_ui?: boolean;
+  };
+  /** Same flag at the top level of the roaming body; the UI writes both. */
+  serve_ui?: boolean;
   status?: { state?: 'client' | 'fallback_ap' | 'searching'; last_seen?: Record<string, string>; candidate?: string };
 }
 
@@ -133,10 +148,15 @@ export const wifiApi = {
   remove: (id: string) => api().del<WriteResult<void>>(`${W}/profiles/${enc(id)}`),
   connect: (id: string) => post<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}/connect`, {}),
   disconnect: (id: string) => post<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}/disconnect`, {}),
+  /** Take over a connection csd does not manage yet (netplan / other NetworkManager profile). Ids are NM UUIDs. */
+  adopt: (id: string) => post<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}/adopt`, {}),
   order: (ids: string[]) => put<WriteResult<{ ids: string[] }>>(`${W}/profiles/order`, { ids }),
   bulk: (profiles: WifiProfileInput[]) => post<{ created?: number; profiles?: WifiProfile[]; errors?: { index: number; error: string }[] }>(`${W}/profiles/bulk`, { profiles }),
   roaming: () => get<RoamingConfig>(`${W}/roaming`),
-  putRoaming: (r: RoamingConfig) => put<RoamingConfig>(`${W}/roaming`, { fallback: r.fallback }),
+  putRoaming: (r: RoamingConfig) => {
+    const serve_ui = roamingServeUi(r);
+    return put<RoamingConfig>(`${W}/roaming`, { fallback: { ...r.fallback, serve_ui }, serve_ui });
+  },
   confirmTxn: (id: string) => post<void>(`/network/transactions/${enc(id)}/confirm`, {}),
   revertTxn: (id: string) => post<void>(`/network/transactions/${enc(id)}/revert`, {}),
   /** ASSUMED: lists pending transactions so another origin/tab can confirm. */
@@ -158,6 +178,18 @@ export function signalBars(s: number | undefined): number {
   if (s === undefined || Number.isNaN(s)) return 0;
   if (s < 0) return s >= -55 ? 4 : s >= -65 ? 3 : s >= -75 ? 2 : s >= -85 ? 1 : 0;
   return Math.max(0, Math.min(4, Math.ceil(s / 25)));
+}
+
+/** The order endpoint wants every csd-managed profile exactly once (and nothing else). */
+export function orderIds(ordered: WifiProfile[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of ordered) {
+    if (p.csd_managed === false || seen.has(p.id)) continue;
+    seen.add(p.id);
+    out.push(p.id);
+  }
+  return out;
 }
 
 export function byPriority(ps: WifiProfile[]): WifiProfile[] {
@@ -234,6 +266,11 @@ export function validateAp(p: ApProfileInput, existing?: ApProfile): string | nu
   }
   if (p.address_cidr && !/^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(p.address_cidr)) return 'AP address must be IPv4/prefix';
   return null;
+}
+
+/** serve_ui from either place in the roaming body; false unless explicitly true. */
+export function roamingServeUi(r: Pick<RoamingConfig, 'fallback' | 'serve_ui'>): boolean {
+  return r.fallback?.serve_ui === true || (r.fallback?.serve_ui === undefined && r.serve_ui === true);
 }
 
 export function validateRoaming(r: RoamingConfig, aps: ApProfile[]): string | null {

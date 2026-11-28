@@ -29,8 +29,10 @@ import {
   signalBars,
   toInput,
   txnOf,
+  orderIds,
   validateAp,
   validateProfile,
+  roamingServeUi,
   validateRoaming,
   wifiApi,
   wouldConnect,
@@ -346,7 +348,7 @@ export function WirelessTab() {
     const before = mgmtIface ? winners.get(mgmtIface) : undefined;
     const after = mgmtIface ? wouldConnect(next, inRange).get(mgmtIface) : undefined;
     const mayDrop = !!mgmtIface && before !== after && profiles.data.some((p) => isActiveManagement(p));
-    const ids = next.map((p) => p.id);
+    const ids = orderIds(next);
     profiles.set(next.map((p, i) => ({ ...p, priority: (next.length - i) * 10 })));
     const ok = await guarded('Reorder networks', mayDrop, () => wifiApi.order(ids));
     await profiles.reload();
@@ -379,6 +381,12 @@ export function WirelessTab() {
   };
   const disconnect = async (p: WifiProfile) => {
     if (await guarded(`Disconnect ${p.ssid}`, isActiveManagement(p), () => wifiApi.disconnect(p.id))) await reloadAll();
+  };
+  const adopt = async (p: WifiProfile) => {
+    if (await guarded(`Adopt ${p.ssid}`, false, () => wifiApi.adopt(p.id))) {
+      toast(`${p.ssid} is now managed by csd`, 'success');
+      await reloadAll();
+    }
   };
   const toggleAuto = async (p: WifiProfile, v: boolean) => {
     if (await guarded(`${v ? 'Enable' : 'Disable'} autoconnect for ${p.ssid}`, isActiveManagement(p), () => wifiApi.update(p.id, { ...toInput(p), autoconnect: v }))) await profiles.reload();
@@ -445,10 +453,10 @@ export function WirelessTab() {
                       ⋮⋮
                     </span>{' '}
                     {i + 1}
-                    <button class="icon-btn" aria-label={`Move ${p.ssid} up`} disabled={i === 0} onClick={() => reorder(i, i - 1)}>
+                    <button class="icon-btn" aria-label={`Move ${p.ssid} up`} disabled={i === 0 || p.csd_managed === false} onClick={() => reorder(i, i - 1)}>
                       ↑
                     </button>
-                    <button class="icon-btn" aria-label={`Move ${p.ssid} down`} disabled={i === ordered.length - 1} onClick={() => reorder(i, i + 1)}>
+                    <button class="icon-btn" aria-label={`Move ${p.ssid} down`} disabled={i === ordered.length - 1 || p.csd_managed === false} onClick={() => reorder(i, i + 1)}>
                       ↓
                     </button>
                   </td>
@@ -482,6 +490,11 @@ export function WirelessTab() {
                     <Toggle checked={p.autoconnect} disabled={ro} label={`Autoconnect ${p.ssid}`} onChange={(v) => toggleAuto(p, v)} />
                   </td>
                   <td class="actions nowrap">
+                    {p.csd_managed === false && (
+                      <button class="btn btn-xs btn-primary" aria-label={`Adopt ${p.ssid}`} title="Managed outside csd (netplan / NetworkManager): read-only until adopted" onClick={() => adopt(p)}>
+                        Adopt
+                      </button>
+                    )}
                     {p.active ? (
                       <button class="btn btn-xs" onClick={() => disconnect(p)}>
                         Disconnect
@@ -820,13 +833,14 @@ export function ApProfilesCard({ aps, ifaces, secrets, mgmtIface, reload }: { ap
 }
 
 export function FallbackCard({ cfg, aps, ifaces, reload }: { cfg: RoamingConfig; aps: ApProfile[]; ifaces: WifiInterface[]; reload: () => Promise<void> }) {
-  const [f, setF] = useState(cfg.fallback);
+  const initial = { ...cfg.fallback, serve_ui: roamingServeUi(cfg) };
+  const [f, setF] = useState(initial);
   const up = (x: Partial<RoamingConfig['fallback']>) => setF((c) => ({ ...c, ...x }));
   const ap = aps.find((a) => a.id === f.ap_profile_id);
   const radio = ap ? ifaces.find((i) => i.name === ap.interface) : undefined;
   const err = validateRoaming({ fallback: f }, aps);
   const st = cfg.status;
-  const dirty = JSON.stringify(f) !== JSON.stringify(cfg.fallback);
+  const dirty = JSON.stringify(f) !== JSON.stringify(initial);
   return (
     <section class="card" aria-label="Fallback access point">
       <SectionHead title="Fallback access point" sub={st?.state ? `now: ${st.state === 'client' ? 'connected as client' : st.state === 'fallback_ap' ? 'fallback AP running' : 'searching'}${st.candidate ? ` · candidate ${st.candidate}` : ''}` : undefined} />
@@ -864,10 +878,16 @@ export function FallbackCard({ cfg, aps, ifaces, reload }: { cfg: RoamingConfig;
                 : 'cannot run AP and client at once — every retry interval it stops the fallback AP briefly to look for known networks, then restarts the AP if none connects.'}
             </p>
           )}
-          <div class="pa-warning" role="alert">
-            <h2>The web UI will also listen on the fallback AP address</h2>
-            <p>There is no login in v1 (§33): anyone who joins the fallback AP can reach the console server. Use a strong passphrase.</p>
-          </div>
+          <label class="check">
+            <input type="checkbox" checked={f.serve_ui === true} aria-label="Serve the web UI/API on the fallback AP" onChange={(e) => up({ serve_ui: e.currentTarget.checked })} /> Serve the web UI/API on the fallback AP
+            <span class="muted small"> (off by default: without it the AP only keeps the device reachable on the network, not the console server)</span>
+          </label>
+          {f.serve_ui && (
+            <div class="pa-warning" role="alert">
+              <h2>The web UI will also listen on the fallback AP address</h2>
+              <p>There is no login in v1 (§33): anyone who joins the fallback AP can reach the console server. Use a strong passphrase.</p>
+            </div>
+          )}
         </>
       )}
       {err && <div class="field-error">{err}</div>}

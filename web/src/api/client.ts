@@ -5,6 +5,7 @@ import type {
   Adapter,
   AdapterPatch,
   Bookmark,
+  WorkspaceRecord,
   CsdEvent,
   Device,
   DeviceInput,
@@ -27,6 +28,17 @@ import type {
 } from './types';
 
 export const API_BASE = '/api/v1';
+
+/** GET /api/v1/events filters (internal/app/events/http.go). */
+export interface EventQuery {
+  since?: string;
+  /** Comma-separated list. */
+  category?: string;
+  min_severity?: string;
+  q?: string;
+  limit?: number;
+  order?: 'desc';
+}
 
 /** Every non-2xx response, network failure, and 2xx carrying an error envelope. */
 export class ApiError extends Error {
@@ -85,7 +97,18 @@ function defaultIdemKey(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2);
 }
 
-function isErrorEnvelope(v: unknown): v is { error: ErrorBody } {
+/**
+ * A 2xx body is only an error envelope when it is exactly {"error": …} or a
+ * 202 approval_required. A resource that merely has an `error` field (e.g. a
+ * finished-but-failed job/run {"id","state":"failed","error":{…}}) is data.
+ */
+export function isEnvelopeOn2xx(status: number, v: { error: ErrorBody }): boolean {
+  if (status === 202 && v.error.code === 'approval_required') return true;
+  const keys = Object.keys(v);
+  return keys.length === 1 && keys[0] === 'error';
+}
+
+export function isErrorEnvelope(v: unknown): v is { error: ErrorBody } {
   if (typeof v !== 'object' || v === null || !('error' in v)) return false;
   const e = (v as { error: unknown }).error;
   return typeof e === 'object' && e !== null && typeof (e as ErrorBody).code === 'string';
@@ -156,8 +179,7 @@ export class ApiClient {
         parsed = undefined;
       }
     }
-    // The error envelope wins even on 2xx: approval_required is a 202 with {"error":...}.
-    if (isErrorEnvelope(parsed)) throw new ApiError(res.status, parsed.error);
+    if (isErrorEnvelope(parsed) && (!res.ok || isEnvelopeOn2xx(res.status, parsed))) throw new ApiError(res.status, parsed.error);
     if (!res.ok) {
       throw new ApiError(res.status, {
         code: STATUS_CODE[res.status] ?? (res.status >= 500 ? 'internal' : 'invalid_argument'),
@@ -309,14 +331,31 @@ export class ApiClient {
   addBookmark(id: string, comment: string) {
     return this.post<Bookmark>(`/sessions/${enc(id)}/bookmarks`, { comment });
   }
-  /** URL for the log download (used as an <a download> href). */
+  /**
+   * URL for the log download (used as an <a download> href). Downloads cannot
+   * set headers, so the client attribution travels as query parameters.
+   */
   logUrl(id: string, q: { from?: string; to?: string; format?: 'text' | 'raw' | 'csl' } = {}) {
-    return this.url(`/sessions/${enc(id)}/log`, { format: 'text', ...q });
+    return this.url(`/sessions/${enc(id)}/log`, { format: 'text', ...q, client: 'web', client_id: this.clientId });
   }
 
   // ---- events ----
-  listEvents(q: { since?: string; category?: string; limit?: number } = {}) {
-    return this.get<Page<CsdEvent>>('/events', { query: q });
+  listEvents(q: EventQuery = {}) {
+    return this.get<Page<CsdEvent>>('/events', { query: { ...q } });
+  }
+
+  // ---- workspaces ----
+  listWorkspaces() {
+    return this.listAll<WorkspaceRecord>('/workspaces');
+  }
+  getWorkspace(id: string) {
+    return this.get<WorkspaceRecord>(`/workspaces/${enc(id)}`);
+  }
+  putWorkspace(id: string, w: { name: string; layout: unknown }) {
+    return this.put<WorkspaceRecord>(`/workspaces/${enc(id)}`, w);
+  }
+  deleteWorkspace(id: string) {
+    return this.del(`/workspaces/${enc(id)}`);
   }
 
   /** WebSocket URL for a session stream (relative to the current page origin). */

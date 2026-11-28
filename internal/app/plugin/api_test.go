@@ -86,6 +86,12 @@ func TestAPI(t *testing.T) {
 	if st != 200 || out["approved"] != false || out["permissions"] == nil {
 		t.Fatal(st, out)
 	}
+	if rq, ok := out["requested"].(map[string]any); !ok || rq["serial.read"] != true {
+		t.Fatalf("requested missing: %v", out)
+	}
+	if _, err := env.m.Requested("nope"); err == nil {
+		t.Fatal("requested of unknown plugin")
+	}
 	st, out = c.do("GET", "/api/v1/plugins/nope", "", nil)
 	if st != 404 || errCode(out) != "not_found" {
 		t.Fatal(st, out)

@@ -57,6 +57,14 @@ func New(baseURL string, tlsCfg *tls.Config, hc *http.Client) (*Client, error) {
 func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, q url.Values, in, out any) error {
 	u := *c.base
 	u.Path = c.base.Path + path
+	if strings.Contains(path, "%") { // already-escaped segments (see seg)
+		unesc, err := url.PathUnescape(path)
+		if err != nil {
+			return contracts.Errf(contracts.ErrInvalid, "bad agent path")
+		}
+		u.Path = c.base.Path + unesc
+		u.RawPath = c.base.EscapedPath() + path
+	}
 	if q != nil {
 		u.RawQuery = q.Encode()
 	}
@@ -75,12 +83,13 @@ func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, q
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	applyCallHeaders(ctx, req.Header, method)
 	resp, err := hc.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return &contracts.Error{Code: contracts.ErrUnavailable, Message: "agent unreachable: " + err.Error()}
+		return unreachable(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
@@ -110,7 +119,12 @@ func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, q
 		if msg == "" {
 			msg = resp.Status
 		}
-		return &contracts.Error{Code: code, Message: msg}
+		ce := &contracts.Error{Code: code, Message: msg}
+		if resp.StatusCode == http.StatusNotFound {
+			// No error envelope: the agent has no such route (older agent).
+			ce.Details = map[string]any{"component": "agent", "reason": ReasonEndpointMissing}
+		}
+		return ce
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))

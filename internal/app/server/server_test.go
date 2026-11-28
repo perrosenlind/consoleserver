@@ -74,7 +74,10 @@ func TestValidateListeners(t *testing.T) {
 		{"plain wildcard", []Listener{{Address: "0.0.0.0:80", TLS: TLSPlain}}, true, "loopback"},
 		{"uploaded ok", []Listener{{Address: "192.0.2.10:443", TLS: TLSUploaded, CertFile: "c", KeyFile: "k"}}, false, ""},
 		{"uploaded missing", []Listener{{Address: "192.0.2.10:443", TLS: TLSUploaded}}, false, "cert and key"},
-		{"acme", []Listener{{Address: "192.0.2.10:443", TLS: TLSACME}}, false, "not implemented"},
+		{"acme", []Listener{{Address: "192.0.2.10:443", TLS: TLSACME}}, false, ""},
+		{"allow_any per listener", []Listener{{Address: "0.0.0.0:443", TLS: TLSSelfSigned, AllowAny: true}}, false, ""},
+		{"service api", []Listener{{Address: "192.0.2.10:443", TLS: TLSSelfSigned, Service: ServiceAPI}}, false, ""},
+		{"service bad", []Listener{{Address: "192.0.2.10:443", TLS: TLSSelfSigned, Service: "ftp"}}, false, "unknown service"},
 		{"unknown tls", []Listener{{Address: "192.0.2.10:443", TLS: "rot13"}}, false, "unknown tls"},
 		{"duplicate", []Listener{ss("192.0.2.10:443"), ss("192.0.2.10:443")}, false, "twice"},
 	}
@@ -388,6 +391,9 @@ func TestServerConfigErrors(t *testing.T) {
 	}
 	if _, err := New(Config{Listeners: []Listener{{Address: "127.0.0.1:0", TLS: TLSSelfSigned}}}, h); err == nil {
 		t.Fatal("self-signed without state dir")
+	}
+	if _, err := New(Config{Listeners: []Listener{{Address: "127.0.0.1:0", TLS: TLSACME}}}, h); err == nil || !strings.Contains(err.Error(), "ACME") {
+		t.Fatal("acme without provider", err)
 	}
 	if _, err := New(Config{Listeners: []Listener{{Address: "127.0.0.1:0", TLS: TLSUploaded, CertFile: "/nope", KeyFile: "/nope"}}}, h); err == nil {
 		t.Fatal("missing uploaded files")

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ApiClient, ApiError, buildQuery, errorText, type FetchLike } from './client';
+import { ApiClient, ApiError, buildQuery, errorText, isEnvelopeOn2xx, isErrorEnvelope, type FetchLike } from './client';
 import { CLIENT_ID_KEY, getClientId, type KV } from './clientId';
 
 interface Call {
@@ -107,6 +107,32 @@ describe('ApiClient', () => {
     expect(e.isApprovalRequired).toBe(true);
     expect(e.approvalId).toBe('ap1');
     expect(errorText(e)).toContain('Queued for approval (ap1)');
+  });
+
+  it('returns 2xx resources that merely carry an error field (failed job/run) as data', async () => {
+    const run = { id: 'r1', state: 'failed', error: { code: 'internal', message: 'step 3 timed out' } };
+    const { c } = client([
+      { status: 200, body: run },
+      { status: 202, body: { ...run, state: 'queued' } },
+      { status: 200, body: { error: { code: 'unavailable', message: 'bare envelope' } } },
+      { status: 202, body: { error: { code: 'approval_required', message: 'q' }, run_id: 'r2' } },
+      { status: 500, body: { id: 'r1', error: { code: 'internal', message: 'boom' } } },
+    ]);
+    expect(await c.get('/runs/r1')).toEqual(run);
+    expect(await c.get('/runs/r1')).toMatchObject({ state: 'queued' });
+    await expect(c.get('/x')).rejects.toMatchObject({ code: 'unavailable', status: 200 });
+    await expect(c.post('/workflows/w/run', {})).rejects.toMatchObject({ isApprovalRequired: true });
+    await expect(c.get('/x')).rejects.toMatchObject({ code: 'internal', status: 500, message: 'boom' });
+  });
+
+  it('envelope helpers', () => {
+    expect(isErrorEnvelope({ error: { code: 'x', message: '' } })).toBe(true);
+    expect(isErrorEnvelope({ error: 'x' })).toBe(false);
+    expect(isErrorEnvelope(null)).toBe(false);
+    const env = { error: { code: 'conflict' as const, message: '' } };
+    expect(isEnvelopeOn2xx(200, env)).toBe(true);
+    expect(isEnvelopeOn2xx(200, { ...env, id: 'j' } as never)).toBe(false);
+    expect(isEnvelopeOn2xx(202, { error: { code: 'approval_required', message: '' }, id: 'j' } as never)).toBe(true);
   });
 
   it('approvalId is undefined when absent', () => {
@@ -219,9 +245,9 @@ describe('ApiClient', () => {
 
   it('builds log and stream URLs', () => {
     const c = new ApiClient({ clientId: 'web-x' });
-    expect(c.logUrl('s1')).toBe('/api/v1/sessions/s1/log?format=text');
+    expect(c.logUrl('s1')).toBe('/api/v1/sessions/s1/log?format=text&client=web&client_id=web-x');
     expect(c.logUrl('s1', { from: '2026-01-01T00:00:00Z', format: 'raw' })).toBe(
-      '/api/v1/sessions/s1/log?format=raw&from=2026-01-01T00%3A00%3A00Z',
+      '/api/v1/sessions/s1/log?format=raw&from=2026-01-01T00%3A00%3A00Z&client=web&client_id=web-x',
     );
     expect(c.streamUrl('s1', {}, { protocol: 'https:', host: 'csd.example' })).toBe(
       'wss://csd.example/api/v1/sessions/s1/stream?client_id=web-x',

@@ -189,13 +189,13 @@ describe('api', () => {
 
   it('builds URLs and query parameters', async () => {
     const h = harness();
-    expect(h.net.captureFileUrl('c 1')).toBe('/api/v1/captures/captures/c%201/file');
-    expect(h.net.pcapFileUrl('a.pcap')).toBe('/api/v1/captures/files/a.pcap');
+    expect(h.net.captureFileUrl('c 1')).toBe('/api/v1/pcap/captures/c%201/file');
+    expect(h.net.pcapFileUrl('a.pcap')).toBe('/api/v1/pcap/files/a.pcap');
     expect(h.net.filesContentUrl('pcap/a.pcap')).toBe('/api/v1/files/content?path=pcap%2Fa.pcap');
     h.raw.set('GET /services/nat/ruleset', () => new Response('table inet csd {}'));
     expect(await h.net.natRuleset()).toBe('table inet csd {}');
     // empty pages
-    for (const p of ['/services/dnsmasq', '/services/wifiap', '/services/service-ap', '/services/syslog/receivers', '/captures/captures', '/captures/rings', '/captures/files', '/network/tools/neighbors', '/services/dnsmasq/x/leases']) h.be.on('GET', p, () => ({}));
+    for (const p of ['/services/dnsmasq', '/services/wifiap', '/services/service-ap', '/services/syslog/receivers', '/pcap/captures', '/pcap/rings', '/pcap/files', '/network/tools/neighbors', '/services/dnsmasq/x/leases']) h.be.on('GET', p, () => ({}));
     expect(await h.net.dnsmasq()).toEqual([]);
     expect(await h.net.wifiAps()).toEqual([]);
     expect(await h.net.serviceAps()).toEqual([]);
@@ -209,11 +209,11 @@ describe('api', () => {
     expect(await h.net.transactions()).toEqual([]);
     h.be.on('GET', '/network/interfaces', () => ({}));
     expect(await h.net.interfaces()).toEqual([]);
-    h.be.on('DELETE', '/captures/captures/c1', () => ({ status: 204 }));
+    h.be.on('DELETE', '/pcap/captures/c1', () => ({ status: 204 }));
     await h.net.deleteCapture('c1', false);
-    h.be.on('POST', '/captures/validate-filter', () => ({ valid: true }));
+    h.be.on('POST', '/pcap/validate-filter', () => ({ valid: true }));
     await h.net.validateFilter('tcp');
-    expect(lastCall(h.be, 'POST', '/captures/validate-filter')!.body).toEqual({ filter: 'tcp' });
+    expect(lastCall(h.be, 'POST', '/pcap/validate-filter')!.body).toEqual({ filter: 'tcp' });
     // net() falls back to the services api
     setNetApi(null);
     expect(net()).toBe(net());

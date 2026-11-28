@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CsdEvent, USBNode } from '../api/types';
-import { allPanes, emptyWorkspace } from '../layout/model';
+import { allPanes, emptyWorkspace, serializeWorkspace } from '../layout/model';
 import { adapters, devices, groups, sessions, systemInfo } from '../state/data';
-import { services } from '../state/services';
+import { services, setServices } from '../state/services';
+import { ApiWorkspaceStore, LocalWorkspaceStore, MemoryKV } from '../layout/store';
 import { toasts } from '../state/toasts';
 import { currentView, workspace } from '../state/workspace';
 import { settingsOpen } from '../state/commands';
@@ -12,9 +13,9 @@ import { DialogHost, dialogs } from '../ui/dialogs';
 import { AdaptersView, editDefaults, identify, renameAdapter, toggleBackgroundLogging, validateAdapterName } from './AdaptersView';
 import { DevicesView, deleteDevice, deleteGroup, editDevice, editGroup, emptyInventory, formatLabels, inGroup, openGroup, parseLabels } from './DevicesView';
 import { EventsView, filterEvents, mergeEvents, newestId, sevRank } from './EventsView';
-import { HealthView, healthComponents, statusClass } from './HealthView';
+import { HealthView, healthComponents, statusClass, systemUptimeMs } from './HealthView';
 import { Placeholder, SettingsView } from './Placeholder';
-import { VIEWS, viewById } from './registry';
+import { FEATURE_NAMES, resolveViewId, VIEW_PROPS, VIEWS, viewById } from './registry';
 import { SessionsView } from './SessionsView';
 import { countNodes, hasUnstable, nodeLabel, UsbView } from './UsbView';
 import { WorkspacesView } from './WorkspacesView';
@@ -325,7 +326,21 @@ describe('health', () => {
     expect(healthComponents(h)).toEqual({ status: 'ok', components: [h] });
     expect(healthComponents({ status: 'degraded', components: [h] }).components).toHaveLength(1);
     expect(healthComponents({ status: 'ok' } as never).components).toEqual([]);
-    expect(['ok', 'degraded', 'unknown', 'failing'].map(statusClass)).toEqual(['st-ok', 'st-warn', 'st-off', 'st-err']);
+    expect(['ok', 'degraded', 'unknown', 'failing', 'down'].map(statusClass)).toEqual(['st-ok', 'st-warn', 'st-off', 'st-err', 'st-err']);
+    const info = { version: '1', hostname: 'h', platform: 'linux/arm64', uptime: '1h' };
+    expect(systemUptimeMs(info)).toBe(3600_000);
+    expect(systemUptimeMs({ ...info, uptime_seconds: 90 })).toBe(90_000);
+    expect(systemUptimeMs({ ...info, uptime_seconds: Number.NaN })).toBe(3600_000);
+  });
+
+  it('shows arch and start time when the server reports them', async () => {
+    systemInfo.value = { version: '0.1', hostname: 'csd-lab', platform: 'linux', arch: 'arm64', uptime: '1h2m', uptime_seconds: 7200, started_at: '2026-01-02T03:04:05Z', timezone: 'UTC' };
+    be.on('GET', '/health', () => ({ status: 'down', components: [] }));
+    render(<HealthView />);
+    expect(await screen.findByText('down')).toBeTruthy();
+    expect(screen.getByText('linux (arm64)')).toBeTruthy();
+    expect(screen.getByText('2h 0m')).toBeTruthy();
+    expect(screen.getByText('Started')).toBeTruthy();
   });
 
   it('renders components and system info', async () => {
@@ -378,6 +393,19 @@ describe('sessions view', () => {
 });
 
 describe('workspaces view', () => {
+  it('shows server-side workspaces through the API store', async () => {
+    const kv = new MemoryKV();
+    setServices({ store: new ApiWorkspaceStore(be.api, new LocalWorkspaceStore(kv), kv) });
+    be.on('GET', '/workspaces', () => ({ items: [{ id: 'w1', name: 'Server WS', layout: JSON.parse(serializeWorkspace({ ...emptyWorkspace('Server WS'), id: 'w1' })), updated_at: '2026-01-02T03:04:05Z' }] }));
+    render(<WorkspacesView />);
+    expect(await screen.findByText('Server WS')).toBeTruthy();
+    expect(screen.getByText(/Saved on the server/)).toBeTruthy();
+    cleanup();
+    be.on('GET', '/workspaces', () => ({ status: 400, body: { error: { code: 'invalid_argument', message: 'boom' } } }));
+    render(<WorkspacesView />);
+    await waitFor(() => expect(toasts.value.at(-1)?.text).toMatch(/Load workspaces: invalid_argument: boom/));
+  });
+
   it('saves, overwrites, opens and deletes', async () => {
     be.on('GET', '/sessions', () => ({ items: [] }));
     render(
@@ -418,9 +446,9 @@ describe('workspaces view', () => {
 
 describe('placeholders & registry', () => {
   it('renders later-milestone placeholders and settings', () => {
-    const v = viewById('macros')!;
+    const v = viewById('captures')!;
     render(<Placeholder view={v} />);
-    expect(screen.getByText(/Coming in a later milestone \(M3\)/)).toBeTruthy();
+    expect(screen.getByText(/Coming in a later milestone \(M4\)/)).toBeTruthy();
     cleanup();
     render(<Placeholder view={{ id: 'x', label: 'X', icon: 'info', section: 'later' }} />);
     expect(screen.getByText('Coming in a later milestone')).toBeTruthy();
@@ -430,7 +458,19 @@ describe('placeholders & registry', () => {
     expect(settingsOpen.value).toBe(true);
     settingsOpen.value = false;
     expect(viewById('nope')).toBeUndefined();
-    expect(VIEWS.filter((x) => x.milestone).map((x) => x.id)).toEqual(['macros', 'workflows', 'network', 'files', 'captures']);
+    expect(VIEWS.filter((x) => x.milestone).map((x) => x.id)).toEqual(['captures']);
+    expect(VIEWS.filter((x) => x.feature).map((x) => x.feature).sort()).toEqual([...FEATURE_NAMES].sort());
+    expect(viewById('macros')!.id).toBe('workflows');
+    expect(VIEW_PROPS['macros']).toEqual({ initialTab: 'macros' });
+    expect(viewById('workflow-editor')!.id).toBe('workflows');
+    expect(viewById('approvals')!.id).toBe('policy');
+    expect(VIEW_PROPS['approvals']).toEqual({ initialTab: 'approvals' });
+    expect(viewById('settings')!.feature).toBe('settings');
+    expect(viewById('configs')!.feature).toBe('configs');
+    expect(viewById('terminal-plus')).toBeUndefined();
+    expect(viewById('workflows')!.feature).toBe('workflow-editor');
+    expect(resolveViewId('approvals')).toBe('policy');
+    expect(resolveViewId('files')).toBe('files');
   });
 });
 

@@ -304,8 +304,8 @@ describe('management safety', () => {
 describe('page', () => {
   it('switches sub-tabs, remembers the choice and recovers a pending transaction', async () => {
     h.be.on('GET', '/network/transactions', () => ({ items: [tx()] }));
-    for (const p of ['/services/dnsmasq', '/captures/captures', '/captures/rings']) h.be.on('GET', p, () => ({ items: [] }));
-    h.be.on('GET', '/captures/limits', () => ({ limits: { max_concurrent: 2, max_capture_bytes: 1e8, ring_quota_bytes: 2.56e8, max_ring_file_mb: 64, max_ring_files: 32, max_duration: '24h0m0s', default_duration: '5m0s', max_window: '1h0m0s' }, usage: { running: 0, ring_bytes: 0 } }));
+    for (const p of ['/services/dnsmasq', '/pcap/captures', '/pcap/rings']) h.be.on('GET', p, () => ({ items: [] }));
+    h.be.on('GET', '/pcap/limits', () => ({ limits: { max_concurrent: 2, max_capture_bytes: 1e8, ring_quota_bytes: 2.56e8, max_ring_file_mb: 64, max_ring_files: 32, max_duration: '24h0m0s', default_duration: '5m0s', max_window: '1h0m0s' }, usage: { running: 0, ring_bytes: 0 } }));
     setNetworkTab('interfaces');
     render(<NetworkPage />);
     expect(screen.getByRole('heading', { name: 'Network' })).toBeTruthy();

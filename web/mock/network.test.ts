@@ -23,10 +23,10 @@ describe('network mock', () => {
   it('refuses DHCP on management, enforces ring quota and concurrency', () => {
     const st = new NetMockState();
     expect(st.handle('POST', '/services/dnsmasq', q(), { id: 'x', interface: 'eth0', dhcp: { enabled: true } })!.status).toBe(409);
-    expect(st.handle('POST', '/captures/rings', q(), { id: 'big', interface: 'eth1', pre_window: '60s', file_mb: 64, file_count: 8 })!.status).toBe(429);
-    expect(st.handle('POST', '/captures/captures', q(), { interface: 'eth1' })!.status).toBe(201);
-    expect(st.handle('POST', '/captures/captures', q(), { interface: 'eth1' })!.status).toBe(201);
-    const r = st.handle('POST', '/captures/captures', q(), { interface: 'eth1' })!;
+    expect(st.handle('POST', '/pcap/rings', q(), { id: 'big', interface: 'eth1', pre_window: '60s', file_mb: 64, file_count: 8 })!.status).toBe(429);
+    expect(st.handle('POST', '/pcap/captures', q(), { interface: 'eth1' })!.status).toBe(201);
+    expect(st.handle('POST', '/pcap/captures', q(), { interface: 'eth1' })!.status).toBe(201);
+    const r = st.handle('POST', '/pcap/captures', q(), { interface: 'eth1' })!;
     expect(r.status).toBe(429);
     expect((r.body as { error: { code: string } }).error.code).toBe('resource_limit');
   });

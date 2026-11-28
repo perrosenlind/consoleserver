@@ -435,7 +435,7 @@ describe('app shell', () => {
     fireEvent.click(screen.getByText('Events'));
     expect(currentView.value).toBe('events');
     expect(location.hash).toBe('#/events');
-    for (const label of ['Adapters / Ports', 'Devices & Groups', 'Sessions', 'Workspaces', 'USB Topology', 'Health', 'Macros', 'Settings', 'Terminals']) {
+    for (const label of ['Adapters / Ports', 'Devices & Groups', 'Sessions', 'Workspaces', 'USB Topology', 'Health', 'Workflows', 'Network', 'Files', 'Operations', 'Policy & Automation', 'Config Management', 'Settings', 'Terminals']) {
       fireEvent.click(screen.getAllByText(label)[0]!);
     }
     fireEvent.click(screen.getByLabelText('Open command palette'));
@@ -456,10 +456,33 @@ describe('app shell', () => {
     location.hash = '#/usb';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     expect(currentView.value).toBe('usb');
+    // #/approvals deep-links the Policy page's Approvals tab and highlights Policy in the nav
+    currentView.value = 'risk-somewhere-else';
+    location.hash = '#/approvals';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    expect(currentView.value).toBe('approvals');
+    expect(await screen.findByText('Policy & Automation', { selector: 'h1' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /Approvals/ }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText('Policy & Automation', { selector: '.nav-item span' }).closest('button')!.getAttribute('aria-current')).toBe('page');
+    // the top-bar approval badge opens the same place
+    currentView.value = 'usb';
+    fireEvent.click(await screen.findByLabelText(/pending approval/));
+    expect(currentView.value).toBe('approvals');
     await tick(20);
     currentView.value = 'unknown-view';
     await tick();
     expect(screen.getByText(/Coming in a later milestone/)).toBeTruthy();
+  });
+
+  it('shows the pending auto-revert banner on every view (e.g. after reloading on a new listener address)', async () => {
+    be.on('GET', '/settings/listeners', () => ({ listeners: [], pending: { id: 'tx1', revert_at: '2999-01-01T00:00:00Z', confirm_url: 'https://192.0.2.10/' } }));
+    currentView.value = 'usb';
+    render(<App />);
+    expect(await screen.findByRole('alert', { name: 'Pending changes' })).toBeTruthy();
+    expect(screen.getByText(/Listener configuration/)).toBeTruthy();
+    currentView.value = 'terminals';
+    await tick(10);
+    expect(await screen.findByRole('alert', { name: 'Pending changes' })).toBeTruthy();
   });
 
   it('global shortcuts are routed, but not while dialogs/settings are open', () => {

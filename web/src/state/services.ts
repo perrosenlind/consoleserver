@@ -2,7 +2,7 @@
 
 import { ApiClient } from '../api/client';
 import { getClientId, safeLocalStorage } from '../api/clientId';
-import { LocalWorkspaceStore, MemoryKV, type WorkspaceStore } from '../layout/store';
+import { ApiWorkspaceStore, LocalWorkspaceStore, MemoryKV, type WorkspaceStore } from '../layout/store';
 import { TerminalStream, type StreamHandlers, type WebSocketCtor } from '../stream/stream';
 import type { ControllerDeps } from '../terminal/controller';
 
@@ -18,9 +18,10 @@ export interface Services {
 function defaultServices(): Services {
   const clientId = getClientId();
   const api = new ApiClient({ clientId });
+  const kv = safeLocalStorage() ?? new MemoryKV();
   return {
     api,
-    store: new LocalWorkspaceStore(safeLocalStorage() ?? new MemoryKV()),
+    store: new ApiWorkspaceStore(api, new LocalWorkspaceStore(kv), kv),
     openStream(sessionId, handlers) {
       return new TerminalStream({
         url: (from) => api.streamUrl(sessionId, { from_seq: from }),

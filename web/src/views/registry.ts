@@ -1,10 +1,18 @@
-// Sidebar navigation. Later-milestone areas render a placeholder.
+// Sidebar navigation. Feature pages are lazy-loaded from
+// src/features/<name>/index.tsx (see FeatureView.tsx); until a feature module
+// exists its entry renders a placeholder. (src/features/terminal-plus is a
+// library mounted into terminal panes, not a page, so it has no entry.)
+
+export const FEATURE_NAMES = ['workflow-editor', 'network', 'files', 'configs', 'ops', 'policy', 'settings'] as const;
+export type FeatureName = (typeof FEATURE_NAMES)[number];
 
 export interface ViewDef {
   id: string;
   label: string;
   icon: string;
-  section: 'console' | 'inventory' | 'system' | 'later';
+  section: 'console' | 'inventory' | 'tools' | 'system' | 'later';
+  /** Lazy-loaded feature module (src/features/<feature>/index.tsx). */
+  feature?: FeatureName;
   /** Milestone in which the area ships, for placeholders. */
   milestone?: string;
   blurb?: string;
@@ -17,16 +25,40 @@ export const VIEWS: ViewDef[] = [
   { id: 'workspaces', label: 'Workspaces', icon: 'layers', section: 'console' },
   { id: 'devices', label: 'Devices & Groups', icon: 'device', section: 'inventory' },
   { id: 'usb', label: 'USB Topology', icon: 'usb', section: 'inventory' },
+  { id: 'workflows', label: 'Workflows', icon: 'flow', section: 'tools', feature: 'workflow-editor', blurb: 'Multi-step automation with expectations, approvals and rollback (§37).' },
+  { id: 'network', label: 'Network', icon: 'network', section: 'tools', feature: 'network', blurb: 'Interfaces, DHCP, DNS, NAT, Wi-Fi AP, NTP, syslog and network tools (§46–54).' },
+  { id: 'configs', label: 'Config Management', icon: 'edit', section: 'tools', feature: 'configs', blurb: 'Capture, history, diff and staged deploy of device configurations (§62–66).' },
+  { id: 'files', label: 'Files', icon: 'folder', section: 'tools', feature: 'files', blurb: 'Firmware, configs and exports; editor, diff and TFTP/SCP/HTTP services (§57–61).' },
   { id: 'events', label: 'Events', icon: 'pulse', section: 'system' },
   { id: 'health', label: 'Health', icon: 'info', section: 'system' },
-  { id: 'macros', label: 'Macros', icon: 'macro', section: 'later', milestone: 'M3', blurb: 'Reusable command sequences per vendor/device, runnable on one or many terminals (§36).' },
-  { id: 'workflows', label: 'Workflows', icon: 'flow', section: 'later', milestone: 'M3', blurb: 'Multi-step automation with expectations, approvals and rollback (§37).' },
-  { id: 'network', label: 'Network', icon: 'network', section: 'later', milestone: 'M4', blurb: 'Interfaces, DHCP, DNS, NAT, Wi-Fi AP, NTP, syslog and network tools (§46–54).' },
-  { id: 'files', label: 'Files', icon: 'folder', section: 'later', milestone: 'M4', blurb: 'Firmware, configs and exports; editor, diff and TFTP/SCP/HTTP services (§57–61).' },
+  { id: 'ops', label: 'Operations', icon: 'bolt', section: 'system', feature: 'ops', blurb: 'Health, storage, backup, diagnostics, updates, plugins and system services.' },
+  { id: 'policy', label: 'Policy & Automation', icon: 'lock', section: 'system', feature: 'policy', blurb: 'Approvals, risk rules, maintenance windows, redaction, triggers, notifications, scripts (§21, §43–44).' },
+  { id: 'settings', label: 'Settings', icon: 'sliders', section: 'system', feature: 'settings', blurb: 'Listeners/HTTPS, Serial-over-IP, profiles, wireless, secrets.' },
   { id: 'captures', label: 'Captures', icon: 'capture', section: 'later', milestone: 'M4', blurb: 'Packet capture and console-output-to-PCAP conversion (§55–56).' },
-  { id: 'settings', label: 'Settings', icon: 'sliders', section: 'system' },
 ];
 
+/**
+ * Alternative view ids → the view that renders them. `approvals` is the id
+ * features link to (currentView.value = 'approvals', #/approvals); it renders
+ * the Policy page on its Approvals tab (see VIEW_PROPS).
+ */
+export const VIEW_ALIASES: Record<string, string> = {
+  approvals: 'policy',
+  macros: 'workflows',
+  'workflow-editor': 'workflows',
+};
+
+/** Props passed to a feature page when opened through a given id (deep links). */
+export const VIEW_PROPS: Record<string, Record<string, unknown>> = {
+  approvals: { initialTab: 'approvals' },
+  macros: { initialTab: 'macros' },
+};
+
+export function resolveViewId(id: string): string {
+  return VIEW_ALIASES[id] ?? id;
+}
+
 export function viewById(id: string): ViewDef | undefined {
-  return VIEWS.find((v) => v.id === id);
+  const r = resolveViewId(id);
+  return VIEWS.find((v) => v.id === r);
 }
