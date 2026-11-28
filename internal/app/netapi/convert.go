@@ -42,6 +42,10 @@ type ConversionSource struct {
 	From      *time.Time `json:"from,omitempty"`
 	To        *time.Time `json:"to,omitempty"`
 	FilePath  string     `json:"file_path,omitempty"`
+
+	// upload is console text streamed from a multipart request (REST
+	// /captures/convert only; never set from JSON).
+	upload io.Reader
 }
 
 // ConversionRequest is the body of POST /api/v1/pcap/conversions.
@@ -173,6 +177,9 @@ func (h *Handler) openSource(ctx context.Context, s ConversionSource) (io.ReadCl
 	if s.FilePath != "" {
 		n++
 	}
+	if s.upload != nil {
+		n++
+	}
 	if n != 1 {
 		return nil, time.Time{}, restx.InvalidField("source", "give exactly one of text, session_id or file_path")
 	}
@@ -180,6 +187,8 @@ func (h *Handler) openSource(ctx context.Context, s ConversionSource) (io.ReadCl
 		return nil, time.Time{}, restx.InvalidField("source.from", "from/to apply to session_id sources only")
 	}
 	switch {
+	case s.upload != nil:
+		return io.NopCloser(s.upload), h.now(), nil
 	case s.Text != nil:
 		return io.NopCloser(strings.NewReader(*s.Text)), h.now(), nil
 	case s.SessionID != "":
@@ -224,6 +233,18 @@ func (h *Handler) openSource(ctx context.Context, s ConversionSource) (io.ReadCl
 // Convert runs one console→pcap conversion and stores the result under
 // "pcap/" in the file manager. It is shared by REST and MCP.
 func (h *Handler) Convert(ctx context.Context, p contracts.Principal, req ConversionRequest) (ConversionResult, error) {
+	res, _, err := h.convert(ctx, p, req)
+	return res, err
+}
+
+// convert is Convert that also returns the converter statistics.
+func (h *Handler) convert(ctx context.Context, p contracts.Principal, req ConversionRequest) (ConversionResult, pcapconv.Stats, error) {
+	var st pcapconv.Stats
+	res, err := h.convertInto(ctx, p, req, &st)
+	return res, st, err
+}
+
+func (h *Handler) convertInto(ctx context.Context, p contracts.Principal, req ConversionRequest, stats *pcapconv.Stats) (ConversionResult, error) {
 	format := req.Format
 	if format == "" {
 		format = "pcapng"
@@ -308,6 +329,7 @@ func (h *Handler) Convert(ctx context.Context, p contracts.Principal, req Conver
 	if uerr != nil {
 		return ConversionResult{}, uerr
 	}
+	*stats = out.st
 	h.log.Info("console converted to pcap", "file", up.Path, "packets", out.st.Packets, "skipped", out.st.Skipped,
 		"converter", out.p.ID(), "principal", p.Name, "source", p.Source)
 	return ConversionResult{

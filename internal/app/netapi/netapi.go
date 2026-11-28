@@ -67,8 +67,14 @@ type Deps struct {
 	// attached Web/REST/MCP client (ADR-027). The requesting client's own
 	// address is always included.
 	MgmtPeers func() []string
-	Logger    *slog.Logger
-	Now       func() time.Time
+	// Secrets stores one-time plaintext Wi-Fi passphrases in the vault
+	// (kind wifi_psk); SecretResolver resolves passphrase_ref values
+	// (pass *adminapi.Resolver). A request carrying a passphrase while
+	// either is nil fails with 503 unavailable, details.component "vault".
+	Secrets        SecretWriter
+	SecretResolver SecretResolver
+	Logger         *slog.Logger
+	Now            func() time.Time
 
 	MaxConvertInput int64         // default DefaultMaxConvertInput
 	ConvertTimeout  time.Duration // default DefaultConvertTimeout
@@ -120,6 +126,10 @@ type route struct {
 	body   bool     // forwards the request body
 	tool   bool     // tool body translation (target/interface aliases)
 	stream bool     // download/long-poll: no overall deadline
+	// Wi-Fi passphrase handling (wifi.go).
+	secrets secretMode // request passphrase/passphrase_ref handling
+	keepRef bool       // forward passphrase_ref next to the plaintext
+	scrub   bool       // buffer and scrub the response
 }
 
 // Authorization actions (mirroring the agent's own actions).
@@ -149,7 +159,7 @@ func routeTable() []route {
 		{method: "PUT", public: "/network/interfaces/{name}/link", agent: "/network/interfaces/{name}/link", action: nw, id: "name", body: true},
 		{method: "POST", public: "/network/vlans", agent: "/network/vlans", action: nw, body: true},
 		{method: "DELETE", public: "/network/vlans/{name}", agent: "/network/vlans/{name}", action: nw, id: "name", query: rev},
-		{method: "GET", public: "/network/transactions", agent: "/network/transactions", action: nr},
+		{method: "GET", public: "/network/transactions", agent: "/network/transactions", action: nr, query: []string{"state"}},
 		{method: "GET", public: "/network/transactions/{id}", agent: "/network/transactions/{id}", action: nr, id: "id"},
 		{method: "POST", public: "/network/transactions/{id}/confirm", agent: "/network/transactions/{id}/confirm", action: nw, id: "id"},
 		{method: "POST", public: "/network/transactions/{id}/revert", agent: "/network/transactions/{id}/revert", action: nw, id: "id"},
@@ -200,16 +210,32 @@ func routeTable() []route {
 	// Services with the same CRUD shape.
 	for _, s := range []string{"dnsmasq", "wifiap", "service-ap"} {
 		b := "/services/" + s
+		// Access points: passphrase handling on create/secret (the agent
+		// rejects unknown fields, so passphrase_ref is not forwarded) and
+		// scrubbed responses.
+		ap, sec := s != "dnsmasq", secretNone
+		if ap {
+			sec = secretOne
+		}
 		rt = append(rt,
-			route{method: "GET", public: b, agent: b, action: sr},
-			route{method: "POST", public: b, agent: b, action: sw, body: true},
-			route{method: "GET", public: b + "/{id}", agent: b + "/{id}", action: sr, id: "id"},
-			route{method: "DELETE", public: b + "/{id}", agent: b + "/{id}", action: sw, id: "id"},
+			route{method: "GET", public: b, agent: b, action: sr, scrub: ap},
+			route{method: "POST", public: b, agent: b, action: sw, body: true, secrets: sec, scrub: ap},
+			route{method: "GET", public: b + "/{id}", agent: b + "/{id}", action: sr, id: "id", scrub: ap},
+			route{method: "DELETE", public: b + "/{id}", agent: b + "/{id}", action: sw, id: "id", scrub: ap},
 		)
-		if s != "dnsmasq" {
-			rt = append(rt, route{method: "POST", public: b + "/{id}/secret", agent: b + "/{id}/secret", action: sw, id: "id", body: true})
+		if ap {
+			rt = append(rt, route{method: "POST", public: b + "/{id}/secret", agent: b + "/{id}/secret", action: sw, id: "id", body: true, secrets: sec, scrub: true})
+		}
+		if s == "wifiap" {
+			// AP profiles (settings UI): update and activate/deactivate.
+			rt = append(rt,
+				route{method: "PUT", public: b + "/{id}", agent: b + "/{id}", action: sw, id: "id", body: true, secrets: sec, scrub: true, query: []string{"revert_after"}},
+				route{method: "POST", public: b + "/{id}/activate", agent: b + "/{id}/activate", action: sw, id: "id", body: true, scrub: true, query: []string{"revert_after"}},
+				route{method: "POST", public: b + "/{id}/deactivate", agent: b + "/{id}/deactivate", action: sw, id: "id", body: true, scrub: true, query: []string{"revert_after"}},
+			)
 		}
 	}
+	rt = append(rt, wifiRoutes()...)
 	// Captures: canonical /pcap/captures (docs/06 §5.9) and the /captures alias.
 	for _, b := range []string{"/pcap/captures", "/captures"} {
 		rt = append(rt,
@@ -244,6 +270,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /api/v1/pcap/converters", h.listConverters)
 	mux.HandleFunc("POST /api/v1/pcap/conversions", h.createConversion)
+	mux.HandleFunc("POST /api/v1/captures/convert", h.convertCapture)
+	mux.HandleFunc("POST /api/v1/pcap/captures/convert", h.convertCapture)
+	mux.HandleFunc("POST /api/v1/pcap/convert", h.convertCapture)
 }
 
 var (
@@ -352,11 +381,18 @@ func (h *Handler) proxy(rt route) http.HandlerFunc {
 			return
 		}
 		var body io.Reader
+		var sc *secretCall
 		hdr := http.Header{}
 		if rt.body {
 			b, ok := readBody(w, r)
 			if !ok {
 				return
+			}
+			if rt.secrets != secretNone {
+				sc = &secretCall{}
+				// Runs after resp.Body.Close (deferred later): the transport
+				// is done with the request body by then.
+				defer sc.done()
 			}
 			if ct := r.Header.Get("Content-Type"); len(bytes.TrimSpace(b)) > 0 && !strings.HasPrefix(ct, "application/json") {
 				// Same rule as restx.Decode: no simple (CSRF-able) content types.
@@ -366,6 +402,12 @@ func (h *Handler) proxy(rt route) http.HandlerFunc {
 			if rt.tool {
 				if b, err = translateToolBody(b, rt.agent); err != nil {
 					restx.WriteError(w, err)
+					return
+				}
+			}
+			if sc != nil && len(bytes.TrimSpace(b)) > 0 {
+				if b, err = h.applySecrets(r.Context(), rt, r, b, sc); err != nil {
+					restx.WriteError(w, withStoredRefs(err, sc))
 					return
 				}
 			}
@@ -401,10 +443,14 @@ func (h *Handler) proxy(rt route) http.HandlerFunc {
 		}
 		resp, err := h.d.Agent.Do(ctx, rt.method, ap, q, hdr, body)
 		if err != nil {
-			restx.WriteError(w, err)
+			restx.WriteError(w, withStoredRefs(err, sc))
 			return
 		}
 		defer resp.Body.Close()
+		if rt.scrub {
+			h.relayScrubbed(w, resp, sc)
+			return
+		}
 		relay(w, resp)
 	}
 }

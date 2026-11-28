@@ -119,7 +119,12 @@ func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, q
 		if msg == "" {
 			msg = resp.Status
 		}
-		return &contracts.Error{Code: code, Message: msg}
+		ce := &contracts.Error{Code: code, Message: msg}
+		if resp.StatusCode == http.StatusNotFound {
+			// No error envelope: the agent has no such route (older agent).
+			ce.Details = map[string]any{"component": "agent", "reason": ReasonEndpointMissing}
+		}
+		return ce
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))

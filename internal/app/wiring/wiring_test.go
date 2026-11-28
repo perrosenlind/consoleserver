@@ -244,10 +244,10 @@ func TestBackupSections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reg.Register(docSection{name: "macros", repo: d.MustDocs(db.TableMacros)}), error(nil); err == nil {
-		_ = err
+	if err := reg.Register(docSection{name: "macros", repo: d.MustDocs(db.TableMacros)}); err == nil {
+		t.Fatal("duplicate section registered")
 	}
-	sec := docSection{name: "macros", repo: d.MustDocs(db.TableMacros)}
+	sec := docSection{name: "macros", table: db.TableMacros, repo: d.MustDocs(db.TableMacros), d: d}
 	if _, err := sec.repo.Create(ctx, "m1", map[string]any{"a": 1}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -274,6 +274,44 @@ func TestBackupSections(t *testing.T) {
 	}
 	if sec.Import(ctx, json.RawMessage(`[{"name":""}]`), backup.ModeMerge) == nil {
 		t.Fatal("invalid import")
+	}
+	// ids survive an export → wipe → import round trip
+	wf := docSection{name: "workflows", table: db.TableWorkflows, repo: d.MustDocs(db.TableWorkflows), d: d}
+	if err := wf.Import(ctx, json.RawMessage(`[{"id":"wf-keep","name":"Nightly","body":{"x":1}}]`), backup.ModeMerge); err != nil {
+		t.Fatal(err)
+	}
+	exp, _ := wf.Export(ctx)
+	if err := wf.Import(ctx, json.RawMessage(`[]`), backup.ModeReplace); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wf.repo.Get(ctx, "wf-keep"); err == nil {
+		t.Fatal("replace with empty set kept row")
+	}
+	if err := wf.Import(ctx, exp, backup.ModeReplace); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := wf.repo.Get(ctx, "wf-keep"); err != nil || got.Name != "Nightly" {
+		t.Fatal(got, err)
+	}
+	if err := wf.Import(ctx, exp, backup.ModeMerge); err != nil { // update path
+		t.Fatal(err)
+	}
+	if wf.Validate(json.RawMessage(`[{"id":"a","name":"x"},{"id":"a","name":"y"}]`)) == nil {
+		t.Fatal("duplicate id accepted")
+	}
+	// vendor-materialized risk rules are skipped both ways
+	rr := docSection{name: "risk_rules", table: db.TableRiskRules, repo: d.MustDocs(db.TableRiskRules), d: d}
+	if err := rr.Import(ctx, json.RawMessage(`[{"id":"u1","name":"mine","body":{"origin":"user"}},{"id":"vendor.x","name":"v","body":{"origin":"vendor"}}]`), backup.ModeReplace); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rr.repo.Get(ctx, "vendor.x"); err == nil {
+		t.Fatal("vendor rule imported")
+	}
+	if out, _ := rr.Export(ctx); !strings.Contains(string(out), `"u1"`) {
+		t.Fatal(string(out))
+	}
+	if err := (docSection{name: "x", table: db.TableMacros, repo: d.MustDocs(db.TableMacros)}).upsert(ctx, "new-id", "n", json.RawMessage(`{}`), true); err == nil {
+		t.Fatal("upsert without db handle")
 	}
 
 	ss := settingsSection{repo: d.Settings()}

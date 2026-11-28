@@ -37,14 +37,32 @@ var docSectionTables = map[string]string{
 }
 
 type docRow struct {
+	// ID is preserved on import: workflows, schedules, workspaces,
+	// triggers and scripts reference each other by row id.
+	ID      string          `json:"id,omitempty"`
 	Name    string          `json:"name"`
 	Body    json.RawMessage `json:"body"`
 	Enabled bool            `json:"enabled"`
 }
 
 type docSection struct {
-	name string
-	repo *db.DocRepo
+	name  string
+	table string
+	repo  *db.DocRepo
+	d     *db.DB
+}
+
+// derived reports rows the app materializes itself (vendor/plugin risk
+// rules): they are neither exported nor imported.
+func (s docSection) derived(body json.RawMessage) bool {
+	if s.table != db.TableRiskRules || len(body) == 0 {
+		return false
+	}
+	var b struct {
+		Origin string `json:"origin"`
+	}
+	_ = json.Unmarshal(body, &b)
+	return b.Origin != "" && b.Origin != "user"
 }
 
 func (s docSection) Name() string { return s.name }
@@ -75,7 +93,10 @@ func (s docSection) Export(ctx context.Context) (json.RawMessage, error) {
 	}
 	rows := make([]docRow, 0, len(docs))
 	for _, d := range docs {
-		rows = append(rows, docRow{Name: d.Name, Body: d.Body, Enabled: d.Enabled})
+		if s.derived(d.Body) {
+			continue
+		}
+		rows = append(rows, docRow{ID: d.ID, Name: d.Name, Body: d.Body, Enabled: d.Enabled})
 	}
 	return json.Marshal(rows)
 }
@@ -88,13 +109,19 @@ func (s docSection) Validate(data json.RawMessage) error {
 	if len(rows) > maxSectionRows {
 		return fmt.Errorf("%s: too many rows", s.name)
 	}
-	seen := map[string]bool{}
+	seen, seenID := map[string]bool{}, map[string]bool{}
 	for i, r := range rows {
 		if strings.TrimSpace(r.Name) == "" {
 			return fmt.Errorf("%s[%d]: name required", s.name, i)
 		}
-		if seen[r.Name] {
+		if r.ID == "" && seen[r.Name] {
 			return fmt.Errorf("%s: duplicate name %q", s.name, r.Name)
+		}
+		if r.ID != "" {
+			if seenID[r.ID] || len(r.ID) > 128 {
+				return fmt.Errorf("%s[%d]: duplicate or invalid id", s.name, i)
+			}
+			seenID[r.ID] = true
 		}
 		seen[r.Name] = true
 		if len(r.Body) > 0 && !json.Valid(r.Body) {
@@ -110,23 +137,36 @@ func (s docSection) Import(ctx context.Context, data json.RawMessage, mode backu
 	}
 	var rows []docRow
 	_ = json.Unmarshal(data, &rows)
-	keep := map[string]bool{}
+	keepID, keepName := map[string]bool{}, map[string]bool{}
 	for _, r := range rows {
-		keep[r.Name] = true
 		body := r.Body
 		if len(body) == 0 {
 			body = json.RawMessage(`{}`)
 		}
+		if s.derived(body) {
+			continue
+		}
+		keepName[r.Name] = true
+		if r.ID != "" {
+			keepID[r.ID] = true
+			if err := s.upsert(ctx, r.ID, r.Name, body, r.Enabled); err != nil {
+				return err
+			}
+			continue
+		}
 		cur, err := s.repo.GetByName(ctx, r.Name)
 		switch {
 		case err == nil:
+			keepID[cur.ID] = true
 			if _, err := s.repo.Update(ctx, cur.ID, r.Name, body, r.Enabled); err != nil {
 				return err
 			}
 		case db.IsNotFound(err):
-			if _, err := s.repo.Create(ctx, r.Name, body, r.Enabled); err != nil {
+			d, err := s.repo.Create(ctx, r.Name, body, r.Enabled)
+			if err != nil {
 				return err
 			}
+			keepID[d.ID] = true
 		default:
 			return err
 		}
@@ -139,13 +179,32 @@ func (s docSection) Import(ctx context.Context, data json.RawMessage, mode backu
 		return err
 	}
 	for _, d := range docs {
-		if !keep[d.Name] {
+		if !keepID[d.ID] && !s.derived(d.Body) {
 			if err := s.repo.Delete(ctx, d.ID); err != nil && !db.IsNotFound(err) {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// upsert writes a row with a preserved id. Update first, so the db layer's
+// body checks (size, secret keys) always run; a missing row is inserted.
+func (s docSection) upsert(ctx context.Context, id, name string, body json.RawMessage, enabled bool) error {
+	if _, err := s.repo.Update(ctx, id, name, body, enabled); err == nil || !db.IsNotFound(err) {
+		return err
+	}
+	if s.d == nil {
+		return contracts.Errf(contracts.ErrUnavailable, "backup: no database handle")
+	}
+	en := 0
+	if enabled {
+		en = 1
+	}
+	ts := db.EncodeTime(contracts.Now())
+	_, err := s.d.ExecContext(ctx, s.d.Rebind("INSERT INTO "+s.table+
+		" (id, name, body, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"), id, name, string(body), en, ts, ts)
+	return err
 }
 
 // settingsSection exports the key/value settings table.
@@ -240,7 +299,7 @@ func newBackupRegistry(d *db.DB) (*backup.Registry, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := reg.Register(docSection{name: name, repo: repo}); err != nil {
+		if err := reg.Register(docSection{name: name, table: table, repo: repo, d: d}); err != nil {
 			return nil, err
 		}
 	}
