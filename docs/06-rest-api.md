@@ -394,7 +394,7 @@ management session require a confirm-with-auto-revert step ([`09-host-agent-api.
 | `GET /storage/routing` · `PUT /storage/routing` | `{category: storage_target_id}` | `db` only local (05 §3). |
 | `GET /storage/usage` | per category & target bytes, quotas | |
 | `GET/PUT /retention-policies/{category}` · `GET /retention-policies` | `{max_age_days, max_bytes, rotate_bytes, purge_above_pct, min_keep, enabled}` | §68. `POST /retention-policies/run` → J (immediate purge, D for preview). |
-| `GET /backups` · `POST /backups` `{include_secrets, passphrase?, include_bookmarks, include_plugin_binaries}` → J · `GET /backups/{id}/download` · `DELETE` | | §70; `include_secrets:true` requires `passphrase` (≥ 12 chars). |
+| `GET /backups` · `POST /backups` `{include_bookmarks, sections?}` · `GET /backups/{id}/download` · `DELETE` | | §70. **Configuration only over REST:** `include_secrets`/`passphrase` are rejected (`400`, "secrets backup only via csdctl"); archives containing secrets are never downloadable or restorable through REST/MCP. |
 | `POST /backups/restore` | multipart file or `{backup_id}`, `passphrase?`, `sections?` → J · D | Dry run lists what would change. |
 | `POST /diagnostics-bundles` | `{from, to, sessions?, owner_keys?, events:true, bookmarks:true, pcap_ids?, syslog_listener_ids?, component_logs?:["app","broker"], redact:true}` → J (ZIP in `files/bundles/`) | §72. No broad system dump; `redact` cannot be disabled for console logs. |
 
@@ -532,3 +532,42 @@ ADR-006 is the contract; this API is shaped so that adding auth changes only the
    (§33 "do not invent an account system").
 6. 401/403 semantics: v1 never returns 401. Future auth returns `401` with `WWW-Authenticate`; `forbidden`
    (403) is already in the error vocabulary.
+
+## 10. Implemented surface (csd-app integration, 2026-11)
+
+This section is the authoritative map of what `csd-app` serves today. Where it differs from §5 the
+table below wins; §5 remains the design target for the remaining gaps (listed at the end). Every route
+goes through the shared chain: Principal resolution → body limit (1 MiB, uploads exempt) → idempotency
+(POST with `Idempotency-Key`; not on uploads) → `authz.Allow(principal, "<resource>.<verb>", id)`.
+State-changing requests need `X-CSD-Client` (ADR-026). Lists return `Page<T>` with `?limit=&cursor=`.
+
+| Group (package) | Routes (all under `/api/v1`) |
+|---|---|
+| core (`api`) | `GET /health` (`{status, version, components:[Health]}`), `GET /system/info`, `GET /openapi.yaml`, adapters (`GET`, `GET/PATCH {id}`, `POST {id}/identify`), `GET /usb/topology`, devices CRUD, groups CRUD, sessions (`GET/POST`, `GET/DELETE {id}`, `input`, `output`, `resize`, `tx-mode`, `config-lock` POST `{ttl?}`/PUT/DELETE + `force-release`/`force-takeover`, `settings`, `lines`, `break`, `logging`, `bookmarks` GET (`Page<Bookmark>`)/POST, `log` (`?client=web&client_id=` attributes browser downloads; audited as `session.log_downloaded`)), `WS /sessions/{id}/stream` |
+| workspaces (`api`) | `GET /workspaces` (`Page<{id,name,layout,updated_at}>`), `GET/PUT/DELETE /workspaces/{id}` (client-chosen id `[A-Za-z0-9._:-]{1,128}`, `layout` opaque ≤ 256 KiB) |
+| events (`events`, DB store `dbstore`) | `GET /events?since=&category=&min_severity=&...`, `GET /events/{id}`, `GET /events/stream` (SSE), `POST /events`. Event ids are `ev_<16 hex>` sequence ids. |
+| timeline | `GET /timeline`, `GET /timeline/kinds` |
+| triggers | `GET/POST /triggers`, `GET /triggers/actions`, `POST /triggers/test`, `GET/PUT/DELETE /triggers/{id}`, `POST /triggers/{id}/enable|disable|test` |
+| notifications | `GET/POST /notifications/targets`, `GET/PUT/DELETE /notifications/targets/{id}`, `POST …/{id}/test`, `GET/POST /notifications/routes`, `PUT/DELETE /notifications/routes/{id}`, `GET /notifications/deliveries` |
+| scripts | `GET/POST /scripts`, `GET /scripts/interpreters`, `GET /scripts/runs`, `GET /scripts/runs/{run}`, `POST /scripts/runs/{run}/cancel`, `GET/PUT/DELETE /scripts/{id}`, `POST /scripts/{id}/run` |
+| files, diff | `GET /files/categories|list|stat|download|checksum|text|trash`, `PUT /files/text` (If-Match etag), `PUT|POST /files/upload`, `POST /files/mkdir|move|rename`, `DELETE /files`, `POST /files/trash/{id}/restore`, `DELETE /files/trash`; `POST /diff` |
+| transfers | `GET/POST /transfers`, `GET/DELETE /transfers/{id}`; servers: `GET/POST /transfer/services`, `GET/DELETE /transfer/services/{name}`, `POST …/{name}/start|stop` |
+| storage | `GET /storage/targets|routes|health|retention`, `PUT /storage/retention`, `POST /storage/retention/run` (+ target CRUD / `PUT /storage/routes` for the Operations UI) |
+| config management | `GET /configs/captured[/{id}[/content]]`, `POST /configs/capture|preview|deploy`, `GET /configs/changes[/{id}]`, `GET /configs/jobs[/{id}]` |
+| plugins | `GET/POST /plugins`, `POST /plugins/inspect|install-from-git`, `GET/DELETE /plugins/{id}`, `GET /plugins/{id}/permissions`, `POST /plugins/{id}/approve|enable|disable|update|rollback` |
+| secrets (`adminapi`) | `GET /secrets` (metadata only), `POST /secrets` `{name, kind, value|value_b64, passphrase?}`, `GET/PUT/DELETE /secrets/{id}` (`?force=`), `GET /secrets/vault`, `POST /secrets/vault/rotate`; `seal`/`unseal` answer 503 (sealed mode not supported by the vault yet). **No route returns plaintext; MCP principals are refused.** |
+| backup, diagnostics (`adminapi`) | `GET/POST /backups`, `GET /backups/{id}/download`, `DELETE /backups/{id}`, `POST /backups/restore` (multipart or `{backup_id}`; `X-CSD-Dry-Run`); `GET/POST /diagnostics-bundles`, `GET /diagnostics-bundles/{name}/download` |
+| risk, approvals (`riskapi`) | `GET/POST /risk-rules`, `GET/PUT/PATCH/DELETE /risk-rules/{id}`, `POST /risk-rules/evaluate`; `GET/POST /redaction-rules`, `GET/PUT/PATCH/DELETE /redaction-rules/{id}`, `POST /redaction-rules/test`; `GET/POST /maintenance-windows`, `GET /maintenance-windows/active`, `GET/PUT/PATCH/DELETE /maintenance-windows/{id}`; `GET /approvals`, `GET /approvals/{id}`, `POST /approvals/{id}/approve|deny` (refused for MCP), `GET /approvals/stream` (SSE), `GET /approvals/pending-count?wait=&since_count=`. Every rule/window/redaction change calls the broker policy reload; failures are reported as `warning`. |
+| vendors (`vendorapi`) | `GET /vendors` (`Page<vendor.ProfileInfo>`), `GET /vendors/{id}`, `GET /vendors/{id}/highlight`, `GET /highlight/{id}`, `GET /cli/search?q=&vendor=&platform=&device_id=&limit=`, `POST /cli/complete` (alias `POST /autocomplete`), `POST /devices/{id}/fingerprint`; aliases `GET /vendor-profiles[/{id}]` |
+| inventory | `GET /devices/{id}/inventory`, `POST /devices/{id}/inventory/identify`, `PUT /devices/{id}/inventory/{field}`, `GET/PUT /devices/{id}/inventory/settings`, `GET /sessions/{id}/vendor` |
+| health dashboard | `GET /health/dashboard`, `GET /health/conditions`, `GET/PUT /health/thresholds` |
+| workflows, macros, schedules (`workflowapi`) | `GET/POST /workflows`, `POST /workflows/validate`, `GET /workflows/schema`, `GET/PUT/PATCH/DELETE /workflows/{id}`, `POST /workflows/{id}/validate|dry-run|run` (202 `{run_id}`; `X-CSD-Dry-Run: 1`), `GET /workflow-nodes`; `GET /runs?workflow_id=&state=`, `GET /runs/{id}`, `POST /runs/{id}/cancel`; `GET/POST /macros`, `GET/PUT/PATCH/DELETE /macros/{id}`, `POST /macros/{id}/run`, `GET /macro-runs[/{id}]`, `POST /macro-runs/{id}/cancel`; `GET/POST /schedules`, `POST /schedules/preview`, `GET/PUT/PATCH/DELETE /schedules/{id}`, `POST /schedules/{id}/enable|disable`, `GET /schedules/{id}/next?count=` |
+| network, services, captures (`netapi` → agent) | explicit 1:1 proxy of the agent netsvc API: `/network/interfaces[/{name}[/static|/dhcp|/link]]`, `/network/vlans`, `/network/transactions[/{id}[/confirm|/revert]]` (alias `/network/changes/...`; pending auto-revert responses pass through unchanged), `/network/tools/ping|traceroute|dns|tcp-test` (interface required; `?stream=1` NDJSON), `GET /network/tools/neighbors`, `/network/wifi/*`, `/services[...]` (ntp, nat, dnsmasq, wifiap, service-ap, syslog), `/pcap/limits|validate-filter|rings|files|captures` (alias `/captures`). The requester's address is forwarded as `X-CSD-Mgmt-Peers` (ADR-027). Console→PCAP: `GET /pcap/converters`, `POST /pcap/conversions` `{source:{text}|{session_id,from,to}|{file_path}, converter?, format?}` → file in `pcap/`. |
+| settings (`settingsapi`) | `GET/PUT /settings/listeners` (changes touching the serving listener → 202 `{change_id, requires_confirm, revert_at}`, auto-revert after 60 s unless `POST /settings/listeners/confirm {change_id}` arrives on a new address; `GET /settings/listeners/pending`; takes effect at next start), `POST /settings/tls/upload` (multipart cert+key; key stored in the vault), `GET/PUT /settings/acme`, `GET/PUT /settings/general`, `GET/PUT /adapters/{id}/serial-over-ip`, `GET/POST /profiles/ssh|telnet`, `GET/PUT/PATCH/DELETE /profiles/ssh|telnet/{id}` (secret refs only) |
+| operations (`opsapi`) | Operations UI routes (`/backup/sections|export|import`, `/diagnostics/sources|bundles`, `/system/services[...]`, `/system/reboot|shutdown`) — see the package doc comment |
+
+Remaining gaps against §5: no generic `/jobs` resource (long operations return their own job/run
+objects), no workflow versions endpoints, connection-profile `test`/`host-key/reset`, `POST /broadcasts`,
+`/search`, `/replay`, `/logs/export`, `/listeners` + `/certificates` resources (replaced by
+`/settings/*`), `/updates/*` (separate agent), syslog message API (proxied via `/services/syslog/*`),
+`If-Match` only on workflows and file text.
