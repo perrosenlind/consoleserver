@@ -58,7 +58,7 @@ func TestLoadErrors(t *testing.T) {
 
 func TestTextMarshalling(t *testing.T) {
 	b, _ := (2 * MiB).MarshalText()
-	if string(b) != "2MiB" || (2 * MiB).Bytes() != 2<<20 {
+	if string(b) != "2MiB" || (2*MiB).Bytes() != 2<<20 {
 		t.Fatal(string(b))
 	}
 	var s Size
