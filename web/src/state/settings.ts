@@ -18,6 +18,9 @@ export interface Settings {
   bindings: Bindings;
   breakDuration: string;
   confirmBroadcastPaste: boolean;
+  /** macOS: treat Option as Meta (sends ESC+key). Off by default so Option types
+   *  layout characters such as | @ [ ] { } \\ $ on Nordic/German keyboards. */
+  optionIsMeta: boolean;
 }
 
 export const SCROLLBACK_MIN = 100;
@@ -33,6 +36,7 @@ export const DEFAULT_SETTINGS: Settings = {
   bindings: mergeBindings(null),
   breakDuration: '250ms',
   confirmBroadcastPaste: true,
+  optionIsMeta: false,
 };
 
 const KEY = 'csd.settings';
@@ -54,6 +58,7 @@ export function parseSettings(v: unknown): Settings {
   s.bindings = mergeBindings(o.bindings);
   if (typeof o.breakDuration === 'string' && /^\d+(ms|s)$/.test(o.breakDuration)) s.breakDuration = o.breakDuration;
   if (typeof o.confirmBroadcastPaste === 'boolean') s.confirmBroadcastPaste = o.confirmBroadcastPaste;
+  if (typeof o.optionIsMeta === 'boolean') s.optionIsMeta = o.optionIsMeta;
   return s;
 }
 

@@ -156,7 +156,9 @@ export class TermController {
       fontFamily: 'ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace',
       fontSize: 13,
       convertEol: false,
-      macOptionIsMeta: true,
+      // Off by default: on macOS, Option produces layout characters (| @ [ ] { } \\ $
+      // on Swedish/Nordic/German keyboards). Opt-in via settings.optionIsMeta.
+      macOptionIsMeta: false,
       rightClickSelectsWord: false,
       theme: deps.theme?.(),
       ...opts,
@@ -471,6 +473,11 @@ export class TermController {
 
   setScrollback(n: number): void {
     this.term.options.scrollback = n;
+  }
+
+  /** macOS: Option as Meta (ESC+key) instead of producing layout characters. */
+  setOptionIsMeta(on: boolean): void {
+    this.term.options.macOptionIsMeta = on;
   }
 
   setFontSize(n: number): void {

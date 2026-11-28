@@ -154,7 +154,7 @@ export function ensureController(paneId: string, sessionId: string, deps: Contro
   if (existing && existing.sessionId === sessionId && !existing.isDisposed) return existing;
   existing?.dispose();
   const s = settings.value;
-  const c = new TermController(paneId, sessionId, deps, { scrollback: s.scrollback, fontSize: s.fontSize });
+  const c = new TermController(paneId, sessionId, deps, { scrollback: s.scrollback, fontSize: s.fontSize, macOptionIsMeta: s.optionIsMeta });
   c.setTimestampDisplay(s.showTimestamps, tsFormatter());
   controllers.set(paneId, c);
   registryVersion.value++;

@@ -228,8 +228,9 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
     if (!ctl) return;
     ctl.setScrollback(cfg.scrollback);
     ctl.setFontSize(cfg.fontSize);
+    ctl.setOptionIsMeta(cfg.optionIsMeta);
     ctl.setTimestampDisplay(ctl.showTimestamps.value, tsFormatter());
-  }, [ctl, cfg.scrollback, cfg.fontSize, cfg.timestampsMs, tz]);
+  }, [ctl, cfg.scrollback, cfg.fontSize, cfg.optionIsMeta, cfg.timestampsMs, tz]);
 
   const active = activePaneId.value === paneId || !!standalone;
   useEffect(() => {

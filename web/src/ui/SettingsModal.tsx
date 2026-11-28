@@ -122,6 +122,10 @@ export function SettingsModal() {
               <input type="checkbox" checked={draft.confirmBroadcastPaste} onChange={(e) => set('confirmBroadcastPaste', e.currentTarget.checked)} />
               Confirm multi-line paste while broadcasting
             </label>
+            <label class="check" title="When on, Option+key sends Esc+key (Meta) instead of the character your keyboard layout produces, e.g. Option+7 = | on Swedish layouts.">
+              <input type="checkbox" checked={draft.optionIsMeta} onChange={(e) => set('optionIsMeta', e.currentTarget.checked)} />
+              macOS: use Option as Meta key (off = Option types | @ [ ] etc.)
+            </label>
           </div>
         ) : (
           <div>
