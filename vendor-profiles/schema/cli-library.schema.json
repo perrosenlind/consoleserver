@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/perrosenlind/consoleserver/vendor-profiles/schema/cli-library.schema.json",
+  "title": "Offline CLI library (cli-library.yaml)",
+  "type": "object",
+  "required": ["commands"],
+  "additionalProperties": false,
+  "properties": {
+    "synonyms": {
+      "type": "object",
+      "description": "phrase -> equivalent phrases, used for query expansion",
+      "additionalProperties": {"type": "array", "items": {"type": "string", "minLength": 1}}
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["template", "description"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]*$"},
+          "template": {"type": "string", "minLength": 1, "description": "command with {param} placeholders"},
+          "description": {"type": "string", "minLength": 1},
+          "tags": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "keywords": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "mode": {"type": "string", "enum": ["exec", "config"]},
+          "risk": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+          "platforms": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"}}
+        }
+      }
+    }
+  }
+}

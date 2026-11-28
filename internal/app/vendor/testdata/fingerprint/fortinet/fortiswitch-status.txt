@@ -1,0 +1,14 @@
+FSW-LAB-A # get system status
+Version: FortiSwitch-148F-FPOE v7.2.5,build0453,230718 (GA)
+Security Level: Low
+DB Version: 1.00004
+Serial-Number: S148FF0000000001
+BIOS version: 04000004
+System Part-Number: P23409-03
+Burn in MAC: 00:00:5e:00:53:01
+Hostname: FSW-LAB-A
+Distribution: International
+Branch point: 453
+System time: Mon Mar 18 10:00:00 2024
+
+FSW-LAB-A #

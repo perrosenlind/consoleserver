@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/perrosenlind/consoleserver/vendor-profiles/schema/capture.schema.json",
+  "title": "Config capture/deploy procedures (capture.yaml)",
+  "type": "object",
+  "required": ["procedures"],
+  "additionalProperties": false,
+  "properties": {
+    "procedures": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "prompt", "capture_command", "deploy"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "platforms": {"type": "array", "items": {"$ref": "#/$defs/id"}},
+          "prompt": {"type": "string", "minLength": 1},
+          "paging_disable": {"$ref": "#/$defs/lines"},
+          "paging_restore": {"$ref": "#/$defs/lines"},
+          "capture_command": {"type": "string", "minLength": 1},
+          "start_marker": {"type": "string"},
+          "end_marker": {"type": "string"},
+          "include_markers": {"type": "boolean"},
+          "strip": {"$ref": "#/$defs/lines"},
+          "file_extension": {"type": "string", "pattern": "^\\.[a-z0-9]+$"},
+          "deploy": {
+            "type": "object",
+            "required": ["strategy"],
+            "additionalProperties": false,
+            "properties": {
+              "strategy": {"type": "string", "enum": ["paste-config-mode", "paste", "commit"]},
+              "mode": {"type": "string", "enum": ["merge", "replace"]},
+              "enter": {"$ref": "#/$defs/lines"},
+              "load": {"$ref": "#/$defs/lines"},
+              "load_end": {"$ref": "#/$defs/lines"},
+              "validate": {"$ref": "#/$defs/lines"},
+              "commit": {"$ref": "#/$defs/lines"},
+              "exit": {"$ref": "#/$defs/lines"},
+              "save": {"$ref": "#/$defs/lines"},
+              "rollback": {"$ref": "#/$defs/lines"},
+              "line_delay_ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+              "config_prompt": {"type": "string"},
+              "error_patterns": {"$ref": "#/$defs/lines"},
+              "verify_prompts": {"$ref": "#/$defs/lines"},
+              "confirm": {"type": "object", "additionalProperties": {"type": "string"}}
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "maxLength": 64},
+    "lines": {"type": "array", "items": {"type": "string"}}
+  }
+}

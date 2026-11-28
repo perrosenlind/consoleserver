@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/perrosenlind/consoleserver/vendor-profiles/schema/highlight.schema.json",
+  "title": "Terminal highlight rules (highlight.yaml)",
+  "type": "object",
+  "required": ["rules"],
+  "additionalProperties": false,
+  "properties": {
+    "rules": {"type": "array", "items": {"$ref": "#/$defs/rule"}}
+  },
+  "$defs": {
+    "rule": {
+      "type": "object",
+      "required": ["class", "pattern"],
+      "additionalProperties": false,
+      "properties": {
+        "class": {"type": "string", "enum": ["prompt", "error", "warning", "interface", "ip", "mac", "keyword", "success", "comment", "string", "number"]},
+        "pattern": {"type": "string", "minLength": 1, "description": "regex valid in both RE2 and JavaScript; no inline flags or named groups"},
+        "flags": {"type": "string", "pattern": "^i?$"}
+      }
+    }
+  }
+}

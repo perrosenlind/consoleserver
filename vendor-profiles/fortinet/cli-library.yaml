@@ -1,0 +1,73 @@
+synonyms:
+  packet capture: [diagnose sniffer, sniffer packet]
+  flow debug: [debug flow, trace packet, policy lookup, why is traffic dropped]
+  session table: [diagnose sys session]
+  ha status: [cluster status, fgcp]
+commands:
+  # --- status / inventory ---
+  - {template: 'get system status', description: 'Firmware version, serial number, hostname, operation mode and HA mode', tags: [version, system status, serial number, hostname], keywords: [firmware, uptime, inventory]}
+  - {template: 'get system performance status', description: 'CPU, memory, sessions and uptime summary', tags: [cpu, memory, performance, uptime], keywords: [load, utilization]}
+  - {template: 'diagnose hardware sysinfo memory', description: 'Detailed memory usage', tags: [memory], keywords: [ram], platforms: [fortigate]}
+  - {template: 'get hardware status', description: 'Hardware model, CPU, memory and disk details', tags: [hardware, model], keywords: [inventory], platforms: [fortigate]}
+  - {template: 'diagnose sys top {seconds} {lines}', description: 'Top processes by CPU usage', tags: [cpu, processes, top], keywords: [load, utilization], platforms: [fortigate, fortiswitch]}
+  - {template: 'execute date', description: 'Show the system date', tags: [time, clock, date]}
+  - {template: 'diagnose sys ntp status', description: 'NTP synchronization status', tags: [ntp, time sync], platforms: [fortigate]}
+  - {template: 'diagnose debug crashlog read', description: 'Read the crash log', tags: [crash, crashlog, logs], platforms: [fortigate]}
+  # --- configuration ---
+  - {template: 'show full-configuration', description: 'Show the complete running configuration including defaults', tags: [running config, full configuration, backup], keywords: [show run]}
+  - {template: 'show', description: 'Show the configuration of the current context (non-default values)', tags: [running config, configuration]}
+  - {template: 'show system interface {name}', description: 'Show the configuration of an interface', tags: [interface config], platforms: [fortigate]}
+  - {template: 'config system interface', description: 'Enter interface configuration', mode: config, tags: [configure interface], keywords: [ip address, alias], platforms: [fortigate]}
+  - {template: 'config firewall policy', description: 'Enter firewall policy configuration', mode: config, tags: [firewall policy, rules, configure policy], platforms: [fortigate]}
+  - {template: 'config system global', description: 'Enter global system settings (hostname, admin timeout)', mode: config, tags: [global settings, hostname]}
+  - {template: 'set hostname {hostname}', description: 'Set the device hostname (inside config system global)', mode: config, tags: [hostname, set hostname]}
+  - {template: 'execute backup config tftp {filename} {server}', description: 'Back up the configuration to a TFTP server', tags: [backup config, tftp, save config], risk: medium}
+  - {template: 'execute cfg save', description: 'Save configuration when cfg-save is set to manual', tags: [save config], risk: medium, platforms: [fortigate]}
+  - {template: 'execute revision list config', description: 'List saved configuration revisions', tags: [config revisions, history], platforms: [fortigate]}
+  # --- interfaces ---
+  - {template: 'get system interface physical', description: 'Physical interface status, speed and duplex', tags: [interface status, link status], keywords: [speed, duplex, up down], platforms: [fortigate]}
+  - {template: 'diagnose hardware deviceinfo nic {interface}', description: 'NIC details and error counters for an interface', tags: [interface errors, nic counters], keywords: [crc, drops, rx errors], platforms: [fortigate]}
+  - {template: 'diagnose netlink interface list {interface}', description: 'Kernel interface statistics', tags: [interface counters, interface errors], platforms: [fortigate]}
+  - {template: 'diagnose switch physical-ports summary', description: 'FortiSwitch port status summary', tags: [interface status, ports], platforms: [fortiswitch]}
+  - {template: 'diagnose switch physical-ports stats list {port}', description: 'FortiSwitch port counters and errors', tags: [interface errors, port counters], platforms: [fortiswitch]}
+  - {template: 'get switch lldp neighbors-summary', description: 'LLDP neighbors on FortiSwitch ports', tags: [lldp neighbors, neighbors], platforms: [fortiswitch]}
+  - {template: 'diagnose switch mac-address list', description: 'FortiSwitch MAC address table', tags: [mac table, mac address], platforms: [fortiswitch]}
+  # --- routing ---
+  - {template: 'get router info routing-table all', description: 'Show the full routing table', tags: [routing table, routes], platforms: [fortigate]}
+  - {template: 'get router info routing-table details {prefix}', description: 'Route lookup for a prefix', tags: [route lookup, routing table], platforms: [fortigate]}
+  - {template: 'get router info bgp summary', description: 'BGP neighbor summary', tags: [bgp summary, bgp neighbors], platforms: [fortigate]}
+  - {template: 'get router info bgp neighbors {neighbor_ip}', description: 'Detailed BGP neighbor state', tags: [bgp neighbors, bgp peer], platforms: [fortigate]}
+  - {template: 'get router info ospf neighbor', description: 'OSPF neighbor list', tags: [ospf neighbors, neighbors], platforms: [fortigate]}
+  - {template: 'get system arp', description: 'ARP table', tags: [arp, arp table], platforms: [fortigate]}
+  # --- troubleshooting ---
+  - {template: 'diagnose sniffer packet {interface} ''{filter}'' {verbose} {count} {timestamp}', description: 'Packet capture on an interface with a BPF-style filter (verbose 4-6 includes headers/payload)', tags: [packet capture, sniffer, tcpdump], keywords: [capture traffic, pcap, trace packets]}
+  - {template: 'diagnose debug flow filter addr {ip}', description: 'Restrict flow debug to an address', tags: [flow debug, debug filter], keywords: [trace packet], platforms: [fortigate]}
+  - {template: 'diagnose debug flow trace start {count}', description: 'Start tracing packets through the policy/routing engine', tags: [flow debug, trace packet, policy lookup], platforms: [fortigate]}
+  - {template: 'diagnose debug enable', description: 'Enable debug output to the console', tags: [debug, flow debug], platforms: [fortigate, fortiswitch]}
+  - {template: 'diagnose debug disable', description: 'Disable debug output', tags: [debug, stop debug], platforms: [fortigate, fortiswitch]}
+  - {template: 'diagnose debug reset', description: 'Reset all debug filters and levels', tags: [debug, reset debug], platforms: [fortigate, fortiswitch]}
+  - {template: 'diagnose sys session filter dst {ip}', description: 'Filter the session table by destination', tags: [sessions, session filter], platforms: [fortigate]}
+  - {template: 'diagnose sys session list', description: 'List sessions matching the session filter', tags: [sessions, session table, connections], platforms: [fortigate]}
+  - {template: 'diagnose sys session clear', description: 'Clear sessions matching the filter (all sessions if no filter!)', tags: [clear sessions], risk: high, platforms: [fortigate]}
+  - {template: 'execute ping {host}', description: 'Ping a host', tags: [ping, reachability]}
+  - {template: 'execute ping-options source {ip}', description: 'Set the source address for execute ping', tags: [ping source], platforms: [fortigate]}
+  - {template: 'execute traceroute {host}', description: 'Traceroute to a host', tags: [traceroute]}
+  - {template: 'execute log display', description: 'Display log entries matching the log filter', tags: [logs, event log], platforms: [fortigate]}
+  - {template: 'diagnose vpn ike gateway list', description: 'IPsec phase 1 (IKE) gateway status', tags: [vpn, ipsec, ike, phase1], platforms: [fortigate]}
+  - {template: 'diagnose vpn tunnel list', description: 'IPsec phase 2 tunnel SAs and counters', tags: [vpn, ipsec tunnel, phase2], platforms: [fortigate]}
+  - {template: 'get vpn ipsec tunnel summary', description: 'Summary of IPsec tunnels and their state', tags: [vpn, ipsec, tunnel status], platforms: [fortigate]}
+  # --- HA ---
+  - {template: 'get system ha status', description: 'HA cluster status and member roles', tags: [ha status, high availability, cluster], platforms: [fortigate]}
+  - {template: 'diagnose sys ha checksum cluster', description: 'Compare configuration checksums across HA members', tags: [ha sync, ha checksum, cluster], platforms: [fortigate]}
+  - {template: 'execute ha manage {member_index} {admin_user}', description: 'Connect to another HA cluster member', tags: [ha, cluster member], platforms: [fortigate]}
+  # --- FortiAP ---
+  - {template: 'cfg -s', description: 'Show FortiAP local configuration variables', tags: [running config, ap config], platforms: [fortiap]}
+  - {template: 'cw_diag -c wtp-cfg', description: 'Show the configuration received from the wireless controller', tags: [wireless, controller], platforms: [fortiap]}
+  - {template: 'cw_diag -c sta', description: 'List associated wireless clients', tags: [wireless clients, stations], platforms: [fortiap]}
+  # --- system / destructive ---
+  - {template: 'execute reboot', description: 'Reboot the device', tags: [reboot, restart], risk: high}
+  - {template: 'execute shutdown', description: 'Shut down the device', tags: [shutdown, power off], risk: high, platforms: [fortigate, fortiswitch]}
+  - {template: 'execute factoryreset', description: 'Reset to factory defaults (erases configuration)', tags: [factory reset, erase config], risk: critical}
+  - {template: 'execute restore config tftp {filename} {server}', description: 'Restore a configuration from TFTP (reboots)', tags: [restore config], risk: high}
+  - {template: 'execute restore image tftp {filename} {server}', description: 'Upgrade firmware from TFTP (reboots)', tags: [firmware upgrade, restore image], risk: critical}
+  - {template: 'execute formatlogdisk', description: 'Format the log disk (erases logs, reboots)', tags: [format disk, erase logs], risk: critical, platforms: [fortigate]}

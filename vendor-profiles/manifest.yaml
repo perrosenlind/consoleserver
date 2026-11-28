@@ -1,0 +1,5 @@
+# Built-in profile set manifest. Runtime update bundles (signed) use the same
+# format plus `files: {<relative path>: <sha256 hex>}` and a manifest.sig.
+schema_version: 1
+version: "1.0.0"
+description: Built-in vendor profiles shipped with consoleserver

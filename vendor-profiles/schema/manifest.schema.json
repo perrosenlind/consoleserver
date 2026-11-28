@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/perrosenlind/consoleserver/vendor-profiles/schema/manifest.schema.json",
+  "title": "Profile set manifest (manifest.yaml)",
+  "type": "object",
+  "required": ["schema_version", "version"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"type": "integer", "minimum": 1, "maximum": 1},
+    "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"},
+    "description": {"type": "string"},
+    "files": {
+      "type": "object",
+      "description": "relative path -> lowercase hex sha256; required for signed update bundles",
+      "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    }
+  }
+}

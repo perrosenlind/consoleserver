@@ -1,0 +1,2 @@
+{"vendor": "fortinet", "platform": "fortiap", "min_confidence": 0.9,
+ "fields": {"hostname": "FAP-LAB-A", "model": "FortiAP-231F", "serial": "FP231F0000000001", "version": "7.2.3"}}

@@ -1,0 +1,2 @@
+{"vendor": "fortinet", "platform": "fortigate", "min_confidence": 0.9,
+ "fields": {"hostname": "FGT-LAB-A", "model": "FortiGate-60F", "serial": "FGT60F0000000001", "version": "7.2.8", "ha_role": "primary"}}

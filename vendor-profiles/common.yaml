@@ -1,0 +1,51 @@
+# Cross-vendor data: search synonyms (symmetric, phrase -> equivalents) and
+# highlight rules appended after every vendor's own rules.
+synonyms:
+  packet capture: [sniffer, tcpdump, pcap, capture traffic, monitor capture, packet trace]
+  neighbors: [peers, neighbours, adjacency]
+  neighbor: [peer, neighbour]
+  interface errors: [crc, input errors, counters, drops]
+  errors: [counters, crc, drops]
+  reboot: [reload, restart, reset]
+  reload: [reboot]
+  running config: [configuration, show run, full configuration]
+  config: [configuration]
+  save config: [write memory, copy running startup, commit]
+  routing table: [routes, rib, fib]
+  route: [routing]
+  arp: [arp table, ip neighbors, mac address]
+  mac table: [mac address table, fdb, forwarding database, bridge table]
+  vlan: [vlans, bridge domain]
+  high availability: [ha, cluster, failover, redundancy, vrrp]
+  ha: [cluster, failover, high availability]
+  cpu: [processes, load, utilization]
+  memory: [ram, mem]
+  version: [firmware, software, release, os]
+  uptime: [version, system status]
+  logs: [log, syslog, logging, events]
+  debug: [trace, diagnose]
+  ping: [reachability, connectivity, icmp]
+  traceroute: [trace route, path]
+  ospf: [ospf neighbor, link state]
+  bgp: [border gateway]
+  vpn: [ipsec, tunnel, ike]
+  lldp: [cdp, discovery, neighbor discovery]
+  spanning tree: [stp, rstp, mstp]
+  link aggregation: [lacp, port channel, lag, trunk, aggregate, etherchannel, bond]
+  sessions: [connections, conntrack, session table]
+  serial number: [serial, inventory, hardware]
+  transceiver: [sfp, optics, xcvr, dom]
+  power: [psu, power supply]
+  environment: [temperature, fans, sensors, power]
+  factory reset: [factoryreset, erase, zeroize, reset default]
+  ntp: [time, clock]
+highlight:
+  rules:
+    - {class: error, pattern: '\b(error|failed|failure|invalid|denied|unreachable|timeout|timed out|unknown command|incomplete command|ambiguous command|syntax error|not found)\b', flags: i}
+    - {class: warning, pattern: '\b(warning|warn|down|disabled|err-disabled|blocked|shutdown|inactive|degraded|deprecated)\b', flags: i}
+    - {class: success, pattern: '\b(up|enabled|active|established|connected|ok|success|forwarding|full)\b', flags: i}
+    - {class: mac, pattern: '\b([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b'}
+    - {class: mac, pattern: '\b[0-9a-fA-F]{4}\.[0-9a-fA-F]{4}\.[0-9a-fA-F]{4}\b'}
+    - {class: ip, pattern: '\b(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(\/[0-9]{1,2})?\b'}
+    - {class: ip, pattern: '\b([0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}(\/[0-9]{1,3})?\b'}
+    - {class: string, pattern: '"[^"\n]*"'}

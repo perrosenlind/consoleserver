@@ -1,0 +1,12 @@
+FAP-LAB-A # get system status
+Version: FortiAP-231F v7.2.3,build0326,230321 (GA)
+Serial-Number: FP231F0000000001
+BIOS version: 04000003
+Part Number: P24529-01
+Region Code: E
+Base MAC: 00:00:5e:00:53:20
+Hostname: FAP-LAB-A
+Branch point: 326
+Release Version Information: GA
+
+FAP-LAB-A #

@@ -1,0 +1,56 @@
+# Default risk rules (scope vendor:fortinet). Patterns are matched against
+# each line sent to the device. match/nomatch are self-tests run at load.
+risk:
+  - id: factory-reset
+    name: Factory reset
+    pattern: '^\s*exec(ute)?\s+factoryreset(2)?\b'
+    action: block
+    match: [execute factoryreset, '  exec factoryreset', execute factoryreset2]
+    nomatch: [show system status, '# execute factoryreset is dangerous', diagnose sys ha status]
+  - id: reboot
+    name: Reboot or shutdown
+    pattern: '^\s*exec(ute)?\s+(reboot|shutdown)\b'
+    action: approval
+    match: [execute reboot, exec shutdown]
+    nomatch: [diagnose debug crashlog read, show system reboot-history, get system status]
+  - id: format-disk
+    name: Format disk
+    pattern: '^\s*exec(ute)?\s+(formatlogdisk|disk\s+format)\b'
+    action: block
+    match: [execute formatlogdisk, execute disk format 16]
+    nomatch: [execute disk list]
+  - id: restore
+    name: Restore configuration or firmware image
+    pattern: '^\s*exec(ute)?\s+restore\s+(config|image|src-vis|ips|av)\b'
+    action: approval
+    match: [execute restore config tftp fgt.conf 192.0.2.10, execute restore image tftp FGT_60F.out 192.0.2.10]
+    nomatch: [execute backup config tftp fgt.conf 192.0.2.10]
+  - id: session-clear
+    name: Clear session table
+    pattern: '^\s*diag(nose)?\s+sys(tem)?\s+session\s+clear\b'
+    action: approval
+    match: [diagnose sys session clear, diag sys session clear]
+    nomatch: [diagnose sys session list, diagnose sys session filter clear]
+  - id: purge
+    name: Purge configuration table
+    pattern: '^\s*purge\s*$'
+    action: approval
+    match: [purge, '   purge']
+    nomatch: [show purge-log, set purge-interval 10]
+  - id: ha-disconnect
+    name: HA disconnect / failover
+    pattern: '^\s*exec(ute)?\s+ha\s+(disconnect|failover\s+set)\b'
+    action: approval
+    match: [execute ha disconnect 1 port5, execute ha failover set 1]
+    nomatch: [execute ha manage 1 admin, get system ha status]
+redaction:
+  - id: set-password
+    name: FortiOS password / secret settings
+    pattern: '\bset\s+(?:password|passwd|psksecret|secret|key|auth-pwd|priv-pwd|passphrase|sae-password|private-key|radius-secret)\s+(?:ENC\s+)?("[^"]*"|\S+)'
+    match: ['set password ENC SH2aBcDeF0000', 'set psksecret "my secret"', 'set passwd s3cr3t', 'set secret ENC abc', 'set key 0123456789abcdef']
+    nomatch: [set passwd-policy enable, set hostname FGT-LAB-A, set keepalive enable]
+  - id: snmpv3-key
+    name: SNMPv3 auth/priv keys
+    pattern: '\bset\s+(?:auth-pwd|priv-pwd)\s+(?:ENC\s+)?("[^"]*"|\S+)'
+    match: ['set auth-pwd ENC Zm9vYmFy', 'set priv-pwd "lab-priv"']
+    nomatch: [set auth-proto sha256]
