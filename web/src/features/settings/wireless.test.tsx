@@ -20,6 +20,7 @@ import {
   txnOf,
   validateAp,
   validateProfile,
+  roamingServeUi,
   validateRoaming,
   wouldConnect,
   type ApProfile,
@@ -373,6 +374,11 @@ describe('Wireless tab', () => {
     expect(within(card).getByText(/connected as client/)).toBeTruthy();
     expect((within(card).getByLabelText('Enable fallback access point') as HTMLInputElement).checked).toBe(false);
     fireEvent.click(within(card).getByLabelText('Enable fallback access point'));
+    // serving the UI on the AP is an explicit, separate opt-in (default off)
+    const serve = within(card).getByLabelText('Serve the web UI/API on the fallback AP') as HTMLInputElement;
+    expect(serve.checked).toBe(false);
+    expect(within(card).queryByText(/web UI will also listen on the fallback AP address/)).toBeNull();
+    fireEvent.click(serve);
     expect(within(card).getByText(/web UI will also listen on the fallback AP address/)).toBeTruthy();
     expect(within(card).getByText(/supports AP and client at the same time/)).toBeTruthy();
     fireEvent.input(within(card).getByLabelText('Fallback timeout'), { target: { value: '10' } });
@@ -380,7 +386,16 @@ describe('Wireless tab', () => {
     fireEvent.input(within(card).getByLabelText('Fallback timeout'), { target: { value: '180' } });
     fireEvent.input(within(card).getByLabelText('Retry interval'), { target: { value: '600' } });
     fireEvent.click(within(card).getByText('Save fallback'));
-    await waitFor(() => expect(wifiState().roaming.fallback).toMatchObject({ enabled: true, ap_profile_id: 'ap-1', timeout_s: 180, retry_interval_s: 600 }));
+    await waitFor(() => expect(wifiState().roaming.fallback).toMatchObject({ enabled: true, ap_profile_id: 'ap-1', timeout_s: 180, retry_interval_s: 600, serve_ui: true }));
+    expect(wifiState().roaming).toMatchObject({ serve_ui: true });
+  });
+
+  it('roamingServeUi reads either place and defaults to false', () => {
+    const fb = { enabled: true, timeout_s: 60, retry_interval_s: 60 };
+    expect(roamingServeUi({ fallback: fb })).toBe(false);
+    expect(roamingServeUi({ fallback: fb, serve_ui: true })).toBe(true);
+    expect(roamingServeUi({ fallback: { ...fb, serve_ui: false }, serve_ui: true })).toBe(false);
+    expect(roamingServeUi({ fallback: { ...fb, serve_ui: true } })).toBe(true);
   });
 });
 

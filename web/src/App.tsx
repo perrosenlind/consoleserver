@@ -17,14 +17,22 @@ import { DevicesView } from './views/DevicesView';
 import { EventsView } from './views/EventsView';
 import { HealthView } from './views/HealthView';
 import { Placeholder, SettingsView } from './views/Placeholder';
-import { resolveViewId, VIEWS, viewById } from './views/registry';
-import { featureAvailable, FeatureView } from './views/FeatureView';
+import { resolveViewId, VIEW_PROPS, VIEWS, viewById } from './views/registry';
+import { featureAvailable, FeatureView, LazySlot } from './views/FeatureView';
 import { SessionsView } from './views/SessionsView';
 import { UsbView } from './views/UsbView';
 import { WorkspacesView } from './views/WorkspacesView';
 import { formatCombo } from './shortcuts/shortcuts';
 
 export const REFRESH_MS = 5000;
+
+/** Shell widgets from feature modules (lazy; absent modules render nothing). Paths are relative to views/FeatureView.tsx. */
+export const APPROVAL_BADGE = '../features/policy/ApprovalBadge.tsx';
+export const PENDING_BANNER = '../features/settings/pending.tsx';
+
+export function openApprovals(): void {
+  currentView.value = 'approvals';
+}
 
 /** Global shortcut handler (capture phase so it works over inputs too). */
 export function onGlobalKey(e: KeyboardEvent): void {
@@ -84,6 +92,7 @@ function TopBar() {
         <kbd>{formatCombo(settings.value.bindings.palette)}</kbd>
       </button>
       <span class="spacer" />
+      <LazySlot path={APPROVAL_BADGE} name="ApprovalBadge" props={{ onOpen: openApprovals }} />
       {backendOnline.value === false && (
         <span class="badge badge-err" title={loadError.value ?? ''}>
           API offline
@@ -145,11 +154,10 @@ function MainView() {
       return <UsbView />;
     case 'health':
       return <HealthView />;
-    case 'settings':
-      return <SettingsView />;
     default: {
       const v = viewById(id);
-      if (v?.feature) return <FeatureView view={v} />;
+      // key: an alias with props (approvals → policy, approvals tab) remounts the page.
+      if (v?.feature) return <FeatureView key={id} view={v} props={VIEW_PROPS[id]} fallback={v.id === 'settings' ? <SettingsView /> : undefined} />;
       return v ? <Placeholder view={v} /> : <Placeholder view={{ id, label: id, icon: 'info', section: 'later' }} />;
     }
   }
@@ -168,7 +176,7 @@ export function App() {
   // Hash routing for views (survives reload, deep-linkable).
   useEffect(() => {
     const fromHash = () => {
-      const v = resolveViewId(location.hash.replace(/^#\/?/, ''));
+      const v = location.hash.replace(/^#\/?/, '');
       if (v && viewById(v)) currentView.value = v;
     };
     fromHash();
@@ -187,6 +195,8 @@ export function App() {
       <div class="main">
         <TopBar />
         <BroadcastBanner />
+        {/* Pending auto-revert changes (listeners/network): shown on every view, re-checked on navigation. */}
+        <LazySlot key={resolveViewId(currentView.value)} path={PENDING_BANNER} name="PendingChangesBanner" />
         <div class="content">
           <div class={`term-area${term ? '' : ' hidden'}`}>
             <Workspace />

@@ -64,8 +64,8 @@ src/
   views/        Adapters, USB topology, Devices & Groups, Sessions, Workspaces, Events, Health,
                 registry.ts (sidebar + hash aliases), FeatureView.tsx (lazy feature mount),
                 Placeholder.tsx (later milestones, e.g. Captures)
-  features/     feature pages built separately: configs, files, network, ops (present),
-                workflow-editor, policy (not yet). Each `features/<name>/index.tsx`
+  features/     feature pages built separately: configs, files, network, ops, policy,
+                settings (present), workflow-editor (not yet). Each `features/<name>/index.tsx`
                 default-exports its page; FeatureView finds them with `import.meta.glob`, so a
                 missing page shows a placeholder and each present one is its own lazy chunk.
                 `features/terminal-plus` is a library for terminal panes (index.ts), not a page
@@ -99,10 +99,14 @@ mock/           dev-only fake backend (Vite plugin)
   successful list. The server list is authoritative; cached entries deleted on the server
   are pruned. The live auto-saved layout stays per-browser (never sent to the server).
 - **Feature routes.** View ids are the feature names (`#/files`, `#/network`, `#/ops`, …).
-  `approvals` (the id features link to) renders Operations, since no feature has a standalone
-  approvals queue yet; `#/macros` and `#/workflows` map to `workflow-editor`.
+  `approvals` (`#/approvals`, the id features link to) renders the Policy page on its Approvals
+  tab (`VIEW_PROPS` passes `initialTab`). `settings` renders the Settings feature, falling back to
+  the built-in page when the module is absent. `#/macros` and `#/workflows` map to `workflow-editor`.
+- **Shell widgets.** `<ApprovalBadge/>` (top bar) and `<PendingChangesBanner/>` (under the
+  broadcast banner, on every view) load lazily from their own files via `LazySlot`. The banner is
+  re-checked on every navigation, so it also appears after reloading on a new listener address.
 - **Mock mode** also mounts the feature mocks: `networkMock()` and `filesMockPlugin()` before
-  `mockBackend()` in `vite.config.ts`, and `opsMiddleware()` plus `terminalPlusMock()` inside it.
+  `mockBackend()` in `vite.config.ts`, and `opsMiddleware()`, `terminalPlusMock()`, `createSettingsMock()` and `createPolicyMock()` inside it.
 - **2xx bodies with `error`.** Only `{"error":…}` on its own, or a 202 `approval_required`, is
   treated as an error. A resource that has an `error` field (a failed job or run) is data.
 - **Layout.** The layout is saved to localStorage, debounced. Each pane remembers its session

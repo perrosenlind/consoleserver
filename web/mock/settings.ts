@@ -285,7 +285,7 @@ export function createWifiMock(now: () => number = Date.now) {
   let aps: Json[] = [
     { id: 'ap-1', name: 'Rescue AP', interface: 'wlan1', ssid: 'csd-rescue', security: 'wpa2-psk', has_passphrase: true, channel: 6, band: '2.4GHz', hidden: false, address_cidr: '192.0.2.1/24', active: false },
   ];
-  let roaming: Json = { fallback: { enabled: false, ap_profile_id: 'ap-1', timeout_s: 120, retry_interval_s: 300 } };
+  let roaming: Json = { fallback: { enabled: false, ap_profile_id: 'ap-1', timeout_s: 120, retry_interval_s: 300, serve_ui: false }, serve_ui: false };
   const txns = new Map<string, { id: string; expires_at: string; interface?: string; snapshot: { profiles: WifiProfileM[]; aps: Json[] } }>();
   const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
   const mgmt = () => profiles.find((p) => p.is_management && p.active);
@@ -416,7 +416,10 @@ export function createWifiMock(now: () => number = Date.now) {
           const ap = aps.find((x) => x.id === f.ap_profile_id);
           if (!ap || !ap.has_passphrase) return err(400, 'invalid_argument', 'fallback AP profile with a passphrase required');
         }
-        roaming = { fallback: { ...(roaming.fallback as Json), ...f } };
+        const fb = { ...(roaming.fallback as Json), ...f };
+        // serve_ui may arrive top-level and/or nested; nested wins, default false.
+        const serve_ui = typeof f.serve_ui === 'boolean' ? f.serve_ui : b.serve_ui === true;
+        roaming = { fallback: { ...fb, serve_ui }, serve_ui };
         return { status: 200, body: roaming };
       }
       return undefined;

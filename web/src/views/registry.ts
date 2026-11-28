@@ -3,7 +3,7 @@
 // exists its entry renders a placeholder. (src/features/terminal-plus is a
 // library mounted into terminal panes, not a page, so it has no entry.)
 
-export const FEATURE_NAMES = ['workflow-editor', 'network', 'files', 'configs', 'ops', 'policy'] as const;
+export const FEATURE_NAMES = ['workflow-editor', 'network', 'files', 'configs', 'ops', 'policy', 'settings'] as const;
 export type FeatureName = (typeof FEATURE_NAMES)[number];
 
 export interface ViewDef {
@@ -32,20 +32,25 @@ export const VIEWS: ViewDef[] = [
   { id: 'events', label: 'Events', icon: 'pulse', section: 'system' },
   { id: 'health', label: 'Health', icon: 'info', section: 'system' },
   { id: 'ops', label: 'Operations', icon: 'bolt', section: 'system', feature: 'ops', blurb: 'Health, storage, backup, diagnostics, updates, plugins and system services.' },
-  { id: 'policy', label: 'Policy', icon: 'lock', section: 'system', feature: 'policy', blurb: 'Risk, redaction and access rules (§21, §43).' },
-  { id: 'settings', label: 'Settings', icon: 'sliders', section: 'system' },
+  { id: 'policy', label: 'Policy & Automation', icon: 'lock', section: 'system', feature: 'policy', blurb: 'Approvals, risk rules, maintenance windows, redaction, triggers, notifications, scripts (§21, §43–44).' },
+  { id: 'settings', label: 'Settings', icon: 'sliders', section: 'system', feature: 'settings', blurb: 'Listeners/HTTPS, Serial-over-IP, profiles, wireless, secrets.' },
   { id: 'captures', label: 'Captures', icon: 'capture', section: 'later', milestone: 'M4', blurb: 'Packet capture and console-output-to-PCAP conversion (§55–56).' },
 ];
 
 /**
  * Alternative view ids → the view that renders them. `approvals` is the id
- * features link to (currentView.value = 'approvals'); no feature renders a
- * standalone approvals queue yet, so it lands on Operations.
+ * features link to (currentView.value = 'approvals', #/approvals); it renders
+ * the Policy page on its Approvals tab (see VIEW_PROPS).
  */
 export const VIEW_ALIASES: Record<string, string> = {
-  approvals: 'ops',
+  approvals: 'policy',
   macros: 'workflow-editor',
   workflows: 'workflow-editor',
+};
+
+/** Props passed to a feature page when opened through a given id (deep links). */
+export const VIEW_PROPS: Record<string, Record<string, unknown>> = {
+  approvals: { initialTab: 'approvals' },
 };
 
 export function resolveViewId(id: string): string {

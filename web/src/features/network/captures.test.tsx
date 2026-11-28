@@ -68,11 +68,11 @@ describe('pure helpers', () => {
 describe('captures', () => {
   it('shows quota meters, validates filters server-side and starts a capture', async () => {
     let list: Capture[] = [];
-    h.be.on('GET', '/captures/limits', () => LIMITS);
-    h.be.on('GET', '/captures/captures', () => ({ items: list }));
-    h.be.on('GET', '/captures/rings', () => ({ items: [] }));
-    h.be.on('POST', '/captures/validate-filter', (b) => ((b as { filter: string }).filter.includes('bogus') ? { status: 400, body: { error: { code: 'invalid_argument', message: 'syntax error in filter expression' } } } : { valid: true, program: '(000) ret #262144' }));
-    h.be.on('POST', '/captures/captures', (b) => ((list = [cap({ spec: { ...(b as object), id: 'c9' } as Capture['spec'], bytes: 0 })]), { status: 201, body: list[0] }));
+    h.be.on('GET', '/pcap/limits', () => LIMITS);
+    h.be.on('GET', '/pcap/captures', () => ({ items: list }));
+    h.be.on('GET', '/pcap/rings', () => ({ items: [] }));
+    h.be.on('POST', '/pcap/validate-filter', (b) => ((b as { filter: string }).filter.includes('bogus') ? { status: 400, body: { error: { code: 'invalid_argument', message: 'syntax error in filter expression' } } } : { valid: true, program: '(000) ret #262144' }));
+    h.be.on('POST', '/pcap/captures', (b) => ((list = [cap({ spec: { ...(b as object), id: 'c9' } as Capture['spec'], bytes: 0 })]), { status: 201, body: list[0] }));
     withHost(<CapturesTab />);
     await screen.findByText('1 / 2');
     expect(screen.getByRole('meter', { name: 'Ring disk quota' })).toBeTruthy();
@@ -85,7 +85,7 @@ describe('captures', () => {
     expect(start.disabled).toBe(true);
     fireEvent.input(screen.getByLabelText('BPF filter'), { target: { value: 'not port 443' } });
     await screen.findByText(/✓ valid/, {}, { timeout: 2000 });
-    expect(lastCall(h.be, 'POST', '/captures/validate-filter')!.body).toEqual({ interface: 'eth0', filter: 'not port 443' });
+    expect(lastCall(h.be, 'POST', '/pcap/validate-filter')!.body).toEqual({ interface: 'eth0', filter: 'not port 443' });
     fireEvent.input(screen.getByLabelText('Size limit MB'), { target: { value: '500' } });
     expect(screen.getByText(/exceeds the per-capture maximum/)).toBeTruthy();
     fireEvent.input(screen.getByLabelText('Size limit MB'), { target: { value: '20' } });
@@ -97,15 +97,15 @@ describe('captures', () => {
     fireEvent.click(screen.getByLabelText('Background capture'));
     fireEvent.click(persist);
     fireEvent.click(start);
-    await waitFor(() => expect(lastCall(h.be, 'POST', '/captures/captures')).toBeTruthy());
-    expect(lastCall(h.be, 'POST', '/captures/captures')!.body).toEqual({ interface: 'eth0', filter: 'not port 443', duration: '2m', max_bytes: 20e6, count: 1000, snaplen: 96, background: true, persistent: true });
+    await waitFor(() => expect(lastCall(h.be, 'POST', '/pcap/captures')).toBeTruthy());
+    expect(lastCall(h.be, 'POST', '/pcap/captures')!.body).toEqual({ interface: 'eth0', filter: 'not port 443', duration: '2m', max_bytes: 20e6, count: 1000, snaplen: 96, background: true, persistent: true });
     await screen.findByText('c9');
   });
 
   it('explains resource_limit refusals', async () => {
-    h.be.on('GET', '/captures/limits', () => ({ ...LIMITS, usage: { running: 2, ring_bytes: 0 } }));
-    h.be.on('GET', '/captures/captures', () => ({ items: [] }));
-    h.be.on('POST', '/captures/captures', () => ({ status: 429, body: { error: { code: 'resource_limit', message: 'concurrent tcpdump limit reached: 2/2 running' } } }));
+    h.be.on('GET', '/pcap/limits', () => ({ ...LIMITS, usage: { running: 2, ring_bytes: 0 } }));
+    h.be.on('GET', '/pcap/captures', () => ({ items: [] }));
+    h.be.on('POST', '/pcap/captures', () => ({ status: 429, body: { error: { code: 'resource_limit', message: 'concurrent tcpdump limit reached: 2/2 running' } } }));
     withHost(<CapturesTab />);
     await screen.findByText('2 / 2');
     fireEvent.change(screen.getByLabelText('Interface'), { target: { value: 'eth1' } });
@@ -119,10 +119,10 @@ describe('captures', () => {
 
   it('lists captures with progress, stop, download and remove', async () => {
     let list = [cap(), cap({ spec: { id: 'c2', interface: 'eth0', background: true, persistent: true, count: 50 }, state: 'completed', stop_reason: 'count', bytes: 1234, ended_at: new Date().toISOString(), file: 'c2.pcap' }), cap({ spec: { id: 'c3', interface: 'eth1' }, state: 'failed', bytes: 0, error: 'tcpdump: eth1: No such device' })];
-    h.be.on('GET', '/captures/limits', () => LIMITS);
-    h.be.on('GET', '/captures/captures', () => ({ items: list }));
-    h.be.on('POST', '/captures/captures/c1/stop', () => ((list = list.map((c) => (c.spec.id === 'c1' ? { ...c, state: 'stopped', stop_reason: 'stopped' } : c))), list[0]));
-    h.be.on('DELETE', '/captures/captures/c2', () => ((list = list.filter((c) => c.spec.id !== 'c2')), { status: 204 }));
+    h.be.on('GET', '/pcap/limits', () => LIMITS);
+    h.be.on('GET', '/pcap/captures', () => ({ items: list }));
+    h.be.on('POST', '/pcap/captures/c1/stop', () => ((list = list.map((c) => (c.spec.id === 'c1' ? { ...c, state: 'stopped', stop_reason: 'stopped' } : c))), list[0]));
+    h.be.on('DELETE', '/pcap/captures/c2', () => ((list = list.filter((c) => c.spec.id !== 'c2')), { status: 204 }));
     withHost(<CapturesTab />);
     const t = await screen.findByRole('table', { name: 'Captures' });
     await within(t).findByText('c2');
@@ -130,7 +130,7 @@ describe('captures', () => {
     expect(within(t).getByText('tcpdump: eth1: No such device')).toBeTruthy();
     expect(within(t).getByText(/≤50 pkts/)).toBeTruthy();
     const dl = within(t).getByLabelText('Download c1.pcap') as HTMLAnchorElement;
-    expect(dl.getAttribute('href')).toBe('/api/v1/captures/captures/c1/file');
+    expect(dl.getAttribute('href')).toBe('/api/v1/pcap/captures/c1/file');
     expect(within(t).queryByLabelText('Download c3.pcap')).toBeNull();
     fireEvent.click(within(t).getByLabelText('Stop capture c1'));
     await within(t).findByText(/· stopped/);
@@ -138,25 +138,25 @@ describe('captures', () => {
     await screen.findByText('Remove capture c2?');
     fireEvent.click(screen.getByText('Remove'));
     await waitFor(() => expect(within(t).queryByText('c2')).toBeNull());
-    expect(h.be.calls.some((c) => c.method === 'DELETE' && c.path === '/captures/captures/c2')).toBe(true);
+    expect(h.be.calls.some((c) => c.method === 'DELETE' && c.path === '/pcap/captures/c2')).toBe(true);
   });
 });
 
 describe('rings', () => {
   it('arms a ring with a quota preview, triggers and stops it', async () => {
     let rings: Ring[] = [ring({ outputs: [{ file: 'r1-20261128T100000Z.pcap', triggered_at: '2026-11-28T10:00:00Z', stats: { files: 3, packets: 1834, dropped: 211, truncated: 2 }, error: 'merge partial' }] })];
-    h.be.on('GET', '/captures/limits', () => LIMITS);
-    h.be.on('GET', '/captures/captures', () => ({ items: [] }));
-    h.be.on('GET', '/captures/rings', () => ({ items: rings }));
-    h.be.on('POST', '/captures/rings', (b) => {
+    h.be.on('GET', '/pcap/limits', () => LIMITS);
+    h.be.on('GET', '/pcap/captures', () => ({ items: [] }));
+    h.be.on('GET', '/pcap/rings', () => ({ items: rings }));
+    h.be.on('POST', '/pcap/rings', (b) => {
       const spec = b as Ring['spec'];
       if ((spec.file_mb ?? 8) * (spec.file_count ?? 8) * 1e6 > 56e6) return { status: 429, body: { error: { code: 'resource_limit', message: 'ring quota exceeded: requested 128 MB, 56 MB of 256 MB free' } } };
       rings = [...rings, ring({ spec, quota_bytes: 48e6 })];
       return { status: 201, body: rings.at(-1) };
     });
-    h.be.on('POST', '/captures/rings/r1/trigger', () => ((rings = rings.map((r) => (r.spec.id === 'r1' ? { ...r, state: 'triggered', triggered_at: new Date().toISOString() } : r))), rings[0]));
-    h.be.on('POST', '/captures/rings/r1/stop', () => ((rings = rings.map((r) => (r.spec.id === 'r1' ? { ...r, state: 'stopped' } : r))), rings[0]));
-    h.be.on('DELETE', '/captures/rings/r1', () => ((rings = rings.filter((r) => r.spec.id !== 'r1')), { status: 204 }));
+    h.be.on('POST', '/pcap/rings/r1/trigger', () => ((rings = rings.map((r) => (r.spec.id === 'r1' ? { ...r, state: 'triggered', triggered_at: new Date().toISOString() } : r))), rings[0]));
+    h.be.on('POST', '/pcap/rings/r1/stop', () => ((rings = rings.map((r) => (r.spec.id === 'r1' ? { ...r, state: 'stopped' } : r))), rings[0]));
+    h.be.on('DELETE', '/pcap/rings/r1', () => ((rings = rings.filter((r) => r.spec.id !== 'r1')), { status: 204 }));
     withHost(<CapturesTab initial="rings" />);
     await screen.findByText('r1-20261128T100000Z.pcap');
     expect(screen.getByText(/1834 pkts · 211 outside window · 2 truncated/)).toBeTruthy();
@@ -176,7 +176,7 @@ describe('rings', () => {
     fireEvent.click(screen.getByLabelText('Persistent'));
     fireEvent.click(screen.getByText('Arm ring'));
     await screen.findByText('r2');
-    expect(lastCall(h.be, 'POST', '/captures/rings')!.body).toEqual({ id: 'r2', interface: 'eth1', pre_window: '2m', post_window: '1m', file_mb: 6, file_count: 8, rearm: true, persistent: true });
+    expect(lastCall(h.be, 'POST', '/pcap/rings')!.body).toEqual({ id: 'r2', interface: 'eth1', pre_window: '2m', post_window: '1m', file_mb: 6, file_count: 8, rearm: true, persistent: true });
     fireEvent.click(screen.getByLabelText('Trigger r1 now'));
     await waitFor(() => expect((screen.getByLabelText('Trigger r1 now') as HTMLButtonElement).disabled).toBe(true));
     fireEvent.click(screen.getByLabelText('Stop ring r1'));
@@ -190,12 +190,12 @@ describe('rings', () => {
 describe('files', () => {
   it('lists, downloads and deletes capture files', async () => {
     let files = [{ name: 'boot.pcap', size: 2048, mod_time: '2026-11-28T08:00:00Z' }];
-    h.be.on('GET', '/captures/limits', () => LIMITS);
-    h.be.on('GET', '/captures/files', () => ({ items: files }));
-    h.be.on('DELETE', '/captures/files/boot.pcap', () => ((files = []), { status: 204 }));
+    h.be.on('GET', '/pcap/limits', () => LIMITS);
+    h.be.on('GET', '/pcap/files', () => ({ items: files }));
+    h.be.on('DELETE', '/pcap/files/boot.pcap', () => ((files = []), { status: 204 }));
     withHost(<CapturesTab initial="files" />);
     await screen.findByText('boot.pcap');
-    expect((screen.getByLabelText('Download boot.pcap') as HTMLAnchorElement).getAttribute('href')).toBe('/api/v1/captures/files/boot.pcap');
+    expect((screen.getByLabelText('Download boot.pcap') as HTMLAnchorElement).getAttribute('href')).toBe('/api/v1/pcap/files/boot.pcap');
     fireEvent.click(screen.getByLabelText('Delete boot.pcap'));
     await screen.findByText('Delete boot.pcap?');
     fireEvent.click(screen.getByText('Delete'));

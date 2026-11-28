@@ -31,6 +31,7 @@ import {
   txnOf,
   validateAp,
   validateProfile,
+  roamingServeUi,
   validateRoaming,
   wifiApi,
   wouldConnect,
@@ -820,13 +821,14 @@ export function ApProfilesCard({ aps, ifaces, secrets, mgmtIface, reload }: { ap
 }
 
 export function FallbackCard({ cfg, aps, ifaces, reload }: { cfg: RoamingConfig; aps: ApProfile[]; ifaces: WifiInterface[]; reload: () => Promise<void> }) {
-  const [f, setF] = useState(cfg.fallback);
+  const initial = { ...cfg.fallback, serve_ui: roamingServeUi(cfg) };
+  const [f, setF] = useState(initial);
   const up = (x: Partial<RoamingConfig['fallback']>) => setF((c) => ({ ...c, ...x }));
   const ap = aps.find((a) => a.id === f.ap_profile_id);
   const radio = ap ? ifaces.find((i) => i.name === ap.interface) : undefined;
   const err = validateRoaming({ fallback: f }, aps);
   const st = cfg.status;
-  const dirty = JSON.stringify(f) !== JSON.stringify(cfg.fallback);
+  const dirty = JSON.stringify(f) !== JSON.stringify(initial);
   return (
     <section class="card" aria-label="Fallback access point">
       <SectionHead title="Fallback access point" sub={st?.state ? `now: ${st.state === 'client' ? 'connected as client' : st.state === 'fallback_ap' ? 'fallback AP running' : 'searching'}${st.candidate ? ` · candidate ${st.candidate}` : ''}` : undefined} />
@@ -864,10 +866,16 @@ export function FallbackCard({ cfg, aps, ifaces, reload }: { cfg: RoamingConfig;
                 : 'cannot run AP and client at once — every retry interval it stops the fallback AP briefly to look for known networks, then restarts the AP if none connects.'}
             </p>
           )}
-          <div class="pa-warning" role="alert">
-            <h2>The web UI will also listen on the fallback AP address</h2>
-            <p>There is no login in v1 (§33): anyone who joins the fallback AP can reach the console server. Use a strong passphrase.</p>
-          </div>
+          <label class="check">
+            <input type="checkbox" checked={f.serve_ui === true} aria-label="Serve the web UI/API on the fallback AP" onChange={(e) => up({ serve_ui: e.currentTarget.checked })} /> Serve the web UI/API on the fallback AP
+            <span class="muted small"> (off by default: without it the AP only keeps the device reachable on the network, not the console server)</span>
+          </label>
+          {f.serve_ui && (
+            <div class="pa-warning" role="alert">
+              <h2>The web UI will also listen on the fallback AP address</h2>
+              <p>There is no login in v1 (§33): anyone who joins the fallback AP can reach the console server. Use a strong passphrase.</p>
+            </div>
+          )}
         </>
       )}
       {err && <div class="field-error">{err}</div>}
