@@ -45,6 +45,9 @@ export interface Workspace {
   activePane: string | null;
 }
 
+/** How several terminals should be arranged together. */
+export type LayoutHintLike = { kind: 'grid'; rows?: number; cols?: number } | { kind: 'split'; dir: SplitDir } | { kind: 'tabs' };
+
 export const MIN_FRACTION = 0.08;
 export const MAX_GRID = 6;
 

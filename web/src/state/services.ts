@@ -1,0 +1,44 @@
+// Process-wide service singletons. Tests swap them with setServices().
+
+import { ApiClient } from '../api/client';
+import { getClientId, safeLocalStorage } from '../api/clientId';
+import { LocalWorkspaceStore, MemoryKV, type WorkspaceStore } from '../layout/store';
+import { TerminalStream, type StreamHandlers, type WebSocketCtor } from '../stream/stream';
+
+export interface Services {
+  api: ApiClient;
+  store: WorkspaceStore;
+  /** Creates a session stream (overridable for tests). */
+  openStream(sessionId: string, handlers: StreamHandlers): TerminalStream;
+}
+
+function defaultServices(): Services {
+  const clientId = getClientId();
+  const api = new ApiClient({ clientId });
+  return {
+    api,
+    store: new LocalWorkspaceStore(safeLocalStorage() ?? new MemoryKV()),
+    openStream(sessionId, handlers) {
+      return new TerminalStream({
+        url: (from) => api.streamUrl(sessionId, { from_seq: from }),
+        WebSocket: globalThis.WebSocket as unknown as WebSocketCtor,
+        handlers,
+      });
+    },
+  };
+}
+
+let current: Services | null = null;
+
+export function services(): Services {
+  current ??= defaultServices();
+  return current;
+}
+
+export function setServices(s: Partial<Services>): void {
+  current = { ...services(), ...s };
+}
+
+export function api(): ApiClient {
+  return services().api;
+}
