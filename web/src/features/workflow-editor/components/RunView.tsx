@@ -84,7 +84,7 @@ export function RunView({ runId, api, onRun, onClose, onSelectStep, pollMs = 100
       {error && <p class="wfe-err small">poll: {error}</p>}
       <ul class="wfe-run-steps">
         {runSteps(run).map((s) => (
-          <li class={`wfe-run-step st-${statusClass(s.state.status)}`}>
+          <li class={`wfe-run-step wfe-rs-${statusClass(s.state.status)}`}>
             <button type="button" class="wfe-run-step-head" aria-expanded={open === s.id} onClick={() => {
               setOpen(open === s.id ? null : s.id);
               onSelectStep?.(s.id);
@@ -167,7 +167,7 @@ export function RunsHistory({ workflowId, api, onOpen, refreshKey }: { workflowI
                   </button>
                 </td>
                 <td class="small">{new Date(r.started_at && !r.started_at.startsWith('0001') ? r.started_at : r.created_at).toLocaleString()}</td>
-                <td class="small">{elapsed(r.started_at || r.created_at, r.finished_at)}</td>
+                <td class="small">{runFinished(r.status) ? elapsed(r.started_at || r.created_at, r.finished_at) : '…'}</td>
                 <td class="small">{r.trigger?.type ?? ''}</td>
               </tr>
             ))}

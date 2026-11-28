@@ -17,9 +17,8 @@ export function Field(p: { label: string; error?: string | null; hint?: string; 
   const id = useId();
   return (
     <div class={`wfe-field${p.error ? ' wfe-invalid' : ''}${p.wide ? ' wfe-wide' : ''}`}>
-      <label for={id} class="wfe-label">
+      <label for={id} class={`wfe-label${p.required ? ' wfe-req' : ''}`}>
         {p.label}
-        {p.required && <span class="wfe-req" aria-label="required">*</span>}
       </label>
       {p.children(id)}
       {p.error ? (

@@ -371,6 +371,9 @@ describe('local validation', () => {
     expect(one([{ id: 'a', type: 'set_variable', params: { vars: { '1': 2 }, name: '-' } }])).toEqual(['step "a": bad variable name "1"', 'step "a": bad variable name "-"']);
     expect(one([{ id: 'a', type: 'fail', condition: 'steps.q.status', outputs: { o: '${result.x} ${steps.r.x}' } }])).toEqual(['step "a": references unknown step "q"', 'step "a": references unknown step "r"']);
     expect(one([{ id: 'a', type: 'macro', params: { device: 'd', macro: { steps: [{ op: 'send', text: '${vars.u}' }] } } }])).toEqual([]);
+    // schema-required params (no Go validator for network_tool/script/notify…)
+    expect(one([{ id: 'a', type: 'network_tool', params: {} }])).toEqual(['step "a": tool is required']);
+    expect(one([{ id: 'a', type: 'branch', params: { branches: [{ name: 'x', when: 'true' }] } }])).toEqual([]);
     // empty catalog: unknown types are not flagged
     expect(validateLocal({ id: 'w', name: 'w', steps: [{ id: 'a', type: 'zz' }] }, [])).toEqual([]);
   });

@@ -244,6 +244,10 @@ export function Canvas({ store, onError, onOpen }: { store: EditorStore; onError
       aria-label="Workflow canvas. Arrow keys move, Delete removes, Ctrl+Z undo, L auto-layout, F fit."
       style={{ backgroundSize: `${gridSize}px ${gridSize}px`, backgroundPosition: `${view.x}px ${view.y}px` }}
       onPointerDown={onPointerDown}
+      onMouseDown={(e) => {
+        // stop native text selection from starting during canvas drags
+        if (!isEditableTarget(e.target)) e.preventDefault();
+      }}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={() => {
@@ -251,6 +255,12 @@ export function Canvas({ store, onError, onOpen }: { store: EditorStore; onError
         setOffset({ x: 0, y: 0 });
       }}
       onWheel={onWheel}
+      onScroll={(e) => {
+        // overflow:hidden still scrolls on focus/scrollIntoView; the view transform owns panning
+        const el = e.currentTarget as HTMLElement;
+        el.scrollLeft = 0;
+        el.scrollTop = 0;
+      }}
       onKeyDown={onKeyDown}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes(NODE_MIME)) {

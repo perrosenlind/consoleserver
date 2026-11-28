@@ -5,7 +5,7 @@ import { clone, NAME_RE, STEP_ID_RE } from '../graph';
 import { INPUT_TYPE_LABELS, inputError, normalizeInput } from '../inputs';
 import type { EditorStore } from '../store';
 import { INPUT_TYPES, type Definition, type InputType, type WorkflowInput } from '../types';
-import { DurationInput, Field, formatLoose, KeyValue, parseLoose, Section, Select, Toggle } from './fields';
+import { DurationInput, Field, formatLoose, KeyValue, Section, Select, Toggle } from './fields';
 
 export function newInput(def: Definition, type: InputType = 'text'): WorkflowInput {
   const taken = new Set((def.inputs ?? []).map((i) => i.name));
@@ -199,4 +199,3 @@ export function WorkflowSettings({ store }: { store: EditorStore }) {
   );
 }
 
-export { parseLoose };

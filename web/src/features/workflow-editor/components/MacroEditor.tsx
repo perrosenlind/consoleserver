@@ -1,7 +1,7 @@
 // Macro editor (§36): metadata, variables and an ordered step list of
 // send / sleep / wait_for / expect_any / set_var / fail / goto.
 
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { toast, toastError } from '../../../state/toasts';
 import { confirmDialog, openDialog } from '../../../ui/dialogs';
 import { problemsOf, type WorkflowApi } from '../api';
@@ -238,24 +238,36 @@ export function MacroEditor({ macro, isNew, api, refs, onSaved, onDeleted }: { m
   const [serverProbs, setServerProbs] = useState<string[]>([]);
   const hist = useMemo(() => new History<Macro>(100), [macro.id]);
   const [, bump] = useState(0);
+  // reset only when a different macro is opened (not on mount: effects may run after the first edits)
+  const openKey = `${macro.id}\u0000${isNew}`;
+  const lastKey = useRef(openKey);
   useEffect(() => {
+    if (lastKey.current === openKey) return;
+    lastKey.current = openKey;
     setM(macro);
     setSaved(isNew ? '' : JSON.stringify(macro));
     setFresh(isNew);
     hist.clear();
-  }, [macro.id, isNew]);
-  const update = (next: Macro, key?: string) => {
-    hist.push(m, key);
-    setM(next);
+  }, [openKey]);
+  // latest value, so several updates before a re-render compose correctly
+  const cur = useRef(m);
+  cur.current = m;
+  const update = (next: Macro | ((c: Macro) => Macro), key?: string) => {
+    const prev = cur.current;
+    const n = typeof next === 'function' ? next(prev) : next;
+    hist.push(prev, key);
+    cur.current = n;
+    setM(n);
     setServerProbs([]);
     bump((x) => x + 1);
   };
+  const steps = (fn: (s: MacroStep[]) => MacroStep[], key?: string) => update((c) => ({ ...c, steps: fn(c.steps) }), key);
   const probs = [...macroProblems(m), ...serverProbs];
   const byStep = macroProblemsByStep(probs);
   const labels = macroLabels(m);
   const scope = macroScope(m);
   const dirty = JSON.stringify(m) !== saved;
-  const setStep = (i: number, s: MacroStep) => update({ ...m, steps: replaceItem(m.steps, i, s) }, `step:${i}`);
+  const setStep = (i: number, s: MacroStep) => steps((l) => replaceItem(l, i, s), `step:${i}`);
 
   const save = async () => {
     if (!m.id || !m.name) return toast('Set an ID and a name first.', 'warning');
@@ -316,7 +328,7 @@ export function MacroEditor({ macro, isNew, api, refs, onSaved, onDeleted }: { m
       }
     }
   };
-  const meta = (patch: Partial<Macro>, key: string) => update({ ...m, ...patch }, `meta:${key}`);
+  const meta = (patch: Partial<Macro>, key: string) => update((c) => ({ ...c, ...patch }), `meta:${key}`);
 
   return (
     <div class="wfe-macro" onKeyDown={onKey}>
@@ -414,16 +426,16 @@ export function MacroEditor({ macro, isNew, api, refs, onSaved, onDeleted }: { m
                     scope={scope}
                     problems={byStep.get(i)}
                     set={(x) => setStep(i, x)}
-                    onMove={(to) => update({ ...m, steps: moveItem(m.steps, i, to) })}
-                    onRemove={() => update({ ...m, steps: removeItem(m.steps, i) })}
-                    onInsert={() => update({ ...m, steps: insertItem(m.steps, i + 1, newMacroStep('send')) })}
+                    onMove={(to) => steps((l) => moveItem(l, i, to))}
+                    onRemove={() => steps((l) => removeItem(l, i))}
+                    onInsert={() => steps((l) => insertItem(l, i + 1, newMacroStep('send')))}
                   />
                 ))}
               </ol>
               <div class="wfe-row wfe-madd" role="group" aria-label="Add step">
                 <span class="muted small">Add:</span>
                 {MACRO_OPS.map((op) => (
-                  <button type="button" class="btn btn-xs" onClick={() => update({ ...m, steps: [...m.steps, newMacroStep(op)] })}>
+                  <button type="button" class="btn btn-xs" onClick={() => steps((l) => [...l, newMacroStep(op)])}>
                     {OP_LABELS[op]}
                   </button>
                 ))}

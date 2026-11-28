@@ -59,7 +59,7 @@ export function ImpactView({ imp, store }: { imp: Impact; store?: EditorStore })
         {s.unresolved > 0 && <Badge kind="info" title="Depends on values only known at run time">{s.unresolved} unresolved</Badge>}
       </div>
       {s.approvals + s.blocked > 0 && (
-        <div class="notice notice-warning wfe-notice" role="alert">
+        <div class="wfe-notice warn" role="alert">
           {s.blocked > 0 ? 'Some commands match a blocking risk rule and will fail. ' : ''}
           {s.approvals > 0 ? 'Some commands match approval rules: the run will pause until an operator approves them. ' : ''}
           The runtime risk check is authoritative.
@@ -209,7 +209,7 @@ export function DryRunPanel({ store, api }: { store: EditorStore; api: WorkflowA
         </p>
       )}
       {problems && (
-        <div class="notice notice-error wfe-notice" role="alert">
+        <div class="wfe-notice err" role="alert">
           <b>The workflow is invalid:</b>
           <ul>
             {problems.map((p) => (

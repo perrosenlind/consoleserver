@@ -161,7 +161,7 @@ function RunDialogBody({ def, api, refs, prev, close }: RunDialogProps) {
         )
       ) : (
         <div class="wfe-confirm">
-          <div class="notice notice-warning wfe-notice" role="alert">
+          <div class="wfe-notice warn" role="alert">
             Review the impact before starting. Destructive commands may require approval while the run is in progress.
           </div>
           {imp && <ImpactView imp={imp} />}

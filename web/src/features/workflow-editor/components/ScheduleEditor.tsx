@@ -74,17 +74,13 @@ export function ScheduleEditor({ schedule, isNew, api, refs, onSaved, onDeleted,
   const [preview, setPreview] = useState<{ times: string[]; source: 'server' | 'local' } | null>(null);
   const [serverErr, setServerErr] = useState<string[] | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    setS(schedule);
-    setFresh(isNew);
-    setSaved(isNew ? '' : JSON.stringify(schedule));
-  }, [schedule.id, isNew]);
+  // (the page re-keys this component per schedule, so state is initialised once)
   useEffect(() => {
     void refs.ensure('workflows');
   }, []);
   const errs = scheduleProblems(s);
   const set = (patch: Partial<Schedule>) => {
-    setS({ ...s, ...patch });
+    setS((prev) => ({ ...prev, ...patch }));
     setServerErr(null);
   };
   const dirty = JSON.stringify(s) !== saved;
@@ -178,6 +174,7 @@ export function ScheduleEditor({ schedule, isNew, api, refs, onSaved, onDeleted,
         )}
       </div>
       <div class="wfe-schedule-body">
+        <div class="wfe-schedule-main">
         <div class="wfe-form">
           <Field label="Name" required error={errs['name'] && s.name !== '' ? errs['name'] : null}>
             {(id) => <input id={id} class="wfe-input" value={s.name} onInput={(e) => set({ name: (e.target as HTMLInputElement).value })} />}
@@ -252,7 +249,7 @@ export function ScheduleEditor({ schedule, isNew, api, refs, onSaved, onDeleted,
           </section>
         )}
         {serverErr && (
-          <div class="notice notice-error wfe-notice" role="alert">
+          <div class="wfe-notice err" role="alert">
             <ul>
               {serverErr.map((p) => (
                 <li>{p}</li>
@@ -260,7 +257,8 @@ export function ScheduleEditor({ schedule, isNew, api, refs, onSaved, onDeleted,
             </ul>
           </div>
         )}
-        <section class="wfe-section" aria-label="Next runs">
+        </div>
+        <aside class="wfe-schedule-aside" aria-label="Next runs">
           <div class="wfe-label">
             Next runs {preview?.source === 'local' && <span class="muted small">(local estimate; server preview unavailable)</span>}
           </div>
@@ -283,7 +281,7 @@ export function ScheduleEditor({ schedule, isNew, api, refs, onSaved, onDeleted,
               {s.last_error && <span class="wfe-err"> · {s.last_error}</span>}
             </p>
           )}
-        </section>
+        </aside>
       </div>
     </div>
   );

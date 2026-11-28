@@ -186,6 +186,7 @@ export function WorkflowEditorPage({ api = defaultApi, initialTab = 'workflows',
         )}
         {current?.kind === 'macro' && (
           <MacroEditor
+            key={current.isNew ? '\u0000new' : current.macro.id}
             macro={current.macro}
             isNew={current.isNew}
             api={api}
@@ -203,6 +204,7 @@ export function WorkflowEditorPage({ api = defaultApi, initialTab = 'workflows',
         )}
         {current?.kind === 'schedule' && (
           <ScheduleEditor
+            key={current.isNew ? '\u0000new' : current.schedule.id}
             schedule={current.schedule}
             isNew={current.isNew}
             api={api}

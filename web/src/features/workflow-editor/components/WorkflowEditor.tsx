@@ -12,7 +12,7 @@ import { openRunDialog } from './RunDialog';
 import { RunsHistory, RunView } from './RunView';
 import { SourceView } from './SourceView';
 import { WorkflowSettings } from './WorkflowSettings';
-import { setPositions } from '../graph';
+import { openView, setPositions } from '../graph';
 import { autoLayout } from '../layout';
 import type { RefData } from '../refs';
 import type { SourceFormat } from '../source';
@@ -35,7 +35,12 @@ export interface WorkflowEditorProps {
 }
 
 export function WorkflowEditor(p: WorkflowEditorProps) {
-  const store = useMemo(() => new EditorStore(p.def, { isNew: p.isNew, catalog: p.catalog }), [p.def.id, p.isNew]);
+  const store = useMemo(() => {
+    // editor-only positions: laid out up front (not an unsaved change)
+    const pos = p.def.ui?.positions;
+    const d = p.def.steps.length && (!pos || !Object.keys(pos).length) ? setPositions(p.def, autoLayout(p.def)) : p.def;
+    return new EditorStore(d, { isNew: p.isNew, catalog: p.catalog });
+  }, [p.def.id, p.isNew]);
   useEffect(() => {
     store.catalog.value = p.catalog;
   }, [p.catalog]);
@@ -50,21 +55,17 @@ export function WorkflowEditor(p: WorkflowEditorProps) {
   const def = store.def.value;
   const problems = store.problems.value;
 
-  // auto layout on first open when no positions are stored
+  // initial view: fit (readable minimum zoom)
   useEffect(() => {
-    const pos = store.def.value.ui?.positions;
-    if (store.def.value.steps.length && (!pos || !Object.keys(pos).length)) {
-      // editor-only positions: not an unsaved change
-      store.load(setPositions(store.def.value, autoLayout(store.def.value)), store.isNew.value);
-    }
     requestAnimationFrame(() => {
       const r = canvasHost.current?.getBoundingClientRect();
-      if (r && r.width) store.fit(r.width, r.height);
+      if (r && r.width) store.view.value = openView(store.def.value, r.width, r.height);
     });
   }, [store]);
 
   useEffect(() => {
-    if (store.selection.value.length === 1 && tab !== 'step' && tab !== 'runs') setTab('step');
+    // selecting a step while the workflow settings are open shows the step; other tabs stay
+    if (store.selection.value.length === 1 && tab === 'workflow') setTab('step');
   }, [store.selection.value]);
 
   const save = async (): Promise<boolean> => {

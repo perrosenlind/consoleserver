@@ -193,7 +193,14 @@ export function validateLocal(def: Definition, catalog: NodeSpec[]): string[] {
     if (s.condition) for (const r of refProblems(def, s.condition, { mode: 'expression' })) refs.add(r);
     for (const o of Object.values(s.outputs ?? {})) for (const r of refProblems(def, o, { withResult: true })) refs.add(r);
     for (const r of refs) p(r);
-    for (const m of nodeProblems(def, s)) p(m);
+    const nodeProbs = nodeProblems(def, s);
+    // schema-required params (the engine would fail them at run time)
+    const spec = catalog.find((c) => c.type === s.type);
+    for (const k of spec?.params?.required ?? []) {
+      const msg = `${k} is required`;
+      if (!has(s.params, k) && !(s.params && Array.isArray(s.params[k])) && !nodeProbs.includes(msg)) nodeProbs.push(msg);
+    }
+    for (const m of nodeProbs) p(m);
   }
   if (!probs.length) {
     const cyc = cycleMembers(def);

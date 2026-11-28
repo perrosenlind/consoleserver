@@ -595,6 +595,14 @@ export function fitView(def: Definition, w: number, h: number, pad = 40): View {
   return { k, x: (w - b.w * k) / 2 - b.x * k, y: (h - b.h * k) / 2 - b.y * k };
 }
 
+/** Initial view: fit, but never below a readable zoom (then left-aligned, centred vertically). */
+export function openView(def: Definition, w: number, h: number, minK = 0.75, pad = 40): View {
+  const v = fitView(def, w, h, pad);
+  if (v.k >= minK) return v;
+  const b = bounds(def);
+  return { k: minK, x: pad - b.x * minK, y: h / 2 - (b.y + b.h / 2) * minK };
+}
+
 /** Port anchor positions in world space. */
 export function inPortPos(def: Definition, id: string): Point {
   const p = positionOf(def, id);
