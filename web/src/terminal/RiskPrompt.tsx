@@ -1,10 +1,12 @@
 // In-pane UI for refused terminal input: the blocked-line banner and the
 // held-line confirm/approval prompt. Rendered in the pane chrome below the
-// terminal (never inside xterm, never a modal). Nothing here takes focus on
-// its own, and Enter never confirms: [Run anyway] needs an explicit click
-// (and the typed phrase for critical rules).
+// terminal (never inside xterm, never a modal). A critical rule's phrase
+// field takes focus when the prompt opens (so the phrase can be typed at
+// once) and Enter in that field runs the line once the phrase matches;
+// Enter anywhere else, in particular in the terminal, never confirms:
+// [Run anyway] needs an explicit click or that field's Enter.
 
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { devicesById } from '../state/data';
 import type { TermController } from './controller';
 import { APPROVALS_HREF, phraseOk, riskRuleHref, scopeText, type RiskBlock, type RiskInfo, type RiskPrompt } from './riskNotice';
@@ -89,13 +91,29 @@ export function RiskBanner({ ctl, b, paneTitle, standalone }: { ctl: TermControl
 }
 
 export function RiskPromptView({ ctl, p, paneTitle, standalone }: { ctl: TermController; p: RiskPrompt; paneTitle?: string; standalone?: boolean }) {
-  const [typed, setTyped] = useState('');
+  // The text lives in the controller too: parent re-renders, identity refreshes
+  // and the broker-id -> mirror-id swap of approvalId must never wipe it. Only
+  // a different prompt (key) starts from scratch.
+  const [typed, setTypedState] = useState(ctl.riskTyped);
+  const setTyped = (v: string) => {
+    ctl.riskTyped = v;
+    setTypedState(v);
+  };
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const lastKey = useRef(p.key);
   useEffect(() => {
-    setTyped('');
+    if (lastKey.current === p.key) return;
+    lastKey.current = p.key;
+    ctl.riskTyped = '';
+    setTypedState('');
     setErr(null);
-  }, [p.approvalId]);
+  }, [p.key]);
+  const phraseRef = useRef<HTMLInputElement>(null);
+  const needsPhrase = !!p.confirmPhrase;
+  useEffect(() => {
+    if (needsPhrase) phraseRef.current?.focus();
+  }, [p.key, needsPhrase]);
   const ok = phraseOk(p, typed);
   const approval = p.mode === 'approval';
   const run = async () => {
@@ -151,6 +169,7 @@ export function RiskPromptView({ ctl, p, paneTitle, standalone }: { ctl: TermCon
               Type <b class="mono">{p.confirmPhrase}</b> to confirm
             </span>
             <input
+              ref={phraseRef}
               class="mono"
               value={typed}
               aria-label={`Type ${p.confirmPhrase} to confirm`}
@@ -158,8 +177,12 @@ export function RiskPromptView({ ctl, p, paneTitle, standalone }: { ctl: TermCon
               spellcheck={false}
               onInput={(e) => setTyped(e.currentTarget.value)}
               onKeyDown={(e) => {
-                // Enter must never confirm.
-                if (e.key === 'Enter') e.preventDefault();
+                // Enter in this field runs the line once the phrase matches (a deliberate act);
+                // it is the only Enter that ever confirms.
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                e.stopPropagation();
+                void run();
               }}
             />
           </label>

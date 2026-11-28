@@ -150,6 +150,13 @@ export class TermController {
   private riskWatch: { id: string; unsub: () => void; stop: () => void } | null = null;
   /** Approval id this pane is deciding itself (suppresses the "decided elsewhere" note). */
   private deciding: string | null = null;
+  /**
+   * Text typed into the held-line prompt's phrase field. Held here (not only in
+   * the component) so a re-render or remount of the pane chrome, a vendor/device
+   * identity refresh or an approvals-queue update never wipes it; cleared when
+   * the prompt closes or a different prompt (key) opens.
+   */
+  riskTyped = '';
   private tz: string | undefined;
   private tsMs = true;
   private tsFormat: (ns: number) => string = (ns) => new Date(ns / 1e6).toISOString().slice(11, 23);
@@ -476,7 +483,9 @@ export class TermController {
   onWsError(err: ErrorBody): void {
     if (this.disposed) return;
     const now = Date.now();
+    const before = this.risk.peek().prompt;
     const r = reduceRiskError(this.risk.peek(), err, now, (id) => approvals.peek().find((a) => approvalMatches(a, id)));
+    if (r.state.prompt?.key !== before?.key) this.riskTyped = '';
     this.risk.value = r.state;
     if (r.toast && (!r.toast.key || this.errLimiter.allow(r.toast.key, now))) toast(r.toast.text, r.toast.kind);
     if (r.opened) this.watchApproval(r.opened);
@@ -485,6 +494,7 @@ export class TermController {
   /** Close the prompt (keeps the block banner). */
   private closePrompt(): void {
     this.unwatchApproval();
+    this.riskTyped = '';
     if (this.risk.peek().prompt) this.risk.value = { ...this.risk.peek(), prompt: null };
   }
 
@@ -545,6 +555,7 @@ export class TermController {
     } catch (e) {
       const err = e instanceof ApiError ? e : null;
       if (err && err.details?.['field'] === 'confirm') {
+        // The server's mode/phrase win (setting changed, device renamed): show exactly what it wants.
         const phrase = typeof err.details['confirm_phrase'] === 'string' ? err.details['confirm_phrase'] : p.confirmPhrase;
         if (phrase && phrase !== p.confirmPhrase) this.risk.value = { ...this.risk.peek(), prompt: { ...p, confirmPhrase: phrase, critical: true } };
         return phrase ? `Type ${phrase} to confirm` : err.message || 'Confirmation phrase required';

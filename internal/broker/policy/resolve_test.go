@@ -144,9 +144,31 @@ func TestResolvePrefersDeviceVendorOverIdentification(t *testing.T) {
 	}
 	_, _ = f.p.Check(ctxb, f.info(), contracts.TXRequest{Data: []byte("\x15"), Principal: web})
 	// ...but its own confirm rule, with the device name as phrase.
+	// (the phrase follows the global setting: device name here, RUN by default).
+	if err := f.d.Settings().Set(ctxb, "app.general", map[string]any{"critical_confirmation": "phrase_device"}); err != nil {
+		t.Fatal(err)
+	}
 	d := typeLine(t, f.p, f.info(), "write erase\r")
-	if d.Action != session.NeedsApproval || d.Err.Details["confirm_phrase"] != "CONSOLE-02" || !strings.HasPrefix(d.RuleID, "vendor.cisco.") {
+	if d.Action != session.NeedsApproval || d.Err.Details["confirm_phrase"] != "CONSOLE-02" || d.Err.Details["confirm_mode"] != "phrase_device" || !strings.HasPrefix(d.RuleID, "vendor.cisco.") {
 		t.Fatalf("%+v", d)
+	}
+}
+
+func TestPolicyConfirmModeReadsSetting(t *testing.T) {
+	f := newBare(t)
+	if m := f.p.confirmMode(); m != risk.ConfirmPhraseRun {
+		t.Fatalf("default %q", m)
+	}
+	_ = f.d.Settings().Set(ctxb, "app.general", map[string]any{"critical_confirmation": "click"})
+	if m := f.p.confirmMode(); m != risk.ConfirmClick {
+		t.Fatalf("click %q", m)
+	}
+	_ = f.d.Settings().Set(ctxb, "app.general", map[string]any{"critical_confirmation": "junk"})
+	if m := f.p.confirmMode(); m != risk.ConfirmPhraseRun {
+		t.Fatalf("junk %q", m)
+	}
+	if m := New(Config{Logger: quiet()}).confirmMode(); m != risk.ConfirmPhraseRun {
+		t.Fatalf("no db %q", m)
 	}
 }
 

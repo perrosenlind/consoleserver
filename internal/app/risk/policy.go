@@ -392,6 +392,8 @@ type Decision struct {
 	Mode string `json:"mode,omitempty"`
 	// ConfirmPhrase must be typed to confirm a critical rule.
 	ConfirmPhrase string `json:"confirm_phrase,omitempty"`
+	// ConfirmMode is the critical-confirmation mode applied (ConfirmClick ...).
+	ConfirmMode string `json:"confirm_mode,omitempty"`
 	// Command is the redacted deciding line (TXFilter only).
 	Command string `json:"command,omitempty"`
 	// Vendor, DeviceID and DeviceName describe the target (TXFilter only).
@@ -466,6 +468,9 @@ func (d Decision) Err() error {
 		e.Details["mode"] = mode
 		if d.ConfirmPhrase != "" {
 			e.Details["confirm_phrase"] = d.ConfirmPhrase
+		}
+		if d.ConfirmMode != "" {
+			e.Details["confirm_mode"] = d.ConfirmMode
 		}
 		return e
 	}

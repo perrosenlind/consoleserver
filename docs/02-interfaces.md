@@ -258,8 +258,13 @@ Risk actions (`contracts.RiskAction`): `allow`, `approval`, `confirm`, `block` (
 within one scope). `confirm`: an interactive source (WEB/RFC2217/TCP) holds the line as an approval with
 `context.mode = "confirm"` that the typing user decides in the terminal pane; automation sources
 (MCP/REST/MACRO/WORKFLOW/TRIGGER/SYSTEM) get an ordinary approval (`mode = "approval"`). Rules may carry
-`consequence` (shown in prompts) and `critical` (approving requires typing `context.confirm_phrase`: the
-device name, or `RUN` when the device is unknown).
+`consequence` (shown in prompts) and `critical` (approving requires what the global setting
+`critical_confirmation` of `/settings/general` says: `click` = nothing, `phrase_run` (default) = type `RUN`,
+`phrase_device` = type the device name, `RUN` when it has none; `context.confirm_phrase` / `confirm_mode` carry
+the phrase/mode at hold time, `confirm_phrase` is absent for `click`). The server enforces the live setting on
+approve; comparison is case-insensitive, trimmed and Unicode (NFKC) normalized, and in `phrase_device` either the
+current device name or the name shown in the prompt is accepted. A refusal (400, `details.field = "confirm"`)
+carries the `confirm_phrase` and `confirm_mode` the server wants.
 
 Risk scope target of a serial session: device = adapter's linked device; vendor = that device's inventory
 vendor, else the app's persisted passive identification (settings key `inventory.identified.<adapterId>`,
@@ -274,7 +279,7 @@ events older than 2 min when imported are stored without live fan-out (no stale 
 Interactive refusal details (WS `{"t":"error"}` / HTTP error envelope): `risk_blocked` and
 `approval_required` carry `details` `{rule_id, rule_name, scope, consequence?, critical?, command (redacted),
 vendor?, device_id?, device_name?, vendor_unknown?}`; `approval_required` adds `approval_id`,
-`mode` (`confirm`|`approval`) and `confirm_phrase` (critical only); a `risk_blocked` with
+`mode` (`confirm`|`approval`), `confirm_phrase` and `confirm_mode` (critical only); a `risk_blocked` with
 `pending_approval_id` means the session is held by that earlier approval. Both also carry `line_erase`
 (how to erase the device input line: `del` | `bs` | `ctrl-u` | `del+ctrl-u` | `bs+ctrl-u`, from the target
 vendor profile's `line_erase`, default `del+ctrl-u`) and `line_length` (characters the device line may

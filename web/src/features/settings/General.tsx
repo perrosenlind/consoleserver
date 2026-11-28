@@ -4,9 +4,15 @@ import { attempt, toast } from '../../state/toasts';
 import { timeZoneOptions } from '../../util/format';
 import { useLoad } from '../policy/lib/hooks';
 import { ErrorCallout, SectionHead, Toggle } from '../policy/lib/ui';
-import { settingsApi, type GeneralSettings, type InventorySettings } from './api';
+import { settingsApi, type CriticalConfirmation, type GeneralSettings, type InventorySettings } from './api';
 
-const DEFAULT: GeneralSettings = { timezone: 'UTC', display_ms: false, scrollback_default: 10000 };
+const DEFAULT: GeneralSettings = { timezone: 'UTC', display_ms: false, scrollback_default: 10000, critical_confirmation: 'phrase_run' };
+
+export const CONFIRMATION_OPTIONS: { value: CriticalConfirmation; label: string }[] = [
+  { value: 'phrase_run', label: 'Type RUN (default)' },
+  { value: 'phrase_device', label: 'Type the device name' },
+  { value: 'click', label: 'Click Run anyway only' },
+];
 
 export function validateGeneral(g: GeneralSettings, zones: string[]): string | null {
   if (!g.timezone || (zones.length > 0 && !zones.includes(g.timezone) && g.timezone !== 'UTC')) return 'Unknown time zone';
@@ -73,6 +79,19 @@ export function GeneralTab() {
             aria-label="Default scrollback"
             onInput={(e) => set({ scrollback_default: Number(e.currentTarget.value) })}
           />
+        </label>
+        <label class="field">
+          <span>Confirming a critical command</span>
+          <select
+            value={g.critical_confirmation}
+            aria-label="Critical command confirmation"
+            onChange={(e) => set({ critical_confirmation: e.currentTarget.value as CriticalConfirmation })}
+          >
+            {CONFIRMATION_OPTIONS.map((o) => (
+              <option value={o.value}>{o.label}</option>
+            ))}
+          </select>
+          <small class="muted">Risk rules marked critical (factory reset, erase ...) hold the line; this is what it takes to run it anyway. The server enforces it.</small>
         </label>
         <label class="check">
           <Toggle checked={g.display_ms} label="Show milliseconds" onChange={(v) => set({ display_ms: v })} /> Show milliseconds in timestamps

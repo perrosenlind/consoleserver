@@ -25,6 +25,9 @@ func TestDecideByBrokerApprovalID(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	st := e.s.Approvals()
+	if err := e.s.d.DB.Settings().Set(ctx, "app.general", map[string]any{"critical_confirmation": risk.ConfirmPhraseDevice}); err != nil {
+		t.Fatal(err)
+	}
 	brokerCtx := map[string]any{CtxBrokerApproval: "apr-broker-1", "critical": true, "confirm_phrase": "CONSOLE-02", "mode": risk.ModeConfirm}
 	m, err := st.Create(ctx, contracts.Approval{Source: contracts.SourceWeb, SessionID: "s1", Action: "send", RuleID: "vendor.fortinet.factory-reset", Context: brokerCtx})
 	if err != nil {

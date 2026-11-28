@@ -58,7 +58,10 @@ type FilterConfig struct {
 	// reported to clients in refusals so their Cancel / Clear line erases
 	// what is left on the device line. nil or invalid = DefaultLineErase.
 	LineErase func(Target) string
-	Clock     func() time.Time // default Engine clock
+	// ConfirmMode returns the global critical-confirmation mode (ConfirmClick,
+	// ConfirmPhraseRun, ConfirmPhraseDevice); nil or invalid = ConfirmPhraseRun.
+	ConfirmMode func() string
+	Clock       func() time.Time // default Engine clock
 }
 
 type clientKey struct {
@@ -542,7 +545,12 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 		}
 	}
 	if worst.Critical && worst.Verdict.Held() {
-		worst.ConfirmPhrase = ConfirmPhrase(tgt)
+		mode := ConfirmPhraseRun
+		if f.cfg.ConfirmMode != nil {
+			mode = NormalizeConfirmMode(f.cfg.ConfirmMode())
+		}
+		worst.ConfirmMode = mode
+		worst.ConfirmPhrase = PhraseFor(mode, tgt)
 	}
 
 	// NeedsApproval: one-shot grant?
@@ -586,6 +594,7 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 			"consequence":    worst.Consequence,
 			"critical":       worst.Critical,
 			"confirm_phrase": worst.ConfirmPhrase,
+			"confirm_mode":   worst.ConfirmMode,
 			"vendor_unknown": worst.VendorUnknown,
 			"line_erase":     worst.LineErase,
 			"line_length":    worst.LineLength,

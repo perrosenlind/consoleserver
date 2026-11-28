@@ -120,9 +120,25 @@ func TestGeneralRoutes(t *testing.T) {
 	if r.code != 200 || !strings.Contains(string(r.body), "Europe/Stockholm") {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
-	in := General{Timezone: "America/New_York", DisplayMS: true, ScrollbackDefault: 5000}
+	if g.CriticalConfirmation != "phrase_run" {
+		t.Fatalf("default mode %q", g.CriticalConfirmation)
+	}
+	in := General{Timezone: "America/New_York", DisplayMS: true, ScrollbackDefault: 5000, CriticalConfirmation: "phrase_device"}
 	if r := e.do("PUT", "/api/v1/settings/general", in, ""); r.code != 200 {
 		t.Fatalf("%d %s", r.code, r.body)
+	}
+	// An older client omitting the field gets the default; a bad value is refused.
+	if r := e.do("PUT", "/api/v1/settings/general", General{Timezone: "UTC", ScrollbackDefault: 5000}, ""); r.code != 200 {
+		t.Fatalf("omitted %d %s", r.code, r.body)
+	}
+	if g, _ := e.h.General(t.Context()); g.CriticalConfirmation != "phrase_run" {
+		t.Fatalf("omitted -> %q", g.CriticalConfirmation)
+	}
+	if r := e.do("PUT", "/api/v1/settings/general", General{Timezone: "UTC", ScrollbackDefault: 5000, CriticalConfirmation: "nope"}, ""); r.code != 400 {
+		t.Fatalf("bad mode %d", r.code)
+	}
+	if r := e.do("PUT", "/api/v1/settings/general", in, ""); r.code != 200 {
+		t.Fatalf("%d", r.code)
 	}
 	if g, _ := e.h.General(t.Context()); g != in {
 		t.Fatalf("%+v", g)

@@ -148,10 +148,20 @@ func New(cfg Config) *Policy {
 		RedactCommand: func(cmd string, t risk.Target) string {
 			return p.redactor.Rules().RedactString(cmd, redact.Target{Vendor: t.Vendor, Profile: t.Profile})
 		},
-		Resubmit:  cfg.Resubmit,
-		LineErase: p.lineErase,
+		Resubmit:    cfg.Resubmit,
+		LineErase:   p.lineErase,
+		ConfirmMode: p.confirmMode,
 	})
 	return p
+}
+
+// confirmMode reads the global critical-confirmation setting (held critical
+// lines are rare, so no cache).
+func (p *Policy) confirmMode() string {
+	if p.cfg.DB == nil {
+		return risk.ConfirmPhraseRun
+	}
+	return risk.NormalizeConfirmMode(p.cfg.DB.Settings().CriticalConfirmation(context.Background()))
 }
 
 // lineErase is the target vendor's line erase mode (vendor profile

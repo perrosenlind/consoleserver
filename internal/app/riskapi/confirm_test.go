@@ -76,30 +76,84 @@ func TestVendorRuleActionOverride(t *testing.T) {
 }
 
 func TestCheckConfirmPhrase(t *testing.T) {
-	crit := contracts.Approval{Context: map[string]any{"critical": true, "confirm_phrase": "CONSOLE-02"}}
+	crit := contracts.Approval{Context: map[string]any{"critical": true, "confirm_phrase": "CONSOLE-02", "device_name": "CONSOLE-02"}}
 	for _, tc := range []struct {
-		a     contracts.Approval
-		typed string
-		ok    bool
+		name    string
+		a       contracts.Approval
+		typed   string
+		mode    string
+		current string
+		ok      bool
+		phrase  string
 	}{
-		{crit, "console-02", true},
-		{crit, " CONSOLE-02 ", true},
-		{crit, "", false},
-		{crit, "RUN", false},
-		{contracts.Approval{Context: map[string]any{"critical": true}}, "", true},
-		{contracts.Approval{Context: map[string]any{"confirm_phrase": "X"}}, "", true},
-		{contracts.Approval{}, "", true},
+		{"default is RUN", crit, "run", "", "", true, ""},
+		{"RUN mode rejects name", crit, "CONSOLE-02", risk.ConfirmPhraseRun, "", false, "RUN"},
+		{"RUN mode trims+case", crit, "  rUn ", risk.ConfirmPhraseRun, "", true, ""},
+		{"RUN mode empty", crit, "", risk.ConfirmPhraseRun, "", false, "RUN"},
+		{"click needs nothing", crit, "", risk.ConfirmClick, "", true, ""},
+		{"device mode name", crit, "console-02", risk.ConfirmPhraseDevice, "", true, ""},
+		{"device mode rejects RUN", crit, "RUN", risk.ConfirmPhraseDevice, "", false, "CONSOLE-02"},
+		{"device mode empty", crit, "", risk.ConfirmPhraseDevice, "", false, "CONSOLE-02"},
+		// Rename race: the device was renamed after the prompt showed the old name.
+		{"rename: new name", crit, "FGT-NEW", risk.ConfirmPhraseDevice, "FGT-NEW", true, ""},
+		{"rename: shown (old) name", crit, "console-02", risk.ConfirmPhraseDevice, "FGT-NEW", true, ""},
+		{"rename: wrong", crit, "other", risk.ConfirmPhraseDevice, "FGT-NEW", false, "FGT-NEW"},
+		// Unicode: fullwidth letters and NFD vs NFC.
+		{"nfkc fullwidth", crit, "ＣＯＮＳＯＬＥ-02", risk.ConfirmPhraseDevice, "", true, ""},
+		{"nfc/nfd", contracts.Approval{Context: map[string]any{"critical": true, "confirm_phrase": "Sw\u00e4"}}, "Swa\u0308", risk.ConfirmPhraseDevice, "", true, ""},
+		{"nameless device falls back to RUN", contracts.Approval{Context: map[string]any{"critical": true}}, "run", risk.ConfirmPhraseDevice, "", true, ""},
+		{"non critical", contracts.Approval{Context: map[string]any{"confirm_phrase": "X"}}, "", risk.ConfirmPhraseRun, "", true, ""},
+		{"empty approval", contracts.Approval{}, "", "", "", true, ""},
 	} {
-		err := CheckConfirmPhrase(tc.a, tc.typed)
+		err := CheckConfirmPhrase(tc.a, tc.typed, tc.mode, tc.current)
 		if (err == nil) != tc.ok {
-			t.Fatalf("%+v %q: %v", tc.a.Context, tc.typed, err)
+			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if err != nil {
 			ce := err.(*contracts.Error)
-			if ce.Code != contracts.ErrInvalid || ce.Details["confirm_phrase"] != "CONSOLE-02" || ce.Details["field"] != "confirm" {
-				t.Fatalf("%+v", ce)
+			if ce.Code != contracts.ErrInvalid || ce.Details["confirm_phrase"] != tc.phrase || ce.Details["field"] != "confirm" ||
+				ce.Details["confirm_mode"] != risk.NormalizeConfirmMode(tc.mode) {
+				t.Fatalf("%s: %+v", tc.name, ce)
 			}
 		}
+	}
+}
+
+// The live setting is enforced end to end through the approve endpoint, and
+// the refusal tells the client the mode and phrase the server wants.
+func TestApproveHonoursCriticalConfirmationSetting(t *testing.T) {
+	shortMirrorWait(t, 50*time.Millisecond)
+	e := newEnv(t)
+	ctx := context.Background()
+	st := e.s.Approvals()
+	mk := func() contracts.Approval {
+		a, _ := st.Create(ctx, contracts.Approval{Source: contracts.SourceWeb, SessionID: "s1", DeviceID: "dev9", Action: "send", RuleID: "r",
+			Context: map[string]any{"critical": true, "confirm_phrase": "OLD-NAME", "device_name": "OLD-NAME", "mode": risk.ModeConfirm}})
+		return a
+	}
+	set := func(mode string) {
+		if err := e.s.d.DB.Settings().Set(ctx, "app.general", map[string]any{"critical_confirmation": mode}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// default (no setting): RUN
+	a := mk()
+	var eb errBody
+	if c := e.do("POST", "/api/v1/approvals/"+a.ID+"/approve", map[string]any{"confirm": "OLD-NAME"}, &eb); c != 400 || eb.Error.Details["confirm_phrase"] != "RUN" || eb.Error.Details["confirm_mode"] != "phrase_run" {
+		t.Fatalf("default %d %+v", c, eb)
+	}
+	set("click")
+	if c := e.do("POST", "/api/v1/approvals/"+a.ID+"/approve", nil, nil); c != 200 {
+		t.Fatalf("click mode %d", c)
+	}
+	// device mode; the resolver (current name) is "dev9" for this device.
+	set("phrase_device")
+	b := mk()
+	if c := e.do("POST", "/api/v1/approvals/"+b.ID+"/approve", map[string]any{"confirm": "run"}, &eb); c != 400 || eb.Error.Details["confirm_mode"] != "phrase_device" {
+		t.Fatalf("device wrong %d %+v", c, eb)
+	}
+	if c := e.do("POST", "/api/v1/approvals/"+b.ID+"/approve", map[string]any{"confirm": "old-name"}, nil); c != 200 {
+		t.Fatalf("device shown name %d", c)
 	}
 }
 
