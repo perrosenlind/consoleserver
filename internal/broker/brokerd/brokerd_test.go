@@ -401,11 +401,17 @@ func TestRunMTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := testutil.Context(t)
-	sess, err := bc.OpenSession(ctx, contracts.OpenSessionRequest{Kind: contracts.KindSerial, Target: key,
-		Principal: contracts.Principal{Name: "t", Source: contracts.SourceREST}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The adapter reaches the DB through the broker's asynchronous hotplug
+	// sync; under CI load the first open can race it and get not_found.
+	var sess contracts.Session
+	testutil.Eventually(t, "adapter synced and session opened", func() bool {
+		sess, err = bc.OpenSession(ctx, contracts.OpenSessionRequest{Kind: contracts.KindSerial, Target: key,
+			Principal: contracts.Principal{Name: "t", Source: contracts.SourceREST}})
+		if err != nil && !strings.Contains(err.Error(), "not_found") {
+			t.Fatal(err)
+		}
+		return err == nil
+	})
 	if sess.Target == key || sess.Target == "" {
 		t.Fatal("target must be normalised to the adapter id", sess.Target)
 	}
