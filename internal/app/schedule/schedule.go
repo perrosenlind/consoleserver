@@ -50,7 +50,7 @@ type Schedule struct {
 	Inputs       map[string]any     `json:"inputs,omitempty"`
 	Enabled      bool               `json:"enabled"`
 	Kind         Kind               `json:"kind"`
-	At           time.Time          `json:"at,omitzero"`    // once
+	At           time.Time          `json:"at,omitzero"`     // once
 	Every        contracts.Duration `json:"every,omitempty"` // interval
 	Cron         string             `json:"cron,omitempty"`  // cron
 	Timezone     string             `json:"timezone,omitempty"`
