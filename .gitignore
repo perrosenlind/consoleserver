@@ -13,3 +13,4 @@ internal/app/webui/dist/*
 *.pem
 *.key
 coverage.out
+.claude/worktrees/
