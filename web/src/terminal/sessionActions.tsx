@@ -8,7 +8,7 @@ import { settings } from '../state/settings';
 import { attempt, toast } from '../state/toasts';
 import { confirmDialog, promptDialog } from '../ui/dialogs';
 import { fileSafe } from '../util/format';
-import { downloadText, downloadUrl } from './clipboard';
+import { copyText, downloadText, downloadUrl } from './clipboard';
 import type { TermController } from './controller';
 
 export type LockState = 'none' | 'mine' | 'other';
@@ -207,6 +207,25 @@ export async function closeSession(s: Session): Promise<boolean> {
   });
   if (!ok) return false;
   return (await attempt(() => api().closeSession(s.id).then(() => true), 'Close session')) ?? false;
+}
+
+/**
+ * Copy button: the selection, else the whole terminal buffer as plain text.
+ * copyText falls back to execCommand where the Clipboard API is unavailable
+ * (plain HTTP, untrusted self-signed HTTPS).
+ */
+export async function copyPaneContent(c: TermController, copy: (t: string) => Promise<boolean> = copyText): Promise<boolean> {
+  const got = c.copyContent();
+  if (!got) {
+    toast('Nothing to copy', 'info');
+    return false;
+  }
+  if (!(await copy(got.text))) {
+    toast('Copy failed — the browser blocked clipboard access', 'error');
+    return false;
+  }
+  toast(`Copied ${got.lines} line${got.lines === 1 ? '' : 's'}${got.selection ? ' (selection)' : ''}`, 'success');
+  return true;
 }
 
 export function exportBuffer(s: Session, c: TermController, kind: 'ansi' | 'text'): void {

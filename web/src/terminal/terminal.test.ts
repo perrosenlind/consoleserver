@@ -143,7 +143,19 @@ describe('TermController', () => {
     stream().h.onGap!({ lost: 0, fromSeq: 9, toSeq: 2, reason: 'reset' });
     expect(c.notice.value?.text).toMatch(/restarted/);
     stream().h.onGap!({ lost: 1, fromSeq: 5, toSeq: 5, reason: 'server' });
-    expect(c.notice.value?.text).toMatch(/1 frame lost/);
+    expect(c.notice.value?.text).toMatch(/1 frame lost \(seq 5\)$/);
+    // Defensive: empty / inverted gaps are ignored (device regression
+    // "Gap: some frames lost (seq 6248–6247)").
+    c.notice.value = null;
+    stream().h.onGap!({ lost: 0, fromSeq: 6248, toSeq: 6247, reason: 'server' });
+    stream().h.onGap!({ lost: 2, fromSeq: 9, toSeq: 3, reason: 'server' });
+    stream().h.onGap!({ lost: 2, fromSeq: 9, reason: 'server' });
+    stream().h.onGap!({ lost: Number.NaN, reason: 'resume' });
+    expect(c.notice.value).toBeNull();
+    expect(c.gapTotal.value).toBe(4);
+    stream().h.onGap!({ lost: 5, reason: 'server' }); // count without range
+    expect(c.notice.peek()?.text).toBe('Gap: 5 frames lost');
+    expect(c.gapTotal.value).toBe(9);
     ev('device_gone');
     expect(c.degraded.value).toBe(true);
     ev('device_back');
@@ -152,7 +164,7 @@ describe('TermController', () => {
     expect(c.lines.value).toEqual({ dtr: true, rts: false });
     ev('lines_changed', { data: {} });
     ev('break');
-    expect(c.notice.value?.text).toBe('BREAK sent');
+    expect(c.notice.peek()?.text).toBe('BREAK sent');
     ev('log_overflow');
     ev('gap');
     ev('attach');

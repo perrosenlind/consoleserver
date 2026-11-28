@@ -40,6 +40,7 @@ const P: Record<string, string> = {
   edit: 'M10.5 2.5l3 3-8 8h-3v-3l8-8Z',
   trash: 'M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4',
   copy: 'M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3',
+  eraser: 'M9.5 2.5l4 4-6.5 6.5H4l-2-2 7.5-8.5ZM6 6.5l3.5 3.5M7 13h7',
   identify: 'M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
   warn: 'M8 2 14.5 13.5h-13L8 2ZM8 6.5v3.5M8 12h.01',
   info: 'M8 14.5A6.5 6.5 0 1 0 8 1.5a6.5 6.5 0 0 0 0 13ZM8 7.5V11M8 5h.01',

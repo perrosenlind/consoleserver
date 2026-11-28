@@ -264,7 +264,7 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		Backend: agent, Store: st, Adapters: adapters.Resolver{DB: database},
 		NetDial: nd.Dial, NetLogKey: nd.LogKey, Filters: []session.TXFilter{pol}, TXView: pol.ViewRedactor(),
 		OnRX: pol.ObserveRX, OnClosed: pol.Forget,
-		RingBytes: s.RingBytes, LockTTL: s.LockTTL, MaxSessions: s.MaxSessions,
+		RingBytes: s.RingBytes, RingDir: filepath.Join(s.StateDir, "run", "broker", "rings"), LockTTL: s.LockTTL, MaxSessions: s.MaxSessions,
 		Logs: func(sid, key string, over func(uint64)) (session.LogSink, error) {
 			return logwriter.New(logwriter.Options{Dir: logDir, LogKey: key, SessionID: sid, OnOverflow: over, Redactor: pol.Redactor(), SyncInterval: s.LogSync, Logger: log})
 		},

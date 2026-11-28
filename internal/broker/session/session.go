@@ -90,7 +90,7 @@ func (m *Manager) newSession(req contracts.OpenSessionRequest, ep backend.Endpoi
 		if mode == "" {
 			mode = contracts.TXShared
 		}
-		ringOpts = append(ringOpts, ring.WithStartSeq(ro.startSeq))
+		ringOpts = append(ringOpts, ring.WithStartSeq(ro.startSeq), ring.WithSeed(ro.seed))
 	}
 	s := &Session{
 		m:         m,
@@ -847,7 +847,12 @@ func (s *Session) closeWith(o closeOpts) {
 			}
 			v.Forget(s.id)
 		}
-		s.event(contracts.SessionEvent{Type: contracts.EvClosed, Message: reason})
+		if !o.suspend {
+			// A suspended session (broker shutdown) is restored with the
+			// same id and continuing seqs: its subscribers see the stream
+			// end without EvClosed and reconnect with their last seq.
+			s.event(contracts.SessionEvent{Type: contracts.EvClosed, Message: reason})
+		}
 		s.mu.Lock()
 		s.state = contracts.SessionClosed
 		s.mu.Unlock()
@@ -859,6 +864,11 @@ func (s *Session) closeWith(o closeOpts) {
 		}
 		s.logMu.Unlock()
 		s.ring.Close()
+		if o.suspend && s.m.cfg.RingDir != "" {
+			if err := saveRingSnapshot(s.m.cfg.RingDir, s.id, s.ring.Snapshot()); err != nil {
+				s.m.log.Warn("saving ring snapshot", "session", s.id, "err", err)
+			}
+		}
 		// Persist the final record before the session leaves the manager,
 		// so SessionRecord never falls back to a stale open record.
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

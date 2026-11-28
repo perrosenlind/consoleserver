@@ -197,6 +197,7 @@ type restoreOpts struct {
 	startSeq uint64
 	created  time.Time
 	mode     contracts.TXMode
+	seed     []contracts.Frame // ring frames retained at suspend (ring snapshot)
 }
 
 func (m *Manager) open(ctx context.Context, req contracts.OpenSessionRequest, ro *restoreOpts) (contracts.Session, error) {
@@ -625,10 +626,19 @@ func (m *Manager) Restore(ctx context.Context) ([]string, error) {
 			continue
 		}
 		start := rec.HeadSeq + 1
+		var seed []contracts.Frame
 		if rec.State != store.StateSuspended {
 			// Crash: the persisted head may be stale; leave headroom so
 			// session seqs never repeat (clients see an explicit gap).
 			start += 1 << 20
+			removeRingSnapshot(m.cfg.RingDir, rec.ID)
+		} else if m.cfg.RingDir != "" {
+			// Clean suspend: replay the retained ring after the restart
+			// so newly attaching web terminals are not blank.
+			var err error
+			if seed, err = loadRingSnapshot(m.cfg.RingDir, rec.ID, m.cfg.RingBytes); err != nil {
+				m.log.Warn("ring snapshot unreadable", "session", rec.ID, "err", err)
+			}
 		}
 		mode := rec.TXMode
 		if mode == contracts.TXExclusive { // ownership is not kept across restarts
@@ -636,7 +646,7 @@ func (m *Manager) Restore(ctx context.Context) ([]string, error) {
 		}
 		sess, err := m.open(ctx, contracts.OpenSessionRequest{Kind: rec.Kind, Target: rec.Target, Title: rec.Title,
 			Principal: contracts.Principal{Name: "system", Source: contracts.SourceSystem}},
-			&restoreOpts{id: rec.ID, startSeq: start, created: rec.CreatedAt, mode: mode})
+			&restoreOpts{id: rec.ID, startSeq: start, created: rec.CreatedAt, mode: mode, seed: seed})
 		if err != nil {
 			m.log.Warn("session not restored", "session", rec.ID, "target", rec.Target, "err", err)
 			if isCode(err, contracts.ErrUnavailable) || isCode(err, contracts.ErrResourceLimit) {
@@ -649,6 +659,7 @@ func (m *Manager) Restore(ctx context.Context) ([]string, error) {
 			m.markClosed(ctx, rec, "superseded by "+sess.ID)
 			continue
 		}
+		removeRingSnapshot(m.cfg.RingDir, rec.ID)
 		ids = append(ids, sess.ID)
 	}
 	return ids, nil
@@ -657,6 +668,7 @@ func (m *Manager) Restore(ctx context.Context) ([]string, error) {
 func (m *Manager) markClosed(ctx context.Context, rec store.SessionRecord, reason string) {
 	now := m.cfg.Now()
 	rec.ClosedAt, rec.State = &now, contracts.SessionClosed
+	removeRingSnapshot(m.cfg.RingDir, rec.ID)
 	if err := m.cfg.Store.SaveSession(ctx, rec); err != nil {
 		m.log.Warn("cannot record session close", "session", rec.ID, "err", err)
 	}

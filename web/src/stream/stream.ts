@@ -4,6 +4,14 @@
 // reconnect passes from_seq=lastSeq and anything with seq <= lastSeq is
 // dropped as a duplicate. A gap is reported when the server says so (ev type
 // "gap") or when the first frame after a resume skips ahead (seq > lastSeq+1).
+// lastSeq only ever holds a seq received by this instance (one pane, one page
+// load): the very first connect sends no from_seq, so the server replays the
+// retained ring.
+//
+// Server gap events carry their lost seq range in ev.data.from_seq/to_seq
+// (seq = to_seq) when it is known; a gap with neither a positive count nor a
+// valid range (e.g. "agent restarted", count unknown) is passed on as an
+// event but never reported as a gap.
 //
 // The class is DOM-free: WebSocket constructor and timers are injectable so the
 // reconnect logic is unit-tested with fakes.
@@ -24,11 +32,26 @@ export interface DataFrame {
 }
 
 export interface GapInfo {
-  /** frames lost if known (server ev gap count, or seq delta) */
+  /** frames lost (server ev gap count, or seq delta); always > 0 except for 'reset' */
   lost: number;
-  fromSeq: number;
-  toSeq: number;
+  /** lost seq range (inclusive, fromSeq <= toSeq) when known */
+  fromSeq?: number;
+  toSeq?: number;
   reason: 'server' | 'resume' | 'reset';
+}
+
+/**
+ * Normalises a server gap event. Returns null for a gap that reports no
+ * loss (count 0/missing and no valid range) — those must not be shown.
+ */
+export function serverGap(ev: SessionEvent): GapInfo | null {
+  const count = typeof ev.count === 'number' && Number.isFinite(ev.count) && ev.count > 0 ? Math.floor(ev.count) : 0;
+  const from = ev.data?.['from_seq'];
+  const to = ev.data?.['to_seq'];
+  const ranged = typeof from === 'number' && typeof to === 'number' && from >= 1 && from <= to;
+  if (ranged) return { lost: count || to - from + 1, fromSeq: from, toSeq: to, reason: 'server' };
+  if (count > 0) return { lost: count, reason: 'server' };
+  return null;
 }
 
 export interface StreamHandlers {
@@ -293,7 +316,7 @@ export class TerminalStream {
         const resumed = this.lastSeq !== undefined;
         if (resumed && typeof m.head_seq === 'number' && m.head_seq < this.lastSeq!) {
           // Server-side sequence restarted (session recreated / ring lost).
-          this.handlers.onGap?.({ lost: 0, fromSeq: this.lastSeq!, toSeq: m.head_seq, reason: 'reset' });
+          this.handlers.onGap?.({ lost: 0, reason: 'reset' });
           this.lastSeq = m.head_seq;
           this.resumePending = false;
         }
@@ -331,8 +354,8 @@ export class TerminalStream {
       const ev = m.ev;
       if (!ev) return;
       if (ev.type === 'gap') {
-        const lost = ev.count ?? 0;
-        this.handlers.onGap?.({ lost, fromSeq: seq - lost, toSeq: seq - 1, reason: 'server' });
+        const g = serverGap(ev);
+        if (g) this.handlers.onGap?.(g);
       }
       if (ev.type === 'closed') this.sessionClosed = true;
       this.handlers.onEvent?.(ev, seq, m.ts);
