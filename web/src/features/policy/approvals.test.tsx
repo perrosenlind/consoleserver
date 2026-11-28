@@ -67,7 +67,9 @@ describe('approvals store', () => {
       ap({ id: 'old', state: 'approved', created_at: future(-60_000) }),
       ap({ id: 'p2', expires_at: future(120_000) }),
       ap({ id: 'p1', expires_at: future(30_000) }),
-      ap({ id: 'gone', expires_at: future(-1) }),
+      // Well in the past: `future()` reads the clock again after `now` was
+      // captured, so a -1 ms expiry raced with `now` and flaked under load.
+      ap({ id: 'gone', expires_at: future(-60_000) }),
       ap({ id: 'newer', state: 'denied', created_at: future(-10) }),
     ];
     expect(sortApprovals(list, now).map((a) => a.id)).toEqual(['p1', 'p2', 'newer', 'gone', 'old']);
