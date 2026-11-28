@@ -52,6 +52,9 @@ type Session struct {
 	// Lines is the current DTR/RTS (and read-only input) state of a serial
 	// session when known; nil for non-serial sessions or unknown state.
 	Lines *ModemLines `json:"lines,omitempty"`
+	// Settings is the live serial configuration of a serial session when
+	// known (may differ from the adapter's stored defaults after Apply).
+	Settings *SerialSettings `json:"settings,omitempty"`
 }
 
 type Attachment struct {

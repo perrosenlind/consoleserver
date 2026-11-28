@@ -166,7 +166,8 @@ GET    /broker/v1/health
 `ttl`/`duration` fields are Go duration strings (`contracts.Duration`); an omitted `ttl` means the
 broker default. Errors use the same `{"error": contracts.Error}` envelope as the public API.
 `Session.head_seq` is the newest seq in the session ring. `Session.lines` (optional, `contracts.ModemLines`)
-is the current DTR/RTS state of a serial session; the app fills it from
+is the current DTR/RTS state and `Session.settings` (optional, `contracts.SerialSettings`) the live port
+settings of a serial session; the app fills both from
 `GET /broker/v1/sessions/{id}/port-state` when the broker omits it. The app also calls
 `POST /broker/v1/policy/reload` after every risk/redaction/maintenance-window change (the broker re-reads
 the `risk_rules`, `redaction_rules` and `maintenance_windows` tables) and delivers approval decisions for

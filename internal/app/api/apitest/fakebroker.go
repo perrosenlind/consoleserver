@@ -39,11 +39,12 @@ type FakeBroker struct {
 }
 
 type fakeSession struct {
-	s    contracts.Session
-	ring []contracts.Frame
-	head uint64
-	subs map[*fakeSub]struct{}
-	log  strings.Builder
+	s            contracts.Session
+	portSettings *contracts.SerialSettings // live settings after ApplySettings (port-state only)
+	ring         []contracts.Frame
+	head         uint64
+	subs         map[*fakeSub]struct{}
+	log          strings.Builder
 }
 
 // NewFakeBroker returns an empty broker.
@@ -494,6 +495,8 @@ func (b *FakeBroker) ApplySettings(ctx context.Context, id string, s contracts.S
 		return err
 	}
 	defer unlock()
+	cur := s
+	fs.portSettings = &cur
 	b.emitLocked(fs, contracts.Frame{Dir: contracts.DirEvent, Event: &contracts.SessionEvent{Type: contracts.EvSettings}})
 	return nil
 }
@@ -534,7 +537,11 @@ func (b *FakeBroker) PortState(ctx context.Context, id string) (contracts.Serial
 	if fs.s.Lines != nil {
 		l = *fs.s.Lines
 	}
-	return contracts.SerialSettings{}, l, nil
+	st := contracts.DefaultSerialSettings()
+	if fs.portSettings != nil {
+		st = *fs.portSettings
+	}
+	return st, l, nil
 }
 
 func (b *FakeBroker) SendBreak(ctx context.Context, id string, d time.Duration, p contracts.Principal) error {

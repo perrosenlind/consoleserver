@@ -202,3 +202,19 @@ func TestLogBookmarkRange(t *testing.T) {
 	sid2 := plain.fb.AddSession(contracts.KindSerial, "a1")
 	plain.expect(plain.do("GET", "/api/v1/sessions/"+sid2+"/log?bookmark_from=b1", nil), 503, "unavailable")
 }
+
+func TestSessionLiveSettings(t *testing.T) {
+	e := newEnv(t)
+	sid := e.fb.AddSession(contracts.KindSerial, "a1")
+	r := e.do("GET", "/api/v1/sessions/"+sid, nil)
+	if st, ok := r.m["settings"].(map[string]any); !ok || st["baud"] != float64(9600) {
+		t.Fatalf("%s", r.raw)
+	}
+	e.expect(e.do("POST", "/api/v1/sessions/"+sid+"/config-lock", map[string]any{}, "X-CSD-Client-Id", "c1"), 200, "")
+	s := contracts.DefaultSerialSettings()
+	s.Baud = 115200
+	r = e.do("PUT", "/api/v1/sessions/"+sid+"/settings", s, "X-CSD-Client-Id", "c1")
+	if r.status != 200 || r.m["settings"].(map[string]any)["baud"] != float64(115200) {
+		t.Fatalf("%d %s", r.status, r.raw)
+	}
+}
