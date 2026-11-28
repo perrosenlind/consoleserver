@@ -796,21 +796,25 @@ install_deps() {
 	# tooling. ca-certificates: ACME/webhooks. iproute2: ip. util-linux: flock (watchdog escalation).
 	# traceroute: agent network/tools/traceroute. python3: scripts/workflows (--no-python skips it).
 	# fake-hwclock: restores the last shutdown time at boot on hosts without an RTC (ADR-017).
-	local want="tcpdump dnsmasq-base hostapd nftables iw iproute2 util-linux ca-certificates openssh-client traceroute"
+	# "soft" packages were added after the first releases: an offline upgrade (e.g. a signed bundle
+	# activated by the agent) must not fail because they are missing, so their install only warns.
+	local want="tcpdump dnsmasq-base hostapd nftables iw iproute2 util-linux ca-certificates openssh-client"
 	local optional="uhubctl rfkill"
+	local soft="traceroute"
 	if ntp_wanted_chrony; then want="$want chrony"; fi
-	if [ "$WITH_PYTHON" = 1 ]; then want="$want python3"; fi
-	if ! has_rtc; then want="$want fake-hwclock"; fi
+	if [ "$WITH_PYTHON" = 1 ]; then soft="$soft python3"; fi
+	if ! has_rtc; then soft="$soft fake-hwclock"; fi
 
-	local missing="" pkg
+	local missing="" missing_soft="" pkg
 	for pkg in $want; do pkg_installed "$pkg" || missing="$missing $pkg"; done
+	for pkg in $soft; do pkg_installed "$pkg" || missing_soft="$missing_soft $pkg"; done
 	if [ "$SKIP_DEPS" = 1 ]; then
-		if [ -n "$missing" ]; then
-			warn "deps: --skip-deps given; missing packages:$missing (features using them will be unavailable)"
+		if [ -n "$missing$missing_soft" ]; then
+			warn "deps: --skip-deps given; missing packages:$missing$missing_soft (features using them will be unavailable)"
 		fi
 		return 0
 	fi
-	if [ -n "$missing" ] || [ "$DRY_RUN" = 1 ]; then
+	if [ -n "$missing$missing_soft" ] || [ "$DRY_RUN" = 1 ]; then
 		sysrun env DEBIAN_FRONTEND=noninteractive apt-get -q update ||
 			warn "deps: apt-get update failed (offline?), trying with cached package lists"
 	fi
@@ -823,13 +827,20 @@ install_deps() {
 			fi
 		fi
 	done
-	if [ -z "$missing" ]; then
+	if [ -z "$missing$missing_soft" ]; then
 		info "deps: all packages present"
 		return 0
 	fi
-	# shellcheck disable=SC2086
-	sysrun env DEBIAN_FRONTEND=noninteractive apt-get -q install -y --no-install-recommends $missing ||
-		die "deps: apt-get install failed for:$missing (offline? install them manually or use --skip-deps)"
+	if [ -n "$missing" ]; then
+		# shellcheck disable=SC2086
+		sysrun env DEBIAN_FRONTEND=noninteractive apt-get -q install -y --no-install-recommends $missing ||
+			die "deps: apt-get install failed for:$missing (offline? install them manually or use --skip-deps)"
+	fi
+	if [ -n "$missing_soft" ]; then
+		# shellcheck disable=SC2086
+		sysrun env DEBIAN_FRONTEND=noninteractive apt-get -q install -y --no-install-recommends $missing_soft ||
+			warn "deps: could not install$missing_soft (offline?); traceroute, scripts or the clock bootstrap stay unavailable until installed"
+	fi
 }
 
 # The agent runs its own hostapd/dnsmasq instances; the distro units would fight over the radio,

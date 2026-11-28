@@ -529,6 +529,16 @@ lib "ROOT='$RTCR'; CSD_TEST_SYSTEM=1; WITH_PYTHON=0; install_deps"
 file_lacks "RTC present: no fake-hwclock" "$FAKE_LOG" "fake-hwclock"
 file_lacks "--no-python: no python3" "$FAKE_LOG" "python3"
 file_has "still installs traceroute" "$FAKE_LOG" " traceroute"
+# Offline upgrade of an older install: only the newer "soft" packages are missing and apt fails.
+reset_fakes
+for p in tcpdump dnsmasq-base hostapd nftables iw iproute2 util-linux ca-certificates openssh-client chrony uhubctl rfkill; do
+	echo "$p" >>"$FAKE_STATE/pkgs"
+done
+touch "$FAKE_STATE/apt-fail"
+lib "ROOT='$RTCR'; CSD_TEST_SYSTEM=1; install_deps"
+eq "missing soft packages do not fail an offline install" "$RC" 0
+out_has "soft package warning" "could not install traceroute python3"
+rm -f "$FAKE_STATE/apt-fail"
 
 covers valid_pubkey install_trust_key ensure_trust_keys
 KEYS="$WORK/keys"
