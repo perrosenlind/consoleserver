@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -23,7 +24,9 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/app/api/apitest"
 	"github.com/perrosenlind/consoleserver/internal/app/server"
 	brokerapi "github.com/perrosenlind/consoleserver/internal/broker/api"
+	"github.com/perrosenlind/consoleserver/internal/config"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/db"
 	"github.com/perrosenlind/consoleserver/internal/obs"
 	"github.com/perrosenlind/consoleserver/internal/pki"
 )
@@ -282,6 +285,7 @@ func TestIntegration(t *testing.T) {
 			"/api/v1/settings/general", "/api/v1/settings/listeners", "/api/v1/settings/acme",
 			"/api/v1/profiles/ssh", "/api/v1/profiles/telnet",
 			"/api/v1/health/dashboard", "/api/v1/health/thresholds", "/api/v1/health/conditions",
+			"/api/v1/system/updates/status", "/api/v1/system/updates/history",
 			"/api/v1/macro-runs", "/api/v1/workflow-nodes", "/api/v1/workflows/schema", "/api/v1/search/presets",
 			"/", "/popout/session/s1",
 		}
@@ -546,5 +550,35 @@ func TestInsecureDevRun(t *testing.T) {
 	}
 	if !ok {
 		t.Fatal("not healthy")
+	}
+}
+
+func TestSetupACME(t *testing.T) {
+	dir := t.TempDir()
+	d, err := db.Open(context.Background(), db.Options{DSN: filepath.Join(dir, "t.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	c := config.Default()
+	c.StateDir = dir
+	ls := []server.Listener{{Address: "192.0.2.10:443", TLS: server.TLSACME}, {Address: "127.0.0.1:8080", TLS: server.TLSPlain}}
+	m, providers := setupACME(context.Background(), c, d, ls, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if m != nil || len(providers) != 0 {
+		t.Fatal("ACME is not configured: no manager, no providers")
+	}
+	if ls[0].TLS != server.TLSSelfSigned {
+		t.Fatal("acme listener not downgraded to self-signed", ls[0].TLS)
+	}
+	// enabled but unreachable CA settings must not fail startup
+	_ = d.Settings().Set(context.Background(), "app.acme", map[string]any{"enabled": true, "directory_url": "https://acme.invalid/dir",
+		"email": "ops@example.com", "domains": []string{"csd.example.com"}, "challenge": "http-01"})
+	ls2 := []server.Listener{{Address: "192.0.2.10:443", TLS: server.TLSACME}}
+	m, providers = setupACME(context.Background(), c, d, ls2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if m != nil && len(providers) != 1 {
+		t.Fatal("manager without provider")
+	}
+	if m == nil && ls2[0].TLS != server.TLSSelfSigned {
+		t.Fatal("not downgraded")
 	}
 }

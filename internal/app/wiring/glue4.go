@@ -367,3 +367,14 @@ func (f fallbackUI) FallbackServeUI(ctx context.Context) (bool, error) {
 func (f fallbackUI) SetFallbackServeUI(ctx context.Context, on bool) error {
 	return f.d.Settings().Set(ctx, keyFallbackServeUI, on)
 }
+
+// stackHealth is the post-update health gate: broker reachable and the
+// database answering.
+func stackHealth(b BrokerClient, d *db.DB) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		if _, err := b.Health(ctx); err != nil {
+			return err
+		}
+		return d.Ping(ctx)
+	}
+}

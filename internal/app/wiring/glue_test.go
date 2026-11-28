@@ -274,3 +274,15 @@ func TestFallbackUIAndReplace(t *testing.T) {
 		t.Fatal(id1, id2, err)
 	}
 }
+
+func TestStackHealth(t *testing.T) {
+	d := openDB(t)
+	fb := &fakeBroker{FakeBroker: apitest.NewFakeBroker()}
+	if err := stackHealth(fb, d)(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fb.healthErr = contracts.Errf(contracts.ErrUnavailable, "down")
+	if err := stackHealth(fb, d)(context.Background()); err == nil {
+		t.Fatal("broker down must fail the gate")
+	}
+}

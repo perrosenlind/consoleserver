@@ -27,9 +27,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/perrosenlind/consoleserver/internal/app/acme"
 	"github.com/perrosenlind/consoleserver/internal/app/agentclient"
 	"github.com/perrosenlind/consoleserver/internal/app/brokerclient"
 	"github.com/perrosenlind/consoleserver/internal/app/server"
+	"github.com/perrosenlind/consoleserver/internal/app/updatewire"
 	"github.com/perrosenlind/consoleserver/internal/app/wiring"
 	"github.com/perrosenlind/consoleserver/internal/config"
 	"github.com/perrosenlind/consoleserver/internal/db"
@@ -206,6 +208,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 
 	var brokerTLS, agentTLS *tls.Config
+	var agentHTTP *http.Client
 	if o.insecureDev {
 		log.Warn("INSECURE DEV MODE: no mTLS to broker/agent")
 		for _, u := range []string{c.App.BrokerURL, c.App.AgentURL} {
@@ -226,6 +229,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		go rot.Run(ctx)
 		brokerTLS = rot.ClientTLSConfig(pki.IdentityBroker)
 		agentTLS = rot.ClientTLSConfig(pki.IdentityAgent)
+		agentHTTP = rot.HTTPClient(pki.IdentityAgent)
 	}
 
 	bc, err := brokerclient.New(c.App.BrokerURL, brokerTLS, brokerclient.Options{Logger: log})
@@ -239,19 +243,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	app, err := wiring.Build(ctx, wiring.Options{Config: c, DB: d, Logger: log, Version: obs.Version, Broker: bc, Agent: ac})
+	wo := wiring.Options{Config: c, DB: d, Logger: log, Version: obs.Version, Broker: bc, Agent: ac}
+	if ac != nil {
+		wo.AgentURL, wo.AgentHTTP = c.App.AgentURL, agentHTTP
+		if agentHTTP == nil { // insecure dev: plain HTTP
+			wo.AgentHTTP = &http.Client{}
+		}
+	}
+	app, err := wiring.Build(ctx, wo)
 	if err != nil {
 		return err
 	}
+	acmeMgr, providers := setupACME(ctx, c, d, ls, log)
 	var srvRef *server.Server
-	srv, err := server.New(server.Config{Listeners: ls, StateDir: c.StateDir, Logger: log,
+	srv, err := server.New(server.Config{Listeners: ls, StateDir: c.StateDir, Logger: log, Providers: providers,
 		OnStarted: func() {
 			go app.AttachServer(ctx, srvRef, ls)
 			if _, err := obs.SdNotify(obs.SdReady); err != nil {
 				log.Warn("sd_notify READY", "err", err)
 			}
 			log.Info("csd-app ready", "version", obs.Version, "listeners", len(ls))
-		}}, app.Handler)
+		}}, updatewire.ChallengeMiddleware(acmeMgr, app.Handler))
 	if err != nil {
 		_ = app.Close(context.Background())
 		return err
@@ -262,6 +274,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defer cancelBG()
 	app.Start(bg)
 	go obs.RunWatchdog(bg, log, liveness(app.Handler, d))
+	if acmeMgr != nil {
+		go func() { _ = acmeMgr.Run(bg) }()
+	}
 	if ac != nil && len(ls) > 0 {
 		// Opt-in (roaming serve_ui): also serve on the Wi-Fi fallback AP address.
 		go wiring.ReconcileFallbackAP(bg, app.Services.Network, srv, ls[0], 15*time.Second, log)
@@ -276,6 +291,47 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	err = errors.Join(err, app.Close(sctx))
 	log.Info("csd-app stopped")
 	return err
+}
+
+// setupACME builds the ACME manager when it is enabled in the settings and
+// returns TLS providers for tls=acme listeners. Errors are logged and ACME
+// is skipped (startup never fails on ACME); acme listeners then fall back
+// to the self-signed certificate.
+func setupACME(ctx context.Context, c *config.Config, d *db.DB, ls []server.Listener, log *slog.Logger) (*acme.Manager, map[string]server.TLSProvider) {
+	var acmeLs []int
+	plain80 := false
+	for i, l := range ls {
+		if l.TLS == server.TLSACME {
+			acmeLs = append(acmeLs, i)
+		}
+		if _, p, _ := net.SplitHostPort(l.Address); p == "80" && l.TLS == server.TLSPlain {
+			plain80 = true
+		}
+	}
+	deps := updatewire.ACMEDeps{StateDir: c.StateDir, Settings: d.Settings(), Logger: log}
+	if len(acmeLs) > 0 && !plain80 {
+		if host, _, err := net.SplitHostPort(ls[acmeLs[0]].Address); err == nil && !server.IsWildcard(host) {
+			deps.HTTPAddr = net.JoinHostPort(host, "80")
+		}
+	}
+	m, factory, err := updatewire.NewACME(deps)
+	if err != nil {
+		log.Warn("ACME disabled", "err", err)
+		m = nil
+	}
+	providers := map[string]server.TLSProvider{}
+	for _, i := range acmeLs {
+		if m != nil {
+			if p := factory(ls[i].Address); p != nil {
+				providers[ls[i].Address] = p
+				continue
+			}
+		}
+		log.Warn("ACME not configured; serving the self-signed certificate", "address", ls[i].Address)
+		ls[i].TLS = server.TLSSelfSigned
+	}
+	_ = ctx
+	return m, providers
 }
 
 // liveness checks the in-process HTTP stack (/healthz) and the database.
