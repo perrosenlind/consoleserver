@@ -1,0 +1,369 @@
+/* Operations section. Uses the theme tokens from styles/app.css only, so
+   light/dark/auto follow automatically. */
+
+.ops-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.ops-tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--fg-2);
+  padding: 6px 12px;
+  cursor: pointer;
+  font: inherit;
+}
+.ops-tabs button:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+.ops-tabs button.on {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.ops-tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ops h2 {
+  font-size: 14px;
+  margin: 0 0 8px;
+}
+.ops h3 {
+  font-size: 13px;
+  margin: 10px 0 6px;
+}
+.ops h4 {
+  font-size: 12px;
+  margin: 8px 0 4px;
+  color: var(--fg-2);
+}
+.ops-pad {
+  padding: 10px 14px 0;
+}
+.ops-pad:empty {
+  display: none;
+}
+.ops-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ops-toolbar h2,
+.ops-toolbar h3 {
+  margin: 0;
+}
+.ops-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.ops-row .field {
+  margin-bottom: 0;
+}
+.ops-grid2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  gap: 12px;
+}
+.ops-grid3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.ops-grid3 ul,
+.ops-conds {
+  margin: 0;
+  padding-left: 16px;
+}
+.ops-conds {
+  list-style: none;
+  padding: 0;
+}
+.ops-conds li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.ops-conds li:last-child {
+  border-bottom: 0;
+}
+.ops-fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px 8px;
+  margin: 0 0 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ops-fieldset legend {
+  padding: 0 4px;
+  font-weight: 600;
+  font-size: 12px;
+}
+.ops-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+.ops-empty {
+  padding: 8px 14px;
+  margin: 0;
+}
+.ops-report {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.ops-scroll {
+  max-height: 360px;
+  overflow: auto;
+}
+.ops-notes {
+  white-space: pre-wrap;
+  background: var(--bg-3);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+  max-height: 240px;
+  overflow: auto;
+  font-family: var(--font-mono);
+}
+.ops-th-table input {
+  width: 72px;
+}
+.ops .table input[type='number'] {
+  width: 84px;
+}
+tr.ops-protected td {
+  background: var(--bg-3);
+}
+.ops-escalated,
+tr.ops-escalated td {
+  background: var(--err-bg);
+}
+.ops-add {
+  color: var(--ok);
+}
+.ops-chg {
+  color: var(--warn);
+}
+.ops-del {
+  color: var(--err);
+}
+
+/* status: icon + label, never colour alone; text keeps text inks */
+.ops-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  color: var(--fg);
+  white-space: nowrap;
+}
+.ops-status .icon {
+  flex: none;
+}
+.ops-tone-ok .icon {
+  color: var(--ok);
+}
+.ops-tone-warn {
+  background: var(--warn-bg);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+.ops-tone-warn .icon {
+  color: var(--warn);
+}
+.ops-tone-err {
+  background: var(--err-bg);
+  border-color: color-mix(in srgb, var(--err) 45%, transparent);
+}
+.ops-tone-err .icon {
+  color: var(--err);
+}
+.ops-tone-info .icon {
+  color: var(--accent);
+}
+.ops-tone-off {
+  color: var(--fg-2);
+}
+
+/* stat tiles */
+.ops-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+.ops-tile-head {
+  display: flex;
+  align-items: center;
+}
+.ops-tile-head h2 {
+  margin: 0;
+}
+.ops-hero {
+  font: 600 30px/1.1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  margin: 6px 0 2px;
+}
+.ops-hero-unit {
+  font-size: 14px;
+  color: var(--fg-2);
+  margin-left: 3px;
+}
+
+/* meter */
+.ops-meter {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bg-3);
+  overflow: visible;
+  margin: 6px 0;
+}
+.ops-meter-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+  transition: width 0.3s;
+}
+.ops-fill-ok,
+.ops-fill-info {
+  background: var(--accent);
+}
+.ops-fill-warn {
+  background: var(--warn);
+}
+.ops-fill-err {
+  background: var(--err);
+}
+.ops-fill-off {
+  background: var(--fg-3);
+}
+.ops-meter-tick {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--warn);
+  border-radius: 1px;
+}
+.ops-meter-tick.crit {
+  background: var(--err);
+}
+.ops-bar-row {
+  margin-bottom: 8px;
+}
+.ops-bar-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* sparkline */
+.ops-spark {
+  margin-top: 6px;
+}
+.ops-spark svg {
+  display: block;
+  overflow: visible;
+  cursor: crosshair;
+  border-bottom: 1px solid var(--border);
+}
+.ops-spark svg:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ops-spark-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.ops-spark-th {
+  stroke: var(--warn);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.7;
+}
+.ops-spark-x {
+  stroke: var(--fg-3);
+  stroke-width: 1;
+}
+.ops-spark-dot {
+  fill: var(--accent);
+  stroke: var(--bg-2);
+  stroke-width: 2;
+}
+.ops-spark-tip {
+  color: var(--fg-2);
+  min-height: 16px;
+  margin-top: 2px;
+}
+.ops-spark-empty {
+  height: 40px;
+  display: flex;
+  align-items: center;
+}
+.ops-table-view summary {
+  cursor: pointer;
+  margin-top: 4px;
+}
+
+/* update steps */
+.ops-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 10px;
+}
+.ops-steps li {
+  padding: 3px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.ops-steps li.ops-step-done {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--ok) 50%, transparent);
+}
+.ops-steps li.ops-step-done::before {
+  content: '✓ ';
+  color: var(--ok);
+}
+.ops-steps li.ops-step-now {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.ops-steps li.ops-step-fail {
+  background: var(--err-bg);
+  border-color: var(--err);
+  color: var(--fg);
+}
+.ops-steps li.ops-step-fail::before {
+  content: '✕ ';
+  color: var(--err);
+}
