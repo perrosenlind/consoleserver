@@ -46,6 +46,10 @@ type Decision struct {
 	// Err, when set for Block/NeedsApproval, is returned to the caller as
 	// is (it carries policy-specific details such as pending_approval_id).
 	Err *contracts.Error
+	// Audited: the filter emitted its own audit event for this decision
+	// (with richer data), so the session does not emit tx.blocked /
+	// tx.approval_required as well.
+	Audited bool
 }
 
 // SessionInfo is the lightweight view of a session handed to TX filters.

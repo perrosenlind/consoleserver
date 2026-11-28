@@ -208,6 +208,10 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	}
 	s.Events = s.Stores.Events
 	a.onRun(func(ctx context.Context) { s.Stores.Events.RunRetention(ctx, time.Hour) })
+	// The broker writes its events (risk, audit, lock) directly into the
+	// shared table; move them into the app's event sequence so queries, SSE
+	// and the Policy timeline see them.
+	a.onRun(func(ctx context.Context) { s.Stores.Events.RunImport(ctx, time.Second) })
 	sink := eventSink{pub: s.Events, log: log}
 
 	// ---- backup + restore-on-start ----------------------------------------

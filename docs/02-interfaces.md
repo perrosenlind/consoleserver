@@ -244,14 +244,48 @@ synchronously. Addresses that cannot be bound are reported in `failed` (and as `
 `SOLListener = {adapter, protocol, address, max_clients, state: listening|failed, error, clients}`.
 
 Policy (broker TX filter + log redaction) is loaded from the DB document tables `risk_rules` (body
-`contracts.RiskRule`; a row with a vendor default's id, e.g. `vendor.cisco.reload`, replaces it),
+`contracts.RiskRule` + riskapi fields `kind`, `origin`, `overridden`, `action_override`; user rows are keyed
+by the row id; rows with `origin` vendor/plugin mirror a built-in rule and are keyed by the body `id`, e.g.
+`vendor.cisco.reload`, so they replace the default with the user's enabled/action override; `kind: 1`
+action rows are not TX rules and are ignored by the broker),
 `redaction_rules` (body `contracts.RedactionRule`) and `maintenance_windows` (body `risk.Window`), plus
-the built-in vendor profile defaults. The app calls `POST /broker/v1/policy/reload` after changing them.
+the built-in defaults: vendor profile rules (`vendor.<vendor>.<id>`, scope `vendor:<vendor>`) and global
+rules from `vendor-profiles/common.yaml` (`global.<id>`, scope `global`). The app calls
+`POST /broker/v1/policy/reload` after changing them.
 Until a policy loaded once, automation sources get `unavailable: policy not loaded`; WEB/TCP/RFC2217 pass.
+
+Risk actions (`contracts.RiskAction`): `allow`, `approval`, `confirm`, `block` (severity in that order
+within one scope). `confirm`: an interactive source (WEB/RFC2217/TCP) holds the line as an approval with
+`context.mode = "confirm"` that the typing user decides in the terminal pane; automation sources
+(MCP/REST/MACRO/WORKFLOW/TRIGGER/SYSTEM) get an ordinary approval (`mode = "approval"`). Rules may carry
+`consequence` (shown in prompts) and `critical` (approving requires typing `context.confirm_phrase`: the
+device name, or `RUN` when the device is unknown).
+
+Risk scope target of a serial session: device = adapter's linked device; vendor = that device's inventory
+vendor, else the app's persisted passive identification (settings key `inventory.identified.<adapterId>`,
+JSON `{"vendor": ...}`), normalized to a vendor profile id (id, name or alias; unknown names count as
+unknown). While the vendor is unknown, the vendor-scoped `approval`/`confirm`/`block` rules of **all**
+vendors apply (never their `allow` rules or vendor-scoped pre-authorizations), so destructive-command
+protection does not depend on identification. SSH/Telnet sessions (target = profile) are vendor-unknown by
+design; local shell sessions use vendor `linux` (no union, global rules only). The broker caches targets
+per session (30 s; 5 s while the vendor is unknown) and drops the cache on every policy reload. Broker
+events older than 2 min when imported are stored without live fan-out (no stale notifications).
+
+Interactive refusal details (WS `{"t":"error"}` / HTTP error envelope): `risk_blocked` and
+`approval_required` carry `details` `{rule_id, rule_name, scope, consequence?, critical?, command (redacted),
+vendor?, device_id?, device_name?, vendor_unknown?}`; `approval_required` adds `approval_id`,
+`mode` (`confirm`|`approval`) and `confirm_phrase` (critical only); a `risk_blocked` with
+`pending_approval_id` means the session is held by that earlier approval. Sending `^U`/`^C` from the
+holding client withdraws a held line (approval denied, `decided_by: withdrawn:<client>`) and clears it.
+Risk events (category `risk`): `risk.blocked`, `risk.approval_requested`, `risk.preauthorized` with
+`session_id`, `adapter_id`, `device_id`, `source` and `data {rule_id, rule_name, scope, client_id, command
+(redacted), approval_id?, mode?, vendor?, vendor_unknown?}`; plus the approval store's `approval.*` events.
 
 Persistence used by the broker: `approvals` (document table, written only by the broker: row name =
 approval id, body `{"approval": Approval, "hold": {...}}`; reloaded on start, doc 10 §7), `sessions_meta` (record incl. `log_key`, `head_seq`, `tx_mode`; state
-`suspended` = open at a clean broker stop), `bookmarks`, `events` (ULID ids), settings
+`suspended` = open at a clean broker stop), `bookmarks`, `events` (broker ids: ULIDs or
+`<type>:<session>:<ts>`; the app's event store re-publishes such rows into its own `ev_<seq>` sequence
+within ~1 s and deletes the originals, so they appear in `GET /api/v1/events` and SSE), settings
 `broker.agent_cursor/<port key>` (agent stream cursor, JSON `{"epoch":"<X-CSD-Ring-Epoch>","seq":N}`; a bare
 number written by older brokers is read as a cursor with unknown epoch) and `broker.serial_over_ip`.
 A cursor seq is only valid within its ring epoch: when the agent stream reports a different

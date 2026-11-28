@@ -58,3 +58,16 @@ waiting for a human would freeze every other writer, interactive users included.
 - Restart test: the broker restarts with a cached snapshot and the app down; automation using the cached
   version still works.
 - Cold-start test with no snapshot: automation is refused, and WEB works.
+
+## Amendment (2026-11): unknown vendor, confirm, overrides
+
+- Destructive-command protection must not depend on identification: while a session's vendor is unknown
+  (no linked device vendor, no persisted `inventory.identified.<adapterId>`), the vendor-scoped
+  `approval`/`confirm`/`block` rules of all vendors apply; vendor `allow` rules never do. Global defaults
+  (`vendor-profiles/common.yaml`) add defence in depth for unmistakable destructive commands.
+- New action `confirm` (between `approval` and `block`): the interactive user who typed the line confirms it
+  in the terminal pane (critical rules: typed device name or `RUN`); automation sources get an approval.
+  Destructive vendor defaults are `confirm` + `critical`; `block` remains for hard blocks.
+- Built-in rules accept an `enabled` and `action` override (risk_rules row keyed by the rule id; the
+  broker replaces the default with it). Risk events written by the broker are imported into the app's
+  event sequence so they are queryable.

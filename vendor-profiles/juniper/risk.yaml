@@ -3,13 +3,17 @@ risk:
   - id: zeroize
     name: Zeroize (factory reset)
     pattern: '^\s*request\s+system\s+zeroize\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Erases all configuration, keys and data (zeroize)
     match: [request system zeroize, '  request system zeroize media']
     nomatch: [show log messages | match zeroize, show system zeroize-status]
   - id: factory-default
     name: Load factory-default configuration
     pattern: '^\s*load\s+factory-default\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Replaces the candidate configuration with the factory default
     match: [load factory-default]
     nomatch: [load merge terminal, show configuration | match factory-default]
   - id: reboot
@@ -27,7 +31,9 @@ risk:
   - id: delete-all
     name: Delete entire configuration hierarchy
     pattern: '^\s*(\[edit\]\s*)?delete\s*$'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Deletes the entire candidate configuration
     match: [delete, '  delete  ']
     nomatch: [delete interfaces ge-0/0/1 unit 0, show | compare | match delete]
   - id: storage-cleanup

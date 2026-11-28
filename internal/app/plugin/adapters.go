@@ -350,8 +350,8 @@ func (p *RiskRulesProvider) Rules(ctx context.Context) ([]contracts.RiskRule, er
 		if r.ID == "" || len(r.ID) > 64 {
 			return nil, fmt.Errorf("%w: rule needs an id", ErrABI)
 		}
-		if r.Action != contracts.RiskBlock && r.Action != contracts.RiskApproval {
-			return nil, fmt.Errorf("%w: rule %s: plugins may only use block or approval actions", ErrABI, r.ID)
+		if r.Action != contracts.RiskBlock && r.Action != contracts.RiskApproval && r.Action != contracts.RiskConfirm {
+			return nil, fmt.Errorf("%w: rule %s: plugins may only use block, confirm or approval actions", ErrABI, r.ID)
 		}
 		if len(r.Pattern) == 0 || len(r.Pattern) > 1024 {
 			return nil, fmt.Errorf("%w: rule %s: pattern length", ErrABI, r.ID)

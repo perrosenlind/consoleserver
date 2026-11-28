@@ -100,7 +100,7 @@ func (w Window) PreAuthorization() (risk.PreAuthorization, bool) {
 
 // ruleView is the REST form of a risk rule: action rules carry the
 // "action:" prefix in pattern (kind is still reported), and builtin/vendor
-// mark vendor-profile and plugin rules (only enabled is patchable).
+// mark vendor-profile and plugin rules (only enabled and action are patchable).
 type ruleView struct {
 	RiskRule
 	Builtin bool   `json:"builtin"`

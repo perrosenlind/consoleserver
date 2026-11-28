@@ -6,6 +6,53 @@ import (
 	"strings"
 )
 
+// checkRiskDefs validates risk rule definitions (duplicate ids, action,
+// regex, self-test examples) and applies the default action (approval).
+func checkRiskDefs(defs []RiskDef, bad func(string, ...any)) {
+	ids := map[string]bool{}
+	for i := range defs {
+		r := &defs[i]
+		where := "risk " + r.ID
+		if ids[r.ID] {
+			bad("%s: duplicate id", where)
+		}
+		ids[r.ID] = true
+		switch r.Action {
+		case "":
+			r.Action = "approval"
+		case "block", "confirm", "approval", "allow":
+		default:
+			bad("%s: invalid action %q", where, r.Action)
+		}
+		re, err := regexp.Compile(r.Pattern)
+		if err != nil {
+			bad("%s: %v", where, err)
+			continue
+		}
+		for _, ex := range r.Match {
+			if !re.MatchString(ex) {
+				bad("%s: example %q should match", where, ex)
+			}
+		}
+		for _, ex := range r.NoMatch {
+			if re.MatchString(ex) {
+				bad("%s: example %q should not match", where, ex)
+			}
+		}
+	}
+}
+
+// compileCommon validates the cross-vendor (global) risk rules of
+// common.yaml.
+func compileCommon(c *Common) error {
+	ve := &ValidationError{File: "common"}
+	checkRiskDefs(c.Risk, func(format string, a ...any) { ve.Errors = append(ve.Errors, fmt.Sprintf(format, a...)) })
+	if len(ve.Errors) > 0 {
+		return ve
+	}
+	return nil
+}
+
 // compileProfile performs semantic validation (beyond JSON Schema), applies
 // defaults and compiles all regexes of p. All problems are reported together.
 func compileProfile(p *Profile) error {
@@ -120,34 +167,10 @@ func compileProfile(p *Profile) error {
 	}
 
 	// Risk and redaction.
-	riskIDs := map[string]bool{}
 	for i := range p.Risk.Risk {
-		r := &p.Risk.Risk[i]
-		where := "risk " + r.ID
-		if riskIDs[r.ID] {
-			bad("%s: duplicate id", where)
-		}
-		riskIDs[r.ID] = true
-		if r.Action == "" {
-			r.Action = "approval"
-		}
-		checkPlatforms(where, r.Platforms)
-		re, err := regexp.Compile(r.Pattern)
-		if err != nil {
-			bad("%s: %v", where, err)
-			continue
-		}
-		for _, ex := range r.Match {
-			if !re.MatchString(ex) {
-				bad("%s: example %q should match", where, ex)
-			}
-		}
-		for _, ex := range r.NoMatch {
-			if re.MatchString(ex) {
-				bad("%s: example %q should not match", where, ex)
-			}
-		}
+		checkPlatforms("risk "+p.Risk.Risk[i].ID, p.Risk.Risk[i].Platforms)
 	}
+	checkRiskDefs(p.Risk.Risk, bad)
 	redIDs := map[string]bool{}
 	for _, r := range p.Risk.Redaction {
 		where := "redaction " + r.ID

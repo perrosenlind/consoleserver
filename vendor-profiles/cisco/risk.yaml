@@ -3,19 +3,25 @@ risk:
   - id: write-erase
     name: Erase startup configuration
     pattern: '^\s*(wr(ite)?\s+erase|erase\s+(startup-config|nvram:|/all\s+nvram:))(\s|$)'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Erases the startup configuration; the next reload comes up unconfigured
     match: [write erase, wr erase, erase startup-config, 'erase nvram:']
     nomatch: [show run | include erase, show startup-config, '! write erase later']
   - id: factory-reset
     name: Factory reset
     pattern: '^\s*factory-reset\s+(all|config|keep-licensing-info)\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Wipes the configuration and resets the device to factory defaults
     match: [factory-reset all, factory-reset keep-licensing-info]
     nomatch: [show factory-reset status]
   - id: format
     name: Format or erase a filesystem
     pattern: '^\s*(format|erase)\s+(flash|bootflash|disk\d|usbflash\d|sdflash|slot\d|nvram)\d?:'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Formats a storage device; images and files on it are lost
     match: ['format flash:', 'erase bootflash:', 'format disk0:']
     nomatch: ['dir flash:', 'show flash:']
   - id: delete-files
@@ -46,7 +52,9 @@ risk:
   - id: clear-config
     name: Clear configuration
     pattern: '^\s*(clear\s+configure\s+all|clear\s+config(uration)?\s+all|write\s+erase\s+boot)\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Clears the whole running configuration
     match: [clear configure all, write erase boot]
     nomatch: [clear counters, clear configure access-list ACL-TEST-not-all]
   - id: shutdown-interface

@@ -40,13 +40,16 @@ export interface Approval {
 }
 
 export const listApprovals = (state?: ApprovalState) => list<Approval>('/approvals', { state, limit: 200 });
-export const approve = (id: string, comment = '') => post<Approval>(`/approvals/${enc(id)}/approve`, { comment });
+/** `confirm` is the typed confirm phrase, required for critical approvals (context.confirm_phrase). */
+export const approve = (id: string, comment = '', confirm?: string) =>
+  post<Approval>(`/approvals/${enc(id)}/approve`, confirm !== undefined && confirm !== '' ? { comment, confirm } : { comment });
 export const deny = (id: string, comment = '') => post<Approval>(`/approvals/${enc(id)}/deny`, { comment });
 export const APPROVALS_STREAM = '/approvals/stream';
 
 // ---------------------------------------------------------------- risk rules
 
-export type RiskAction = 'block' | 'approval' | 'allow';
+/** confirm: the typing user confirms it in the terminal; automation needs an approval. */
+export type RiskAction = 'block' | 'confirm' | 'approval' | 'allow';
 
 export interface RiskRule {
   id: string;
@@ -60,12 +63,22 @@ export interface RiskRule {
   enabled: boolean;
   priority?: number;
   description?: string;
-  /** PROVISIONAL: vendor-profile default rule (only `enabled` patchable). */
+  /** What happens if the command runs (shown in the terminal prompt / block notice). */
+  consequence?: string;
+  /** Critical: confirming requires typing a phrase (the device name, or RUN). */
+  critical?: boolean;
+  /** Built-in rule (vendor profile, plugin or global default): only `enabled` and `action` are patchable; DELETE reverts both. */
   builtin?: boolean;
   vendor?: string;
+  /** vendor | plugin | user (built-in rules report where they come from). */
+  origin?: string;
+  /** Built-in rule whose enabled/action differs from its default. */
+  overridden?: boolean;
+  /** Built-in rule: the action set by the operator (differs from the default). */
+  action_override?: RiskAction;
 }
 
-export type RiskRuleInput = Omit<RiskRule, 'id' | 'builtin' | 'vendor'>;
+export type RiskRuleInput = Omit<RiskRule, 'id' | 'builtin' | 'vendor' | 'origin' | 'overridden' | 'action_override'>;
 
 export interface EvaluateResult {
   action: RiskAction;

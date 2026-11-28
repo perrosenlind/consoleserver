@@ -16,7 +16,7 @@
 // The class is DOM-free: WebSocket constructor and timers are injectable so the
 // reconnect logic is unit-tested with fakes.
 
-import type { Session, SessionEvent, Source, WsClientMessage, WsServerMessage } from '../api/types';
+import type { ErrorBody, Session, SessionEvent, Source, WsClientMessage, WsServerMessage } from '../api/types';
 import { b64ToBytes, bytesToB64 } from '../util/base64';
 
 export type StreamStatus = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed';
@@ -59,6 +59,8 @@ export interface StreamHandlers {
   onData?(f: DataFrame): void;
   onEvent?(ev: SessionEvent, seq: number, ts: number): void;
   onGap?(g: GapInfo): void;
+  /** Server refused a client message (`{t:'error'}`), e.g. risk_blocked / approval_required. */
+  onError?(err: ErrorBody): void;
   onStatus?(s: StreamStatus, detail?: { attempt: number; retryInMs?: number }): void;
 }
 
@@ -333,6 +335,16 @@ export class TerminalStream {
       case 'ev':
         this.onFrame(m);
         return;
+      case 'error': {
+        // Not a stream frame: no seq, never touches resume state.
+        const e = m.error as unknown;
+        if (!e || typeof e !== 'object') return;
+        const b = e as Partial<ErrorBody>;
+        if (typeof b.code !== 'string' || !b.code) return;
+        const details = b.details && typeof b.details === 'object' && !Array.isArray(b.details) ? b.details : undefined;
+        this.handlers.onError?.({ code: b.code as ErrorBody['code'], message: typeof b.message === 'string' ? b.message : '', ...(details ? { details } : {}) });
+        return;
+      }
       default:
         return;
     }

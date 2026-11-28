@@ -3,14 +3,18 @@ risk:
   - id: zeroize
     name: Erase all / zeroize
     pattern: '^\s*erase\s+all(\s+zeroize)?\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Erases all configuration, keys and data (zeroize)
     platforms: [aoscx]
     match: [erase all zeroize, '  erase all']
     nomatch: [show erase-history, '# erase all zeroize is dangerous']
   - id: erase-startup
     name: Erase startup configuration
     pattern: '^\s*erase\s+startup-config\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Erases the startup configuration; the next reload comes up unconfigured
     match: [erase startup-config]
     nomatch: [show startup-config, copy running-config startup-config]
   - id: boot-reload
@@ -23,7 +27,9 @@ risk:
   - id: comware-reset-saved
     name: Reset saved configuration
     pattern: '^\s*reset\s+saved-configuration\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Erases the saved (startup) configuration
     platforms: [comware]
     match: [reset saved-configuration, reset saved-configuration backup]
     nomatch: [display saved-configuration, reset counters interface]
@@ -37,7 +43,9 @@ risk:
   - id: comware-format
     name: Format storage
     pattern: '^\s*format\s+\S+'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Formats a storage device; images and files on it are lost
     platforms: [comware]
     match: ['format flash:']
     nomatch: [display device, 'info-center format unicom']

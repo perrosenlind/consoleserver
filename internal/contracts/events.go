@@ -24,6 +24,9 @@ const (
 	RiskBlock    RiskAction = "block"
 	RiskApproval RiskAction = "approval"
 	RiskAllow    RiskAction = "allow"
+	// RiskConfirm: an interactive (WEB/RFC2217/TCP) user who typed the line
+	// confirms it in-pane; automation sources get an approval instead.
+	RiskConfirm RiskAction = "confirm"
 )
 
 type RiskRule struct {
@@ -37,6 +40,12 @@ type RiskRule struct {
 	Sources           []Source `json:"sources,omitempty"`
 	MaintenanceWindow string   `json:"maintenance_window,omitempty"`
 	Enabled           bool     `json:"enabled"`
+	// Consequence is a short human description of what the command does
+	// ("wipes the configuration"), shown in confirmation prompts.
+	Consequence string `json:"consequence,omitempty"`
+	// Critical rules (confirm/approval) need the device name (or "RUN" when
+	// the device is unknown) typed to confirm interactively.
+	Critical bool `json:"critical,omitempty"`
 }
 
 type ApprovalState string

@@ -109,6 +109,10 @@ func NewEventStore(ctx context.Context, d *db.DB, o Options) (*EventStore, error
 
 // Publish validates, assigns ID/TS, persists and fans out ev.
 func (s *EventStore) Publish(ctx context.Context, ev contracts.Event) (contracts.Event, error) {
+	return s.publish(ctx, ev, true)
+}
+
+func (s *EventStore) publish(ctx context.Context, ev contracts.Event, fanout bool) (contracts.Event, error) {
 	if ev.Type == "" {
 		return ev, contracts.Errf(contracts.ErrInvalid, "event type required")
 	}
@@ -135,7 +139,9 @@ func (s *EventStore) Publish(ctx context.Context, ev contracts.Event) (contracts
 		return contracts.Event{}, err
 	}
 	s.seq++
-	s.hub.Fanout(ev)
+	if fanout {
+		s.hub.Fanout(ev)
+	}
 	return ev, nil
 }
 
@@ -390,6 +396,95 @@ func (s *EventStore) RunRetention(ctx context.Context, interval time.Duration) {
 			slog.Warn("dbstore: event retention failed", "err", err)
 		} else if n > 0 {
 			slog.Info("dbstore: event retention", "removed", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// DefaultImportBatch bounds the foreign events moved per ImportForeign call.
+const DefaultImportBatch = 500
+
+// ImportFanoutMaxAge: imported events older than this are stored without
+// live fan-out, so the first import after an upgrade (a backlog of old
+// broker events) does not trigger notifications for stale events.
+var ImportFanoutMaxAge = 2 * time.Minute
+
+// ImportForeign moves events that other processes wrote straight into the
+// events table (the broker: risk, audit and lock events with ULID or
+// "<type>:<session>:<ts>" ids) into this store's id sequence: each is
+// re-published (new ev_ id, original timestamp, live fan-out unless older
+// than ImportFanoutMaxAge) and its
+// original row deleted. Without this, queries — which only cover ev_ ids —
+// would never return them. At most limit rows (<= 0: DefaultImportBatch)
+// are moved, oldest first. A crash between publish and delete can
+// duplicate an event, never lose one.
+func (s *EventStore) ImportForeign(ctx context.Context, limit int) (int, error) {
+	if limit <= 0 {
+		limit = DefaultImportBatch
+	}
+	rows, err := s.d.QueryContext(ctx, s.d.Rebind("SELECT "+eventCols+" FROM events WHERE id < ? OR id >= ? ORDER BY ts, id LIMIT ?"), idLo, idHi, limit)
+	if err != nil {
+		return 0, err
+	}
+	var evs []contracts.Event
+	for rows.Next() {
+		ev, err := scanEvent(rows)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		evs = append(evs, ev)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, ev := range evs {
+		orig := ev.ID
+		if !events.ValidSeverity(ev.Severity) {
+			ev.Severity = "info"
+		}
+		if ev.Type == "" {
+			ev.Type = "unknown"
+		}
+		live := s.now().Sub(ev.TS) < ImportFanoutMaxAge
+		if _, err := s.publish(ctx, ev, live); err != nil {
+			return n, err
+		}
+		if _, err := s.d.ExecContext(ctx, s.d.Rebind("DELETE FROM events WHERE id = ?"), orig); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// RunImport calls ImportForeign every interval (default 1s) until ctx is
+// done, draining backlogs in batches. Errors are logged.
+func (s *EventStore) RunImport(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		for {
+			n, err := s.ImportForeign(ctx, DefaultImportBatch)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				slog.Warn("dbstore: importing broker events failed", "err", err)
+				break
+			}
+			if n < DefaultImportBatch {
+				break
+			}
 		}
 		select {
 		case <-ctx.Done():

@@ -462,7 +462,9 @@ func (s *Session) processTX(it *txItem) error {
 		case Block:
 			e := contracts.Errf(contracts.ErrRiskBlocked, orStr(d.Reason, "blocked by policy"))
 			e.Details = map[string]any{"rule_id": d.RuleID}
-			s.auditTX("tx.blocked", it.req, d)
+			if !d.Audited {
+				s.auditTX("tx.blocked", it.req, d)
+			}
 			if d.Err != nil {
 				return d.Err
 			}
@@ -470,7 +472,9 @@ func (s *Session) processTX(it *txItem) error {
 		case NeedsApproval:
 			e := contracts.Errf(contracts.ErrApprovalRequired, orStr(d.Reason, "approval required"))
 			e.Details = map[string]any{"rule_id": d.RuleID, "approval_id": d.ApprovalID}
-			s.auditTX("tx.approval_required", it.req, d)
+			if !d.Audited {
+				s.auditTX("tx.approval_required", it.req, d)
+			}
 			if d.Err != nil {
 				return d.Err
 			}

@@ -227,8 +227,8 @@ func (s *Service) patchRule(w http.ResponseWriter, r *http.Request) {
 	}
 	if cur.Origin != OriginUser {
 		for k := range keys {
-			if k != "enabled" && !viewOnlyRuleKeys[k] {
-				restx.WriteError(w, restx.InvalidField(k, cur.Origin+" rules: only enabled is patchable"))
+			if k != "enabled" && k != "action" && !viewOnlyRuleKeys[k] {
+				restx.WriteError(w, restx.InvalidField(k, cur.Origin+" rules: only enabled and action are patchable"))
 				return
 			}
 		}
@@ -550,6 +550,9 @@ func (s *Service) getApproval(w http.ResponseWriter, r *http.Request) {
 
 type decideReq struct {
 	Comment string `json:"comment,omitempty"`
+	// Confirm is the typed confirmation phrase, required to approve an
+	// approval whose context has critical=true (context.confirm_phrase).
+	Confirm string `json:"confirm,omitempty"`
 }
 
 func (s *Service) approve(w http.ResponseWriter, r *http.Request) { s.decide(w, r, true) }
@@ -569,7 +572,7 @@ func (s *Service) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	if !restx.Decode(w, r, &in, true) {
 		return
 	}
-	a, warn, err := s.Decide(r.Context(), id, approve, p, in.Comment)
+	a, warn, err := s.DecideWith(r.Context(), id, approve, p, DecideOptions{Comment: in.Comment, Confirm: in.Confirm})
 	if err != nil {
 		restx.WriteError(w, err)
 		return

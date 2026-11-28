@@ -3,7 +3,9 @@ risk:
   - id: exos-unconfigure-switch
     name: Unconfigure switch (factory reset)
     pattern: '^\s*unconfig(ure)?\s+switch(\s+(all|erase(\s+all)?))?\s*$'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Resets the switch configuration to defaults
     platforms: [exos]
     match: [unconfigure switch, unconfigure switch all, unconfig switch erase all]
     nomatch: [unconfigure vlan lab ipaddress, show switch]
@@ -24,7 +26,9 @@ risk:
   - id: voss-factorydefaults
     name: Boot with factory defaults
     pattern: '^\s*boot\s+config\s+flags\s+factorydefaults\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Boots with factory default configuration
     platforms: [voss]
     match: [boot config flags factorydefaults]
     nomatch: [no boot config flags factorydefaults, show boot config flags]

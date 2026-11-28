@@ -4,7 +4,9 @@ risk:
   - id: factory-reset
     name: Factory reset
     pattern: '^\s*exec(ute)?\s+factoryreset(2)?\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Wipes the configuration and resets the device to factory defaults
     match: [execute factoryreset, '  exec factoryreset', execute factoryreset2]
     nomatch: [show system status, '# execute factoryreset is dangerous', diagnose sys ha status]
   - id: reboot
@@ -16,7 +18,9 @@ risk:
   - id: format-disk
     name: Format disk
     pattern: '^\s*exec(ute)?\s+(formatlogdisk|disk\s+format)\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Formats the disk; logs and data on it are lost
     match: [execute formatlogdisk, execute disk format 16]
     nomatch: [execute disk list]
   - id: restore

@@ -177,11 +177,16 @@ type RiskDef struct {
 	ID        string   `yaml:"id" json:"id"`
 	Name      string   `yaml:"name" json:"name"`
 	Pattern   string   `yaml:"pattern" json:"pattern"`
-	Action    string   `yaml:"action,omitempty" json:"action,omitempty"` // block | approval | allow (default approval)
+	Action    string   `yaml:"action,omitempty" json:"action,omitempty"` // block | confirm | approval | allow (default approval)
 	Platforms []string `yaml:"platforms,omitempty" json:"platforms,omitempty"`
 	Enabled   *bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Match     []string `yaml:"match,omitempty" json:"match,omitempty"`
-	NoMatch   []string `yaml:"nomatch,omitempty" json:"nomatch,omitempty"`
+	// Consequence is shown in confirmation prompts ("erases the startup
+	// configuration"); Critical requires the device name (or RUN) to be
+	// typed to confirm.
+	Consequence string   `yaml:"consequence,omitempty" json:"consequence,omitempty"`
+	Critical    bool     `yaml:"critical,omitempty" json:"critical,omitempty"`
+	Match       []string `yaml:"match,omitempty" json:"match,omitempty"`
+	NoMatch     []string `yaml:"nomatch,omitempty" json:"nomatch,omitempty"`
 }
 
 // RedactionDef is a vendor default redaction rule with self-test examples.
@@ -279,6 +284,9 @@ type Deploy struct {
 type Common struct {
 	Synonyms  map[string][]string `yaml:"synonyms,omitempty"`
 	Highlight HighlightSpec       `yaml:"highlight"`
+	// Risk are global default risk rules (ids "global.<id>", scope global):
+	// defence in depth for unmistakable destructive commands on any vendor.
+	Risk []RiskDef `yaml:"risk,omitempty"`
 }
 
 // Manifest versions a profile set. Update bundles list sha256 per file and are

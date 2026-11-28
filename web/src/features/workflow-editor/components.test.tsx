@@ -8,7 +8,7 @@ import { TemplateInput, parseLoose, formatLoose } from './components/fields';
 import { groupCatalog } from './components/Palette';
 import { inputRefs } from './components/SchemaForm';
 import { fromLocalInput, newSchedule, scheduleProblems, toLocalInput } from './components/ScheduleEditor';
-import { summarizeImpact } from './components/DryRunPanel';
+import { needsApproval, summarizeImpact } from './components/DryRunPanel';
 import { inputSpecProblems, newInput } from './components/WorkflowSettings';
 import { macroScope } from './components/MacroEditor';
 import { EditorStore } from './store';
@@ -287,6 +287,7 @@ describe('WorkflowEditorPage', () => {
       warnings: 1,
       unresolved: 2,
     });
+    expect(needsApproval({ step_id: 'a', target: 't', text: 'x', risk: [{ rule_id: 'r', name: 'n', action: 'confirm' }] })).toBe(true);
   });
 
   it('run dialog: typed inputs, impact confirmation, live run view and cancel', async () => {

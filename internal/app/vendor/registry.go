@@ -18,6 +18,7 @@ type Registry struct {
 	search         *searchIndex
 	tries          map[string]*vendorTries
 	risk           map[string][]contracts.RiskRule
+	global         []contracts.RiskRule
 	redaction      map[string][]contracts.RedactionRule
 	highlight      map[string]HighlightSet
 }
@@ -34,17 +35,13 @@ func (r *Registry) build(profiles map[string]*Profile, order []string, common Co
 	r.risk = map[string][]contracts.RiskRule{}
 	r.redaction = map[string][]contracts.RedactionRule{}
 	r.highlight = map[string]HighlightSet{}
+	for _, d := range common.Risk {
+		r.global = append(r.global, riskRule(d, "global."+d.ID, "global"))
+	}
 	for _, p := range r.list {
 		scope := "vendor:" + p.ID
 		for _, d := range p.Risk.Risk {
-			r.risk[p.ID] = append(r.risk[p.ID], contracts.RiskRule{
-				ID:      "vendor." + p.ID + "." + d.ID,
-				Name:    d.Name,
-				Pattern: multiline + d.Pattern,
-				Scope:   scope,
-				Action:  contracts.RiskAction(d.Action),
-				Enabled: d.Enabled == nil || *d.Enabled,
-			})
+			r.risk[p.ID] = append(r.risk[p.ID], riskRule(d, "vendor."+p.ID+"."+d.ID, scope))
 		}
 		for _, d := range p.Risk.Redaction {
 			r.redaction[p.ID] = append(r.redaction[p.ID], contracts.RedactionRule{
@@ -133,11 +130,30 @@ func (r *Registry) RiskRules(vendor string) []contracts.RiskRule {
 	if vendor != "" {
 		return append([]contracts.RiskRule(nil), r.risk[vendor]...)
 	}
-	var out []contracts.RiskRule
+	out := append([]contracts.RiskRule(nil), r.global...)
 	for _, p := range r.list {
 		out = append(out, r.risk[p.ID]...)
 	}
 	return out
+}
+
+// GlobalRiskRules returns the global default risk rules of common.yaml
+// (ids "global.<id>", scope global). RiskRules("") includes them.
+func (r *Registry) GlobalRiskRules() []contracts.RiskRule {
+	return append([]contracts.RiskRule(nil), r.global...)
+}
+
+func riskRule(d RiskDef, id, scope string) contracts.RiskRule {
+	return contracts.RiskRule{
+		ID:          id,
+		Name:        d.Name,
+		Pattern:     multiline + d.Pattern,
+		Scope:       scope,
+		Action:      contracts.RiskAction(d.Action),
+		Enabled:     d.Enabled == nil || *d.Enabled,
+		Consequence: d.Consequence,
+		Critical:    d.Critical,
+	}
 }
 
 // RedactionRules returns default redaction rules for vendor ("" = all vendors).

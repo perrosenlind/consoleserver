@@ -14,11 +14,33 @@ import (
 // Verdict is the outcome of a policy check, ordered by severity.
 type Verdict uint8
 
+// The numeric values are stable (they appear in JSON); the severity order is
+// Rank: Allow < NeedsApproval < NeedsConfirm < Block.
 const (
 	Allow Verdict = iota
 	NeedsApproval
 	Block
+	// NeedsConfirm: interactive sources confirm in-pane (an approval the
+	// typing user may decide); automation sources need an approval.
+	NeedsConfirm
 )
+
+// Rank is the severity of a verdict (higher is stricter).
+func (v Verdict) Rank() int {
+	switch v {
+	case NeedsApproval:
+		return 1
+	case NeedsConfirm:
+		return 2
+	case Block:
+		return 3
+	}
+	return 0
+}
+
+// Held reports whether the verdict holds the request for a decision
+// (approval or confirm).
+func (v Verdict) Held() bool { return v == NeedsApproval || v == NeedsConfirm }
 
 func (v Verdict) String() string {
 	switch v {
@@ -26,10 +48,25 @@ func (v Verdict) String() string {
 		return "allow"
 	case NeedsApproval:
 		return "approval"
+	case NeedsConfirm:
+		return "confirm"
 	case Block:
 		return "block"
 	}
 	return fmt.Sprintf("verdict(%d)", uint8(v))
+}
+
+// Action returns the contract action of a verdict.
+func (v Verdict) Action() contracts.RiskAction {
+	switch v {
+	case NeedsApproval:
+		return contracts.RiskApproval
+	case NeedsConfirm:
+		return contracts.RiskConfirm
+	case Block:
+		return contracts.RiskBlock
+	}
+	return contracts.RiskAllow
 }
 
 func verdictOf(a contracts.RiskAction) (Verdict, bool) {
@@ -40,15 +77,22 @@ func verdictOf(a contracts.RiskAction) (Verdict, bool) {
 		return NeedsApproval, true
 	case contracts.RiskBlock:
 		return Block, true
+	case contracts.RiskConfirm:
+		return NeedsConfirm, true
 	}
 	return 0, false
 }
 
-// Target is the scope context of a check.
+// Target is the scope context of a check. An empty Vendor means the vendor
+// is unknown: vendor-scoped rules of every vendor then apply when they demand
+// approval, confirm or block (never allow); see the package doc.
 type Target struct {
 	Vendor  string `json:"vendor,omitempty"`
 	Device  string `json:"device,omitempty"`
 	Profile string `json:"profile,omitempty"`
+	// DeviceName is informational (confirmation prompts, the critical-rule
+	// confirm phrase); it is not part of any scope match.
+	DeviceName string `json:"device_name,omitempty"`
 }
 
 // Scope levels, least to most specific.
@@ -103,6 +147,18 @@ func (sc scope) applies(t Target) bool {
 		return t.Device != "" && t.Device == sc.id
 	}
 	return false
+}
+
+// appliesRule is applies plus the unknown-vendor union: a vendor-scoped rule
+// whose verdict is stricter than allow applies to a target whose vendor is
+// unknown, so destructive-command protection never depends on the vendor
+// having been identified. Allow rules (including window-gated allows) of a
+// vendor never apply to an unknown vendor.
+func (sc scope) appliesRule(t Target, v Verdict) bool {
+	if sc.level == levelVendor && t.Vendor == "" {
+		return v != Allow
+	}
+	return sc.applies(t)
 }
 
 func (sc scope) String() string {
@@ -225,7 +281,7 @@ func sourceSet(ss []contracts.Source) map[contracts.Source]bool {
 
 func compilePolicy(p Policy) (*compiledPolicy, error) {
 	cp := &compiledPolicy{windows: map[string]*compiledWindow{}, def: p.Default}
-	if p.Default > Block {
+	if p.Default > NeedsConfirm {
 		return nil, fmt.Errorf("risk: invalid default verdict %d", p.Default)
 	}
 	for _, w := range p.Windows {
@@ -319,28 +375,88 @@ type Input struct {
 type Decision struct {
 	Verdict    Verdict `json:"verdict"`
 	RuleID     string  `json:"rule_id,omitempty"`
+	RuleName   string  `json:"rule_name,omitempty"`
 	Reason     string  `json:"reason,omitempty"`
 	Scope      string  `json:"scope,omitempty"`
 	ApprovalID string  `json:"approval_id,omitempty"`
 	PreAuthID  string  `json:"pre_auth_id,omitempty"` // pre-authorization or window-gated rule that allowed it
 	Window     string  `json:"window,omitempty"`
+	// Consequence and Critical come from the deciding rule.
+	Consequence string `json:"consequence,omitempty"`
+	Critical    bool   `json:"critical,omitempty"`
+	// VendorUnknown: the target vendor was unknown and the deciding rule is
+	// a vendor rule applied through the unknown-vendor union.
+	VendorUnknown bool `json:"vendor_unknown,omitempty"`
+	// Mode is set by TXFilter for held requests: ModeConfirm when the typing
+	// interactive user may confirm in-pane, otherwise ModeApproval.
+	Mode string `json:"mode,omitempty"`
+	// ConfirmPhrase must be typed to confirm a critical rule.
+	ConfirmPhrase string `json:"confirm_phrase,omitempty"`
+	// Command is the redacted deciding line (TXFilter only).
+	Command string `json:"command,omitempty"`
+	// Vendor, DeviceID and DeviceName describe the target (TXFilter only).
+	Vendor     string `json:"vendor,omitempty"`
+	DeviceID   string `json:"device_id,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
+	// Audited: TXFilter emitted a risk event for this decision.
+	Audited bool `json:"-"`
+}
+
+// Approval modes (Decision.Mode, Approval.Context["mode"]).
+const (
+	ModeApproval = "approval"
+	ModeConfirm  = "confirm"
+)
+
+func (d Decision) details() map[string]any {
+	m := map[string]any{"rule_id": d.RuleID}
+	add := func(k, v string) {
+		if v != "" {
+			m[k] = v
+		}
+	}
+	add("rule_name", d.RuleName)
+	add("scope", d.Scope)
+	add("consequence", d.Consequence)
+	add("command", d.Command)
+	add("vendor", d.Vendor)
+	add("device_id", d.DeviceID)
+	add("device_name", d.DeviceName)
+	if d.Critical {
+		m["critical"] = true
+	}
+	if d.VendorUnknown {
+		m["vendor_unknown"] = true
+	}
+	return m
 }
 
 // Err returns the client-facing error for a decision: nil for Allow,
-// risk_blocked for Block and approval_required (details.approval_id) for
-// NeedsApproval.
+// risk_blocked for Block and approval_required (details.approval_id, mode,
+// confirm_phrase) for NeedsApproval and NeedsConfirm. Details also carry
+// rule_id, rule_name, scope, consequence, critical and the redacted command
+// when known, so an interactive client can show what happened.
 func (d Decision) Err() error {
 	switch d.Verdict {
 	case Block:
 		e := contracts.Errf(contracts.ErrRiskBlocked, d.Reason)
-		e.Details = map[string]any{"rule_id": d.RuleID}
+		e.Details = d.details()
 		if d.ApprovalID != "" {
 			e.Details["pending_approval_id"] = d.ApprovalID
 		}
 		return e
-	case NeedsApproval:
+	case NeedsApproval, NeedsConfirm:
 		e := contracts.Errf(contracts.ErrApprovalRequired, d.Reason)
-		e.Details = map[string]any{"approval_id": d.ApprovalID, "rule_id": d.RuleID}
+		e.Details = d.details()
+		e.Details["approval_id"] = d.ApprovalID
+		mode := d.Mode
+		if mode == "" {
+			mode = ModeApproval
+		}
+		e.Details["mode"] = mode
+		if d.ConfirmPhrase != "" {
+			e.Details["confirm_phrase"] = d.ConfirmPhrase
+		}
 		return e
 	}
 	return nil
@@ -385,7 +501,7 @@ func (e *Engine) WindowOpen(id string) bool {
 }
 
 func (r *compiledRule) applies(in *Input, at time.Time) bool {
-	if r.Kind != in.Kind || !r.scope.applies(in.Target) {
+	if r.Kind != in.Kind || !r.scope.appliesRule(in.Target, r.verdict) {
 		return false
 	}
 	if r.sources != nil && !r.sources[in.Principal.Source] {
@@ -461,7 +577,7 @@ func (e *Engine) Evaluate(in Input) Decision {
 		switch {
 		case r.scope.level > bestLevel:
 			best, bestLevel = r, r.scope.level
-		case r.scope.level == bestLevel && r.verdict > best.verdict:
+		case r.scope.level == bestLevel && r.verdict.Rank() > best.verdict.Rank():
 			best = r
 		}
 	}
@@ -479,16 +595,20 @@ func (e *Engine) Evaluate(in Input) Decision {
 	if name == "" {
 		name = best.ID
 	}
-	d := Decision{Verdict: best.verdict, RuleID: best.ID, Scope: best.scope.String()}
+	d := Decision{Verdict: best.verdict, RuleID: best.ID, RuleName: name, Scope: best.scope.String(),
+		Consequence: best.Consequence, Critical: best.Critical,
+		VendorUnknown: best.scope.level == levelVendor && in.Target.Vendor == ""}
 	switch best.verdict {
 	case Block:
 		d.Reason = "blocked by risk rule " + name
 	case NeedsApproval:
 		d.Reason = "risk rule " + name + " requires approval"
+	case NeedsConfirm:
+		d.Reason = "risk rule " + name + " requires confirmation"
 	default:
 		d.Reason = "allowed by risk rule " + name
 	}
-	if d.Verdict == NeedsApproval {
+	if d.Verdict.Held() {
 		for _, g := range gated {
 			if g.scope.level >= bestLevel {
 				d.Verdict = Allow

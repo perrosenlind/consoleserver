@@ -4,7 +4,9 @@ risk:
   - id: reset-configuration
     name: Factory reset
     pattern: '^\s*/?(system\s+)?reset-configuration\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Wipes the configuration and reboots with defaults
     match: [/system reset-configuration, '/system reset-configuration no-defaults=yes', reset-configuration]
     nomatch: [/system resource print, /export]
   - id: reboot

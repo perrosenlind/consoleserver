@@ -69,7 +69,7 @@ export interface DeployRequest {
   no_rollback?: boolean;
 }
 
-export type RiskAction = 'allow' | 'approval' | 'block';
+export type RiskAction = 'allow' | 'approval' | 'confirm' | 'block';
 
 export interface RiskDecision {
   action: RiskAction;

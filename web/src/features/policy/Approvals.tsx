@@ -12,18 +12,44 @@ import { ErrorCallout, SectionHead } from './lib/ui';
 
 export const SOON_MS = 60_000;
 
-export function contextEntries(ctx: Record<string, unknown> | undefined): [string, string][] {
+export function contextEntries(ctx: Record<string, unknown> | undefined, skip: readonly string[] = []): [string, string][] {
   if (!ctx) return [];
-  return Object.entries(ctx).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]);
+  return Object.entries(ctx)
+    .filter(([k]) => !skip.includes(k))
+    .map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]);
 }
 
-function DecisionForm({ a, verb, close }: { a: Approval; verb: 'approve' | 'deny'; close: (v: string | null) => void }) {
+/** Context keys rendered explicitly on the card (not in the generic list). */
+export const SHOWN_CONTEXT = ['mode', 'consequence', 'rule_name', 'critical', 'confirm_phrase'] as const;
+
+/** Typed phrase a critical approval needs (context.confirm_phrase), if any. */
+export function confirmPhraseOf(a: Approval): string | undefined {
+  const v = a.context?.['confirm_phrase'];
+  return typeof v === 'string' && v ? v : undefined;
+}
+
+/** Case-insensitive phrase match; no phrase required = ok. */
+export function phraseMatches(phrase: string | undefined, typed: string): boolean {
+  return !phrase || typed.trim().toLowerCase() === phrase.trim().toLowerCase();
+}
+
+export interface Decision {
+  comment: string;
+  confirm?: string;
+}
+
+function DecisionForm({ a, verb, close }: { a: Approval; verb: 'approve' | 'deny'; close: (v: Decision | null) => void }) {
   const [comment, setComment] = useState('');
+  const [typed, setTyped] = useState('');
+  const phrase = verb === 'approve' ? confirmPhraseOf(a) : undefined;
+  const ok = phraseMatches(phrase, typed);
+  const consequence = typeof a.context?.['consequence'] === 'string' ? (a.context['consequence'] as string) : '';
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        close(comment);
+        if (!ok) return;
+        close(phrase ? { comment, confirm: typed.trim() } : { comment });
       }}
     >
       <h2 class="dlg-title">{verb === 'approve' ? 'Approve' : 'Deny'} request?</h2>
@@ -39,17 +65,26 @@ function DecisionForm({ a, verb, close }: { a: Approval; verb: 'approve' | 'deny
           :
         </p>
         {a.command && <pre class="pa-output mono small">{a.command}</pre>}
+        {consequence && <p class="small">{consequence}</p>}
         {verb === 'approve' && <p class="muted small">Approving lets this exact request through once. Nothing else is authorized.</p>}
       </div>
+      {phrase && (
+        <label class="field">
+          <span>
+            Critical: type <b class="mono">{phrase}</b> to confirm
+          </span>
+          <input class="mono" value={typed} autoComplete="off" aria-label={`Type ${phrase} to confirm`} onInput={(e) => setTyped(e.currentTarget.value)} />
+        </label>
+      )}
       <label class="field">
         <span>Comment (audited, optional)</span>
-        <input autoFocus value={comment} aria-label="Decision comment" onInput={(e) => setComment(e.currentTarget.value)} />
+        <input autoFocus={!phrase} value={comment} aria-label="Decision comment" onInput={(e) => setComment(e.currentTarget.value)} />
       </label>
       <div class="dlg-actions">
         <button type="button" class="btn" onClick={() => close(null)}>
           Cancel
         </button>
-        <button type="submit" class={`btn ${verb === 'approve' ? 'btn-primary' : 'btn-danger'}`}>
+        <button type="submit" disabled={!ok} class={`btn ${verb === 'approve' ? 'btn-primary' : 'btn-danger'}`}>
           {verb === 'approve' ? 'Approve' : 'Deny'}
         </button>
       </div>
@@ -58,9 +93,15 @@ function DecisionForm({ a, verb, close }: { a: Approval; verb: 'approve' | 'deny
 }
 
 export async function decide(a: Approval, verb: 'approve' | 'deny'): Promise<void> {
-  const comment = await openDialog<string | null>((close) => <DecisionForm a={a} verb={verb} close={close} />, null);
-  if (comment === null) return;
-  const res = await attempt(() => (verb === 'approve' ? approve(a.id, comment) : deny(a.id, comment)).then((r) => ({ r })), verb === 'approve' ? 'Approve' : 'Deny');
+  const v = await openDialog<Decision | string | null>((close) => <DecisionForm a={a} verb={verb} close={close} />, null);
+  if (v === null) return;
+  const d: Decision = typeof v === 'string' ? { comment: v } : v;
+  const phrase = verb === 'approve' ? confirmPhraseOf(a) : undefined;
+  if (phrase && !phraseMatches(phrase, d.confirm ?? '')) {
+    toast(`Type ${phrase} to approve this critical request`, 'warning');
+    return;
+  }
+  const res = await attempt(() => (verb === 'approve' ? approve(a.id, d.comment, phrase ? d.confirm : undefined) : deny(a.id, d.comment)).then((r) => ({ r })), verb === 'approve' ? 'Approve' : 'Deny');
   if (!res) return;
   const r = res.r;
   upsertApproval(r && typeof r === 'object' && 'id' in r ? r : { ...a, state: verb === 'approve' ? 'approved' : 'denied' });
@@ -73,11 +114,23 @@ function ApprovalCard({ a, rule, now, tz }: { a: Approval; rule?: RiskRule; now:
   const dev = a.device_id ? devicesById.value.get(a.device_id) : undefined;
   const sess = a.session_id ? sessionsById.value.get(a.session_id) : undefined;
   const state = a.state === 'pending' && !pending ? 'expired' : a.state;
+  const ctx = a.context ?? {};
+  const mode = typeof ctx['mode'] === 'string' ? ctx['mode'] : '';
+  const consequence = typeof ctx['consequence'] === 'string' ? ctx['consequence'] : '';
+  const ctxRuleName = typeof ctx['rule_name'] === 'string' ? ctx['rule_name'] : '';
+  const critical = ctx['critical'] === true || !!confirmPhraseOf(a);
+  const extra = contextEntries(a.context, SHOWN_CONTEXT);
   return (
     <section class={`card pa-approval ${pending ? 'card-attn' : ''}`} aria-label={`Approval ${a.id}`}>
       <div>
         <div class="meta">
           <span class="badge">{a.source}</span>
+          {mode && (
+            <span class={`badge ${mode === 'confirm' ? 'badge-confirm' : 'badge-warn'}`} title={mode === 'confirm' ? 'Interactive confirm rule (the typing user may confirm in the terminal)' : 'Approval rule'}>
+              {mode}
+            </span>
+          )}
+          {critical && <span class="badge badge-err">critical</span>}
           <span>
             Device: <b>{dev?.name ?? a.device_id ?? '—'}</b>
           </span>
@@ -90,7 +143,7 @@ function ApprovalCard({ a, rule, now, tz }: { a: Approval; rule?: RiskRule; now:
             Action: <span class="mono">{a.action}</span>
           </span>
           <span>
-            Rule: <b>{a.rule_name ?? rule?.name ?? a.rule_id}</b>
+            Rule: <b>{a.rule_name ?? (ctxRuleName || undefined) ?? rule?.name ?? a.rule_id}</b>
             {rule && <span class="muted"> ({rule.scope})</span>}
           </span>
         </div>
@@ -99,9 +152,10 @@ function ApprovalCard({ a, rule, now, tz }: { a: Approval; rule?: RiskRule; now:
             {a.command}
           </div>
         )}
-        {contextEntries(a.context).length > 0 && (
+        {consequence && <div class="small">{consequence}</div>}
+        {extra.length > 0 && (
           <div class="meta">
-            {contextEntries(a.context).map(([k, v]) => (
+            {extra.map(([k, v]) => (
               <span>
                 {k}: <span class="mono">{v}</span>
               </span>

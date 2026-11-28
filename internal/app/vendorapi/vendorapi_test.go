@@ -462,7 +462,7 @@ func TestAdapters(t *testing.T) {
 	}
 	ids := map[string]bool{}
 	for _, r := range rules {
-		if !strings.HasPrefix(r.ID, "vendor.") || ids[r.ID] {
+		if !(strings.HasPrefix(r.ID, "vendor.") || strings.HasPrefix(r.ID, "global.")) || ids[r.ID] {
 			t.Fatalf("rule id %q", r.ID)
 		}
 		ids[r.ID] = true

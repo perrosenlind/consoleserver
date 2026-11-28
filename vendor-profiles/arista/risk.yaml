@@ -9,7 +9,9 @@ risk:
   - id: write-erase
     name: Erase startup configuration
     pattern: '^\s*(write\s+erase|erase\s+startup-config|delete\s+(flash:/?)?startup-config)\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Erases the startup configuration; the next reload comes up unconfigured
     match: [write erase, write erase now, erase startup-config, 'delete flash:startup-config', delete startup-config]
     nomatch: [write memory, show startup-config, 'show running-config | include erase']
   - id: delete-flash
@@ -21,7 +23,9 @@ risk:
   - id: format
     name: Format filesystem
     pattern: '^\s*format\s+\S+'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Formats a storage device; images and files on it are lost
     match: ['format flash:']
     nomatch: [show format]
   - id: boot-system

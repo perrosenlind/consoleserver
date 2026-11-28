@@ -9,13 +9,17 @@ risk:
   - id: reset-saved-config
     name: Erase saved configuration
     pattern: '^\s*reset\s+saved-configuration\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Erases the saved (startup) configuration
     match: [reset saved-configuration, ' reset saved-configuration backup']
     nomatch: [display saved-configuration, reset counters interface]
   - id: format
     name: Format storage
     pattern: '^\s*format\s+\S+'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Formats a storage device; images and files on it are lost
     match: ['format flash:', format cfcard]
     nomatch: [display format]
   - id: delete-unreserved
@@ -27,7 +31,9 @@ risk:
   - id: reset-factory
     name: Factory configuration reset
     pattern: '^\s*reset\s+factory-configuration\b'
-    action: block
+    action: confirm
+    critical: true
+    consequence: Resets the device to factory defaults
     match: [reset factory-configuration]
     nomatch: [display factory-configuration]
   - id: startup-software

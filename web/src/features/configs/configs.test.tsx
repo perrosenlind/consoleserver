@@ -93,8 +93,9 @@ describe('stepper model', () => {
     expect(describeCheck({ type: 'prompt' })).toBe('CLI prompt returns');
     expect(describeCheck({ type: 'expect', command: 'show x', expect: 'y' })).toBe('"show x" matches /y/');
     expect(describeCheck({ type: 'other' as never })).toBe('other');
-    render(<>{[riskBadge('block'), riskBadge('approval'), riskBadge('allow')]}</>);
+    render(<>{[riskBadge('block'), riskBadge('approval'), riskBadge('allow'), riskBadge('confirm')]}</>);
     expect(screen.getByText('block')).toBeTruthy();
+    expect(screen.getByText('confirm').className).toContain('badge-confirm');
     const s: PrepareState = { source: 'edited', configId: '', content: 'x\n', strategy: 'commit', confirmMinutes: '5', save: true, checks: [{ type: 'prompt' }] };
     expect(previewRequest('d', 'cisco', s)).toEqual({ device_id: 'd', vendor: 'cisco', content: 'x\n', strategy: 'commit', confirm_minutes: 5, save: true, verification: [{ type: 'prompt' }] });
     expect(previewRequest('d', undefined, { ...s, source: 'captured', configId: 'c1', strategy: '', save: false, checks: [] })).toEqual({ device_id: 'd', config_id: 'c1' });

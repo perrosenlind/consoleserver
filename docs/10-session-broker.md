@@ -257,7 +257,7 @@ The **TX loop** dequeues one `TXRequest` at a time and runs these stages in orde
 | 2 | **TX mode check** (§5) | all | deny → `tx_denied` |
 | 3 | **Broadcast pre-evaluation** | requests with `broadcast_id` | performed by the app's broadcast coordinator *before* enqueue (§10 below); the broker re-checks stage 2 only |
 | 4 | **Line split / line assembler** (ADR-019) | line-oriented sources: split payload on CR/LF into lines. Interactive sources: feed bytes to the per-(session, client) assembler; bytes before a terminator pass on immediately | produces *candidate lines* at each terminator |
-| 5 | **Risk gate** (§43, §44, §45) | each candidate line. Interactive: only the terminator is held. Line-oriented: the whole line is held | `allow` → continue; `block` → drop (line-oriented: whole request fails `risk_blocked`; interactive: terminator dropped, `line_kill` sent); `approval` → create an approval via the app (`approval_required`, `details.approval_id`) |
+| 5 | **Risk gate** (§43, §44, §45) | each candidate line. Interactive: only the terminator is held. Line-oriented: the whole line is held | `allow` → continue; `block` → drop (line-oriented: whole request fails `risk_blocked`; interactive: terminator dropped, the typed text stays on the device line until the user sends `^U`/`^C` — every further Enter is blocked again and reported again); `confirm` → interactive: hold as an approval with `mode: confirm` that the typing user decides in the pane (Run anyway = approve, the held terminator is resent once; Cancel = `^U`, withdraws and clears the line); automation: same as `approval`; `approval` → create an approval (`approval_required`, `details.approval_id`, `details.mode`) |
 | 6 | **Upstream write** | all | serial/shell: binary message on the agent stream (single writer); ssh: channel write; telnet: IAC-escaped write |
 | 7 | **TX echo into session ring** | all | `Frame{dir: tx, source, client, data}` where `data` is the **redacted line-level view** (stage 8): one frame per completed line, nothing while a line is being typed |
 | 8 | **Redaction** (§21) | TX going to the ring, log, export, event, approval context | redacted bytes in `.csl` and in ring TX frames (ADR-019 §4 amendment); ring RX is unredacted |
@@ -266,7 +266,19 @@ Notes:
 - **Risk evaluation.** It uses a compiled rule snapshot (`contracts.RiskRule` list) pushed by the app with a
   version number. Scope resolution order: `device:<id>`, then `profile:<id>`, then `vendor:<id>`, then
   `global`. The most specific matching rule wins; among equals, the most restrictive action wins
-  (`block` > `approval` > `allow`).
+  (`block` > `confirm` > `approval` > `allow`).
+  - Scope target: a serial session's vendor is the linked device's inventory vendor, else the app's
+    persisted identification of the adapter (`inventory.identified.<adapterId>`). The broker cannot see
+    live (not yet persisted) identification. **Unknown vendor:** the `approval`/`confirm`/`block` rules of
+    every vendor apply (vendor `allow` rules and vendor-scoped pre-authorizations do not), so protection
+    never depends on identification having succeeded. Targets are cached 30 s (5 s while unknown) and
+    re-resolved after every policy reload; a new device link or identification takes effect without a
+    restart.
+  - Global defaults (`vendor-profiles/common.yaml`, `global.*`) cover unmistakable destructive commands
+    of any vendor (factory reset/zeroize, erase startup-config, format, reboot/reload as approval).
+  - Every block and every approval/confirm hold emits a `risk` event (`risk.blocked`,
+    `risk.approval_requested`) with rule, session, adapter, device, source and the redacted command; the
+    app imports broker-written events into its event sequence (doc 02 §Persistence).
   - Maintenance windows (§45) are evaluated by the app and expressed in the snapshot as time-bounded
     `allow` overrides.
   - If the broker has no snapshot (the app never connected), automation sources are refused with
