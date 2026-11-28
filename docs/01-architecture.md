@@ -137,3 +137,15 @@ Why not one directory per service with separate modules (`services/api/` …)? S
 - Console pre-trigger: derived from the log segments plus the session ring, so no extra RAM.
 - Concurrency limits: max concurrent workflows, scripts and plugin instances (configurable defaults 4/2/4), all bounded via semaphores.
 - Write coalescing for logs (flush every 1 s or 64 KiB) to limit SD wear; SQLite WAL with `synchronous=NORMAL`.
+
+## 12. Cross-links (design documents and ADR proposals)
+
+Detailed design: [docs index](README.md), documents 03–15. The ADRs in [`decisions/`](decisions/) that refine
+the decisions above are proposals until their status changes:
+- ADR-001: [ADR-021](decisions/ADR-021-broker-restart-and-owner-loss.md) (restart semantics, one agent stream per port).
+- ADR-002: [ADR-022](decisions/ADR-022-risk-policy-ownership-and-tx-queues.md) (per-writer TX sub-queues, policy snapshot), [ADR-019](decisions/ADR-019-interactive-input-risk-redaction.md) (interactive line assembler).
+- ADR-003: [ADR-018](decisions/ADR-018-tx-modes-automation-broadcast.md) (TX modes vs automation, broadcast).
+- ADR-004: [ADR-015](decisions/ADR-015-log-path-non-serial-sessions.md) (log owner keys); record format detail in [12-storage](12-storage.md).
+- ADR-005: [ADR-017](decisions/ADR-017-pki-clock-and-expiry.md) (no-RTC clock skew, expiry recovery, `pki/renew`).
+- §1 plugin isolation: wazero has no fuel metering, so "fuel/time limits" is implemented as wall-time plus concurrency limits ([08-plugin-abi](08-plugin-abi.md) §8).
+- §11 console pre-trigger: [ADR-014](decisions/ADR-014-console-pretrigger-source.md).
