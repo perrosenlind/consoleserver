@@ -46,6 +46,16 @@ type Option func(*Ring)
 // WithMaxSubscribers bounds the number of concurrent subscribers.
 func WithMaxSubscribers(n int) Option { return func(r *Ring) { r.maxSubs = n } }
 
+// WithStartSeq makes the first appended frame get seq n (n >= 1), so a
+// session restored after a broker restart keeps monotonic sequence numbers.
+func WithStartSeq(n uint64) Option {
+	return func(r *Ring) {
+		if n >= 1 && n < FromTail {
+			r.next = n
+		}
+	}
+}
+
 // WithClock overrides the timestamp source (unix ns) used for frames with TS 0
 // and synthetic gap frames.
 func WithClock(now func() int64) Option { return func(r *Ring) { r.now = now } }
@@ -245,8 +255,13 @@ type Sub struct {
 	ended   bool   // guarded by r.mu
 }
 
+// FromTail as fromSeq makes Attach start at the oldest retained frame
+// (tail inclusive), i.e. replay the whole ring then follow live.
+const FromTail = ^uint64(0)
+
 // Attach subscribes starting after fromSeq (0 = live: only frames appended
-// after this call). buffer is the channel capacity (<=0: default).
+// after this call; FromTail = every retained frame, then live). buffer is
+// the channel capacity (<=0: default).
 func (r *Ring) Attach(fromSeq uint64, buffer int) (*Sub, error) {
 	if buffer <= 0 {
 		buffer = DefaultSubscriberBuffer
@@ -267,9 +282,12 @@ func (r *Ring) Attach(fromSeq uint64, buffer int) (*Sub, error) {
 		done:   make(chan struct{}),
 		exited: make(chan struct{}),
 	}
-	if fromSeq == 0 || fromSeq >= r.next {
+	switch {
+	case fromSeq == FromTail:
+		s.cursor = r.tailLocked()
+	case fromSeq == 0 || fromSeq >= r.next:
 		s.cursor = r.next
-	} else {
+	default:
 		s.cursor = fromSeq + 1
 	}
 	r.subs[s] = struct{}{}
