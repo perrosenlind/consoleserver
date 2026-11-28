@@ -1,0 +1,15 @@
+/bin/
+/dist/
+node_modules/
+web/dist/
+internal/app/webui/dist/*
+!internal/app/webui/dist/.keep
+*.db
+*.db-wal
+*.db-shm
+/var/
+.DS_Store
+.env
+*.pem
+*.key
+coverage.out
