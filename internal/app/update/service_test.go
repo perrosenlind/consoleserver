@@ -591,9 +591,19 @@ func TestOSUpgrade(t *testing.T) {
 	if _, err := s.OSUpgrade(ctx, OSUpgradeOptions{Confirm: true, Packages: []string{"bad name;rm"}}); code(err) != contracts.ErrInvalid {
 		t.Fatal(err)
 	}
-	if _, err := s.OSUpgrade(ctx, OSUpgradeOptions{Confirm: true, Packages: make([]string, 600)}); code(err) != contracts.ErrInvalid {
+	if _, err := s.OSUpgrade(ctx, OSUpgradeOptions{Confirm: true, Packages: make([]string, MaxOSPackages+1)}); code(err) != contracts.ErrInvalid {
 		t.Fatal(err)
 	}
+	// Refresh needs an OSPackagesRefresher.
+	if _, err := s.OSUpgradableRefresh(ctx, true); code(err) != contracts.ErrUnavailable {
+		t.Fatal(err)
+	}
+	ro := &refreshOS{}
+	e.cfg.OS = ro
+	if ps, err := e.svc().OSUpgradableRefresh(ctx, true); err != nil || len(ps) != 1 || ro.refreshed != 1 {
+		t.Fatal(ps, err, ro.refreshed)
+	}
+	e.cfg.OS = os1
 	j, err := s.OSUpgrade(ctx, OSUpgradeOptions{Confirm: true, Packages: []string{"openssl"}})
 	if err != nil {
 		t.Fatal(err)

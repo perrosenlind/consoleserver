@@ -114,13 +114,23 @@ error wrapping `update.ErrNoImageRuntime`; the update service then stages the ve
 
 ### OS packages (`update.OSPackages`)
 
-- `GET system/packages/updates` returns the bare array of upgradable packages
-  (`[{"name","current","candidate","security"}]`; `GET system/packages/upgradable[?refresh=1]` is
-  the paged form).
-- `POST system/packages/upgrade {"packages":[…],"confirm":true}` → 202 job (`result
-  {"reboot_required","reboot_packages"}`). **Gap:** `updatewire.AgentPackages.Upgrade` still sends
-  `{"packages"}` without `confirm` and expects a synchronous `{"upgraded","reboot_required","log"}`
-  reply, so OS upgrades from the app do not work against the current agent.
+`updatewire.AgentPackages`:
+
+- `Upgradable` → `GET system/packages/upgradable` → `{"items":[{"name","suite","candidate","current",
+  "arch","security"}],"refreshed","truncated"}` (a bare array, as from the `packages/updates` alias,
+  is accepted too; at most 4096 kept). `RefreshUpgradable` (`update.OSPackagesRefresher`, the app's
+  `GET os-packages?refresh=1`) adds `?refresh=1`: the agent runs `apt-get update` first, `409` while
+  a dpkg/apt lock is held.
+- `Upgrade` → `POST system/packages/upgrade {"packages":[…],"confirm":true}` (empty = all; the app
+  allows at most 200 names, like the agent) → 202 job, polled at `GET system/jobs/{id}` every 2 s,
+  bounded by 70 min (the agent stops apt jobs after 1 h). Transient poll errors are retried until the
+  deadline; a vanished job (`404`) is final.
+- Errors: a `409` at start (installer maintenance flag, dpkg/apt lock, another job) is returned as
+  `conflict`; a `failed` job returns the job's error (apt's `Could not get lock` is `conflict` there);
+  a `canceled` job is `unavailable`.
+- Result: `reboot_required`, `reboot_packages` from the job result, `log` = last 16 KiB of the job
+  output, `upgraded` = packages that left the upgradable list (listed before and after the job;
+  falls back to the requested names when a list fails).
 
 ## Filesystem contract
 

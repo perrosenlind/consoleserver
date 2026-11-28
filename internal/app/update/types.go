@@ -166,10 +166,17 @@ type BundleImageLoader interface {
 
 // OSPackages lists and upgrades Debian packages through the agent (§77).
 type OSPackages interface {
-	// Upgradable is the dry run (`apt-get -s upgrade`): what would be upgraded.
+	// Upgradable lists what would be upgraded from the host's current apt lists (no network).
 	Upgradable(ctx context.Context) ([]Package, error)
-	// Upgrade upgrades the given packages (empty = all upgradable) and blocks until done.
+	// Upgrade upgrades the given packages (empty = all upgradable) and blocks until done. A held
+	// dpkg/apt lock or a live installer maintenance flag is a conflict error.
 	Upgrade(ctx context.Context, packages []string) (OSUpgradeResult, error)
+}
+
+// OSPackagesRefresher is optionally implemented by an OSPackages: refresh the apt lists
+// (`apt-get update`, needs network or a local mirror) before listing.
+type OSPackagesRefresher interface {
+	RefreshUpgradable(ctx context.Context) ([]Package, error)
 }
 
 // Package is one upgradable Debian package.
@@ -178,13 +185,16 @@ type Package struct {
 	Current   string `json:"current"`
 	Candidate string `json:"candidate"`
 	Security  bool   `json:"security,omitempty"`
+	Suite     string `json:"suite,omitempty"` // e.g. stable-security
+	Arch      string `json:"arch,omitempty"`
 }
 
 // OSUpgradeResult reports an OS upgrade.
 type OSUpgradeResult struct {
 	Upgraded       []string `json:"upgraded"`
 	RebootRequired bool     `json:"reboot_required"`
-	Log            string   `json:"log,omitempty"` // bounded tail of the apt output
+	RebootPackages []string `json:"reboot_packages,omitempty"` // packages that asked for the reboot
+	Log            string   `json:"log,omitempty"`             // bounded tail of the apt output
 }
 
 // HealthFunc reports stack health for the post-activation gate (nil = healthy).

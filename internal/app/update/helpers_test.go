@@ -145,6 +145,17 @@ func (f *fakeOS) Upgrade(_ context.Context, p []string) (OSUpgradeResult, error)
 	return OSUpgradeResult{Upgraded: []string{"openssl"}, RebootRequired: true}, f.err
 }
 
+// refreshOS also implements OSPackagesRefresher.
+type refreshOS struct {
+	fakeOS
+	refreshed int
+}
+
+func (f *refreshOS) RefreshUpgradable(ctx context.Context) ([]Package, error) {
+	f.refreshed++
+	return f.Upgradable(ctx)
+}
+
 type eventRec struct {
 	mu  sync.Mutex
 	evs []contracts.Event

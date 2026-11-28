@@ -12,14 +12,14 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/agentclient"
-	"github.com/perrosenlind/consoleserver/internal/app/update"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
-// Agent package API paths (internal/app/update/AGENT_API.md).
+// Agent package API paths (internal/agent/system/API.md "OS packages").
 const (
-	PathPackages       = "/agent/v1/system/packages/updates"
+	PathPackages       = "/agent/v1/system/packages/upgradable"
 	PathPackageUpgrade = "/agent/v1/system/packages/upgrade"
+	PathJobs           = "/agent/v1/system/jobs/"
 )
 
 // Bounds and per-call deadlines. The HTTP client has no global timeout: every call is bounded by
@@ -29,7 +29,9 @@ const (
 	MaxPackages     = 4096     // upgradable packages decoded from the agent
 	MaxUpgradeLog   = 16 << 10 // apt output tail kept in the job
 	listTimeout     = 3 * time.Minute
-	upgradeTimeout  = 60 * time.Minute
+	refreshTimeout  = 7 * time.Minute  // agent runs apt-get update (≤ 5 min) first
+	upgradeTimeout  = 70 * time.Minute // agent stops apt jobs after 1 h
+	pollTimeout     = 30 * time.Second // one job poll
 	maxErrorBodyLen = 64 << 10
 )
 
@@ -68,7 +70,8 @@ func NewHTTPAgent(baseURL string, hc *http.Client) (*HTTPAgent, error) {
 // Call implements AgentCaller.
 func (a *HTTPAgent) Call(ctx context.Context, method, path string, in, out any) error {
 	u := *a.base
-	u.Path = a.base.Path + path
+	p, q, _ := strings.Cut(path, "?") // path may carry a query (packages/upgradable?refresh=1)
+	u.Path, u.RawQuery = a.base.Path+p, q
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -119,63 +122,4 @@ func call(ctx context.Context, c AgentCaller, d time.Duration, method, path stri
 	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	return c.Call(ctx, method, path, in, out)
-}
-
-// AgentPackages must satisfy update.OSPackages. Core updates and images go through
-// update.AgentInstaller (job-based agent contract), see NewUpdate.
-var _ update.OSPackages = AgentPackages{}
-
-// AgentPackages implements update.OSPackages over the agent.
-type AgentPackages struct{ Agent AgentCaller }
-
-// Upgradable implements update.OSPackages. The agent returns a bare JSON array; a
-// {"items":[...]} page is accepted as well.
-func (a AgentPackages) Upgradable(ctx context.Context) ([]update.Package, error) {
-	var raw json.RawMessage
-	if err := call(ctx, a.Agent, listTimeout, http.MethodGet, PathPackages, nil, &raw); err != nil {
-		return nil, err
-	}
-	raw = bytes.TrimSpace(raw)
-	var ps []update.Package
-	switch {
-	case len(raw) == 0 || string(raw) == "null":
-		return []update.Package{}, nil
-	case raw[0] == '[':
-		if err := json.Unmarshal(raw, &ps); err != nil {
-			return nil, contracts.Errf(contracts.ErrInternal, "decode agent packages: "+err.Error())
-		}
-	default:
-		var page struct {
-			Items []update.Package `json:"items"`
-		}
-		if err := json.Unmarshal(raw, &page); err != nil {
-			return nil, contracts.Errf(contracts.ErrInternal, "decode agent packages: "+err.Error())
-		}
-		ps = page.Items
-	}
-	if len(ps) > MaxPackages {
-		ps = ps[:MaxPackages]
-	}
-	if ps == nil {
-		ps = []update.Package{}
-	}
-	return ps, nil
-}
-
-// Upgrade implements update.OSPackages; it blocks until the agent reports the result.
-func (a AgentPackages) Upgrade(ctx context.Context, packages []string) (update.OSUpgradeResult, error) {
-	if packages == nil {
-		packages = []string{}
-	}
-	var res update.OSUpgradeResult
-	if err := call(ctx, a.Agent, upgradeTimeout, http.MethodPost, PathPackageUpgrade, map[string]any{"packages": packages}, &res); err != nil {
-		return update.OSUpgradeResult{}, err
-	}
-	if len(res.Log) > MaxUpgradeLog {
-		res.Log = res.Log[len(res.Log)-MaxUpgradeLog:]
-	}
-	if len(res.Upgraded) > MaxPackages {
-		res.Upgraded = res.Upgraded[:MaxPackages]
-	}
-	return res, nil
 }

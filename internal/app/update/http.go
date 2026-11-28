@@ -182,7 +182,12 @@ func (s *Service) hRollback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) hOSList(w http.ResponseWriter, r *http.Request) {
-	ps, err := s.OSUpgradable(r.Context())
+	refresh := r.URL.Query().Get("refresh")
+	if refresh != "" && refresh != "0" && refresh != "1" && refresh != "true" && refresh != "false" {
+		writeErr(w, errf(contracts.ErrInvalid, "refresh must be 1, 0, true or false"))
+		return
+	}
+	ps, err := s.OSUpgradableRefresh(r.Context(), refresh == "1" || refresh == "true")
 	if err != nil {
 		writeErr(w, err)
 		return
