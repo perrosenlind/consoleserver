@@ -201,7 +201,7 @@ func TestProcedures(t *testing.T) {
 	}
 	// All built-ins compile and their prompts match the expected prompts.
 	prompts := map[string][]string{
-		"fortinet": {"FGT-LAB-A # ", "FGT-LAB-A (interface) # ", "FGT $ "},
+		"fortinet": {"FGT-LAB-A # ", "FGT-LAB-A (interface) # ", "FGT $ ", "FGT (LAN Subnet) # ", "FGT (10.0.0.0/24) # ", "FGT (\"wan1\") # "},
 		"cisco":    {"R1#", "R1>", "R1(config)#", "R1(config-if)#", "sw-01.lab(config-line)#"},
 		"juniper":  {"user@sw> ", "user@sw# ", "{master:0}user@sw> "},
 	}

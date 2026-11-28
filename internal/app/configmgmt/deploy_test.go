@@ -2,11 +2,13 @@ package configmgmt
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -938,5 +940,61 @@ func TestCheckValidate(t *testing.T) {
 	}
 	if (Check{}).timeout() != 10*time.Second || (Check{Timeout: contracts.Duration(time.Second)}).timeout() != time.Second {
 		t.Error("timeout default")
+	}
+}
+
+func TestDeployErrorsAreRedacted(t *testing.T) {
+	h := newHarness(t, func(h *harness) { h.deps.Sessions = nil })
+	// The device echoes the secret line but never returns a prompt after it.
+	ft := h.b.sessions["fgt-ssh"].term.(*fortiTerm)
+	orig := ft.l.onLine
+	ft.l.onLine = func(line string) string {
+		if strings.Contains(line, "topsecret") {
+			return ""
+		}
+		return orig(line)
+	}
+	ch := h.preview(t, PreviewRequest{DeviceID: "fgt1", SessionID: "fgt-ssh", Vendor: "fortinet",
+		Content: "config system admin\n    edit \"ops\"\n        set password ENC topsecret\n    next\nend\n",
+		Pacing:  &Pacing{LineTimeout: contracts.Duration(200 * time.Millisecond)}})
+	j, ch := h.deploy(t, DeployRequest{ChangeID: ch.ID})
+	if ch.State != StateRolledBack && ch.State != StateRollbackFailed {
+		t.Fatalf("state %s", ch.State)
+	}
+	cj, _ := json.Marshal(ch)
+	jj, _ := json.Marshal(j)
+	if strings.Contains(string(cj), "topsecret") || strings.Contains(string(jj), "topsecret") {
+		t.Errorf("secret leaked:\nchange=%s\njob=%s", cj, jj)
+	}
+	if !strings.Contains(ch.Deploy.Error, "timeout") {
+		t.Errorf("deploy error %q", ch.Deploy.Error)
+	}
+}
+
+func TestShutdownDuringDeployStillRollsBack(t *testing.T) {
+	h := newHarness(t)
+	lines := "ntp server 192.0.2.11\nntp server 192.0.2.12\nntp server 192.0.2.13\nntp server 192.0.2.14\nntp server 192.0.2.15\n"
+	ch := h.preview(t, PreviewRequest{DeviceID: "r1", SessionID: "cisco-ssh", Vendor: "cisco", Content: lines,
+		Pacing: &Pacing{LineDelay: contracts.Duration(30 * time.Millisecond)}})
+	var once sync.Once
+	h.b.sendErr = func(_, d string) error {
+		if d == "ntp server 192.0.2.12\r" {
+			once.Do(func() { go h.svc.Close() })
+		}
+		return nil
+	}
+	before := h.cisco.snapshot()
+	_, ch = h.deploy(t, DeployRequest{ChangeID: ch.ID})
+	if ch.State != StateRolledBack {
+		t.Fatalf("state %s: %s / %+v", ch.State, ch.Error, ch.Rollback)
+	}
+	if !strings.Contains(h.b.sentText("cisco-ser"), "configure replace flash:csd-rollback.cfg force\r") {
+		t.Error("rollback not sent on serial after shutdown")
+	}
+	if !reflect.DeepEqual(h.cisco.snapshot(), before) {
+		t.Error("config not restored")
+	}
+	if strings.Contains(h.b.sentText("cisco-ssh"), "192.0.2.15") {
+		t.Error("deploy continued after shutdown")
 	}
 }

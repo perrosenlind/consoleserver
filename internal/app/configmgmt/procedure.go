@@ -200,7 +200,7 @@ func FortiGateProcedure() Procedure {
 	return Procedure{
 		Vendor:        "fortinet",
 		Platform:      "fortigate",
-		Prompt:        `^[\w.-]+(?: \([\w.-]+\))? [#$] ?$`,
+		Prompt:        `^[\w.-]+(?: \([^)]*\))? [#$] ?$`,
 		PagerPattern:  `--More--`,
 		PagerResponse: " ",
 		Confirms: []Confirm{

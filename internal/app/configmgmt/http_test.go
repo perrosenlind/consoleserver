@@ -224,6 +224,15 @@ func TestJobManager(t *testing.T) {
 	if _, err := m.start("deploy", "d1", "", func(context.Context) (string, error) { return "", nil }); errCode(err) != contracts.ErrConflict {
 		t.Errorf("same device: %v", err)
 	}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if j, _ := m.get(j1.ID); j.State == JobRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("j1 never started")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	// Concurrency 1: second device queues.
 	j2, _ := m.start("deploy", "d2", "chg", func(context.Context) (string, error) { return "", errors.New("plain failure") })
 	j3, _ := m.start("capture", "d3", "", func(context.Context) (string, error) {

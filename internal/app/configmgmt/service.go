@@ -38,6 +38,9 @@ type Config struct {
 	PreviewCommandLimit int // default 2000
 	// DefaultSerialBaud is used for duration estimates.
 	DefaultSerialBaud int // default 9600
+	// RollbackTimeout bounds cleanup + rollback after a failure; it runs even
+	// when the job is cancelled (shutdown). Default 10 min.
+	RollbackTimeout time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -59,6 +62,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.DefaultSerialBaud <= 0 {
 		c.DefaultSerialBaud = 9600
+	}
+	if c.RollbackTimeout <= 0 {
+		c.RollbackTimeout = 10 * time.Minute
 	}
 	return c
 }

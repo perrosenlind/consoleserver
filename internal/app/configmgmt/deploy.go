@@ -119,7 +119,21 @@ func (d *deployer) save(ctx context.Context) {
 	}
 }
 
+// red redacts device output and commands before they are stored (§21).
+func (d *deployer) red(s string) string { return d.s.d.Redactor.Redact(d.ch.Vendor, s) }
+
+// event appends a redacted change event.
+func (d *deployer) event(level, msg string, data map[string]any) {
+	for k, v := range data {
+		if sv, ok := v.(string); ok {
+			data[k] = d.red(sv)
+		}
+	}
+	d.ch.event(d.s.now(), level, d.red(msg), data)
+}
+
 func (d *deployer) to(ctx context.Context, st ChangeState, msg string) {
+	msg = d.red(msg)
 	if err := d.ch.transition(d.s.now(), st, msg); err != nil {
 		d.s.log.Error("change transition", "err", err)
 	}
@@ -141,7 +155,7 @@ func (d *deployer) fail(ctx context.Context, msg string, err error) {
 	if err != nil {
 		msg += ": " + err.Error()
 	}
-	d.ch.Error = msg
+	d.ch.Error = d.red(msg)
 	d.to(ctx, StateFailed, msg)
 }
 
@@ -176,7 +190,7 @@ func (s *Service) runDeploy(ctx context.Context, ch *Change, req DeployRequest) 
 			if ch.Deploy != nil {
 				ch.Deploy.TXModeError = rerr.Error()
 			}
-			ch.event(s.now(), "warning", "restoring TX mode failed: "+rerr.Error(), nil)
+			d.event("warning", "restoring TX mode failed: "+rerr.Error(), nil)
 			d.save(ctx)
 		}
 	}()
@@ -193,7 +207,7 @@ func (s *Service) runDeploy(ctx context.Context, ch *Change, req DeployRequest) 
 	d.to(ctx, StateDeploying, fmt.Sprintf("deploying with strategy %s", d.pl.Strategy))
 	if err := d.deploy(ctx); err != nil {
 		ch.Deploy.FinishedAt = s.now()
-		ch.Deploy.Error, ch.Deploy.ErrorCode = err.Error(), string(errCode(err))
+		ch.Deploy.Error, ch.Deploy.ErrorCode = d.red(err.Error()), string(errCode(err))
 		d.fail(ctx, "deploy", err)
 		d.afterFailure(ctx)
 		return ch
@@ -222,26 +236,26 @@ func (d *deployer) backup(ctx context.Context) bool {
 	s, ch := d.s, d.ch
 	meta, err := s.captureOn(ctx, d.term, d.t, ReasonPreChange, ch.ID, d.p)
 	if err != nil {
-		ch.Backup.CaptureError = err.Error()
+		ch.Backup.CaptureError = d.red(err.Error())
 		if !d.req.AcknowledgeNoBackup {
 			d.fail(ctx, "mandatory pre-change backup failed; deploy aborted (set acknowledge_no_backup with no_backup_reason to override)", err)
 			return false
 		}
 		ch.Backup.Skipped, ch.Backup.SkipReason = true, d.req.NoBackupReason
-		ch.event(s.now(), "warning", "PRE-CHANGE BACKUP SKIPPED: "+d.req.NoBackupReason,
+		d.event("warning", "PRE-CHANGE BACKUP SKIPPED: "+d.req.NoBackupReason,
 			map[string]any{"capture_error": err.Error(), "acknowledged_by": d.p.Name})
-		s.emit(ctx, "warning", "config.backup.skipped", "deploying without pre-change backup: "+d.req.NoBackupReason, ch.DeviceID, ch.SessionID,
-			map[string]any{"change_id": ch.ID, "capture_error": err.Error()})
+		s.emit(ctx, "warning", "config.backup.skipped", "deploying without pre-change backup: "+d.red(d.req.NoBackupReason), ch.DeviceID, ch.SessionID,
+			map[string]any{"change_id": ch.ID, "capture_error": d.red(err.Error())})
 		d.save(ctx)
 	} else {
 		ch.Backup.ConfigID, ch.Backup.SHA256 = meta.ID, meta.SHA256
-		ch.event(s.now(), "info", "pre-change backup stored", map[string]any{"config_id": meta.ID, "sha256": meta.SHA256})
+		d.event("info", "pre-change backup stored", map[string]any{"config_id": meta.ID, "sha256": meta.SHA256})
 		d.save(ctx)
 	}
 	if cp := d.t.proc.Deploy.Checkpoint; len(cp) > 0 && d.pl.Strategy != StrategyCommit && d.pl.Strategy != StrategyReplace {
 		if err := d.runSteps(ctx, d.term, cmds("checkpoint", cp, waitPrompt)); err != nil {
-			ch.Backup.CheckpointErr = err.Error()
-			ch.event(s.now(), "warning", "on-device checkpoint failed; vendor rollback unavailable", map[string]any{"error": err.Error()})
+			ch.Backup.CheckpointErr = d.red(err.Error())
+			d.event("warning", "on-device checkpoint failed; vendor rollback unavailable", map[string]any{"error": err.Error()})
 		} else {
 			ch.Backup.Checkpoint = true
 		}
@@ -321,7 +335,7 @@ func (d *deployer) runStep(ctx context.Context, term *terminal, st step, body bo
 			res.FailedAt = d.s.d.Redactor.Redact(d.ch.Vendor, st.display())
 			if ce, ok := asContractErr(err); ok {
 				if el, _ := ce.Details["error_line"].(string); el != "" {
-					res.ErrorLine = el
+					res.ErrorLine = d.red(el)
 				}
 			}
 		}
@@ -348,21 +362,25 @@ func lastNonEmpty(s string) string {
 }
 
 // afterFailure leaves config mode and rolls back if anything was applied.
-func (d *deployer) afterFailure(ctx context.Context) {
+// It runs on an uncancellable, time-bounded context: a shutdown or cancelled
+// job must not leave a half-applied device without an attempted rollback.
+func (d *deployer) afterFailure(parent context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), d.s.cfg.RollbackTimeout)
+	defer cancel()
 	ch := d.ch
 	applied := ch.Deploy != nil && ch.Deploy.Committed
 	if !applied {
 		// Nothing reached the device configuration: just clean up.
 		if err := d.runSteps(ctx, d.term, d.pl.Discard); err != nil {
-			ch.event(d.s.now(), "warning", "cleanup after failure: "+err.Error(), nil)
+			d.event("warning", "cleanup after failure: "+err.Error(), nil)
 		} else if len(d.pl.Discard) > 0 {
-			ch.event(d.s.now(), "info", "nothing was applied; uncommitted input discarded", nil)
+			d.event("info", "nothing was applied; uncommitted input discarded", nil)
 		}
 		d.save(ctx)
 		return
 	}
 	if d.req.NoRollback {
-		ch.event(d.s.now(), "warning", "automatic rollback disabled by request; device left as is", nil)
+		d.event("warning", "automatic rollback disabled by request; device left as is", nil)
 		d.save(ctx)
 		return
 	}
@@ -390,7 +408,7 @@ func (d *deployer) rollback(ctx context.Context) {
 	rb := &RollbackResult{}
 	ch.Rollback = rb
 	done := func(ok bool, msg string) {
-		rb.OK, rb.Message = ok, msg
+		rb.OK, rb.Message = ok, d.red(msg)
 		if ok {
 			d.to(ctx, StateRolledBack, msg)
 		} else {
@@ -422,9 +440,9 @@ func (d *deployer) rollback(ctx context.Context) {
 			return
 		}
 		defer term.Close()
-		ch.event(s.now(), "info", "rolling back via "+string(sess.Kind)+" session "+sess.ID, nil)
+		d.event("info", "rolling back via "+string(sess.Kind)+" session "+sess.ID, nil)
 	} else if err := d.runSteps(ctx, term, d.pl.Discard); err != nil {
-		ch.event(s.now(), "warning", "leaving config mode before rollback: "+err.Error(), nil)
+		d.event("warning", "leaving config mode before rollback: "+err.Error(), nil)
 	}
 	if err := term.detectPrompt(ctx, s.cfg.Timeouts.Prompt); err != nil {
 		done(false, "rollback: "+err.Error())
