@@ -224,7 +224,8 @@ export async function reviewAndApprove(p: PluginInfo): Promise<PluginInfo | unde
           version: perm.version,
           summary: perm.permissions,
           signature: perm.signature,
-          capabilities: perm.requested ?? perm.granted,
+          // Detail panels need the requested capabilities; `granted` would mislabel old grants as requests.
+          capabilities: perm.requested,
           limits: p.limits,
           approveLabel: 'Approve permissions',
         },
@@ -252,9 +253,14 @@ export async function installFromFile(file: File): Promise<PluginInfo | undefine
   const info = await attempt(() => ops.installPlugin(file), 'Install plugin');
   if (!info) return undefined;
   if (info.approved) return info;
-  // The server re-derives permissions from the uploaded archive; approve exactly that version.
+  // Approve only what was reviewed: if the installed package differs from the
+  // inspected one, show the review again for what the server actually holds.
+  if (info.version !== insp.manifest.version || info.signature.digest !== insp.signature.digest) {
+    toast(`Installed package differs from the inspected one; review its permissions`, 'warning');
+    return (await reviewAndApprove(info)) ?? info;
+  }
   const r = await attempt(() => ops.approvePlugin(info.id, info.version), 'Approve');
-  toast(`Installed ${info.name} ${info.version} (disabled until enabled)`, 'success');
+  if (r) toast(`Installed ${info.name} ${info.version} (disabled until enabled)`, 'success');
   return r ?? info;
 }
 

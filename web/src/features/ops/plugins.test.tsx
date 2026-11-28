@@ -159,7 +159,7 @@ describe('PluginsTab', () => {
       permissions: summary({ max_risk: 'low', permissions: [{ capability: 'serial.read', risk: 'low', text: 'Read' }] }),
       signature: { signed: true, digest: 'x', key_id: 'k' },
     }));
-    be.on('POST', '/plugins', () => ({ status: 201, body: plugin({ id: 'n1', name: 'New One', version: '0.1.0', approved: false, status: 'pending_approval' }) }));
+    be.on('POST', '/plugins', () => ({ status: 201, body: plugin({ id: 'n1', name: 'New One', version: '0.1.0', approved: false, status: 'pending_approval', signature: { signed: true, digest: 'x', key_id: 'k' } }) }));
     be.on('POST', '/plugins/n1/approve', (b) => plugin({ id: 'n1', approved: true, version: (b as { version: string }).version }));
     render(<Host />);
     await screen.findByText('No plugins installed.');
@@ -170,6 +170,25 @@ describe('PluginsTab', () => {
     fireEvent.click(dlg().getByText('Install and approve'));
     await waitFor(() => expect(be.calls.find((c) => c.path === '/plugins/n1/approve')!.body).toEqual({ version: '0.1.0' }));
     expect(be.raw.map((r) => r.path)).toEqual(['/plugins/inspect', '/plugins']);
+  });
+
+  it('install from upload re-reviews when the installed package differs', async () => {
+    be.on('GET', '/plugins', () => ({ items: [] }));
+    be.on('POST', '/plugins/inspect', () => ({ manifest: { id: 'n1', name: 'N', version: '1.0.0', capabilities: {}, limits: plugin().limits }, permissions: summary({ max_risk: 'low' }), signature: { signed: true, digest: 'aaa' } }));
+    const other = plugin({ id: 'n1', name: 'N', version: '2.0.0', approved: false, status: 'pending_approval', signature: { signed: true, digest: 'bbb' } });
+    be.on('POST', '/plugins', () => ({ status: 201, body: other }));
+    be.on('GET', '/plugins/n1/permissions', () => ({ plugin_id: 'n1', version: '2.0.0', approved: false, permissions: summary({ max_risk: 'low', version: '2.0.0' }), signature: other.signature }));
+    be.on('POST', '/plugins/n1/approve', (b) => ({ ...other, approved: true, b }));
+    render(<Host />);
+    fireEvent.change(screen.getByLabelText('Plugin package'), { target: { files: [file('p.cspkg')] } });
+    fireEvent.click(screen.getByText('Review and install'));
+    await screen.findByText('Install N?');
+    fireEvent.click(dlg().getByText('Install and approve'));
+    await screen.findByText('Approve N');
+    expect(be.calls.some((c) => c.path === '/plugins/n1/approve')).toBe(false);
+    expect(toasts.value.some((t) => /differs from the inspected/.test(t.text))).toBe(true);
+    fireEvent.click(dlg().getByText('Approve permissions'));
+    await waitFor(() => expect(be.calls.find((c) => c.path === '/plugins/n1/approve')!.body).toEqual({ version: '2.0.0' }));
   });
 
   it('install from upload cancelled installs nothing', async () => {
