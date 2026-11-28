@@ -42,6 +42,7 @@ func TestManifestValidate(t *testing.T) {
 		"arch":        func(m *Manifest) { m.Targets[0].Arch = "windows/amd64" },
 		"pluginid":    func(m *Manifest) { m.Targets[0].Kind = KindPlugins },
 		"badid":       func(m *Manifest) { m.Targets[0].ID = "Bad ID" },
+		"dataversion": func(m *Manifest) { m.Targets[0].Kind = KindVendorProfiles; m.Targets[0].Version = "../x" },
 	}
 	for name, f := range mut {
 		m := validManifest()

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -169,8 +170,14 @@ func (m *Manifest) Validate() error {
 			return invalidf("targets[%d]: negative size", i)
 		}
 		if t.Version != "" {
-			if _, err := ParseVersion(t.Version); err != nil {
-				return invalidf("targets[%d]: version: %v", i, err)
+			// Core releases are semantic versions; data targets (vendor libraries, plugins,
+			// images) may use other schemes such as "2026.11", but must be path-safe.
+			if t.Kind == KindCore {
+				if _, err := ParseVersion(t.Version); err != nil {
+					return invalidf("targets[%d]: version: %v", i, err)
+				}
+			} else if !versionRE.MatchString(t.Version) {
+				return invalidf("targets[%d]: invalid version %q", i, t.Version)
 			}
 		}
 		if t.Arch != "" && t.Arch != "any" && !validArch(t.Arch) {
@@ -221,6 +228,8 @@ func validID(s string) bool {
 	}
 	return true
 }
+
+var versionRE = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$`)
 
 // HostArch returns the platform string of the running binary, e.g. "linux/arm/v7".
 func HostArch() string {
