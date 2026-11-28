@@ -1,0 +1,158 @@
+# Fake sysfs tree modelled on a Raspberry Pi 3 with an external 4-port hub.
+# All serial numbers are FAKE. Materialised by buildSysfs() in a temp dir.
+#   f <path> <content>        regular file (content may be empty)
+#   l <path> <target>         symlink; target is root-relative, made relative on disk
+#   d <path>                  directory
+#
+# Root hub usb1 -> 1-1 (on-board LAN9514 hub, 5 ports)
+#   1-1.1 on-board Ethernet (not serial)
+#   1-1.2 external 4-port hub
+#     1-1.2.1 FTDI FT232R, serial FT000001          -> ttyUSB0
+#     1-1.2.2 FTDI FT2232H dual, serial FT000002    -> ttyUSB1 (if0), ttyUSB2 (if1)
+#     1-1.2.3 empty
+#     1-1.2.4 empty
+#   1-1.3 CDC-ACM board with bogus serial "0000"   -> ttyACM0
+#   1-1.4 PL2303 without serial                     -> ttyUSB3
+#   1-1.5 empty
+
+f devices/platform/soc/3f980000.usb/usb1/idVendor 1d6b
+f devices/platform/soc/3f980000.usb/usb1/idProduct 0002
+f devices/platform/soc/3f980000.usb/usb1/busnum 1
+f devices/platform/soc/3f980000.usb/usb1/maxchild 1
+f devices/platform/soc/3f980000.usb/usb1/bDeviceClass 09
+f devices/platform/soc/3f980000.usb/usb1/speed 480
+f devices/platform/soc/3f980000.usb/usb1/product DWC OTG Controller
+f devices/platform/soc/3f980000.usb/usb1/1-0:1.0/bInterfaceNumber 00
+f devices/platform/soc/3f980000.usb/usb1/1-0:1.0/usb1-port1/disable 0
+
+f devices/platform/soc/3f980000.usb/usb1/1-1/idVendor 0424
+f devices/platform/soc/3f980000.usb/usb1/1-1/idProduct 9514
+f devices/platform/soc/3f980000.usb/usb1/1-1/busnum 1
+f devices/platform/soc/3f980000.usb/usb1/1-1/maxchild 5
+f devices/platform/soc/3f980000.usb/usb1/1-1/bDeviceClass 09
+f devices/platform/soc/3f980000.usb/usb1/1-1/speed 480
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1:1.0/bInterfaceNumber 00
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1:1.0/1-1-port1/disable 0
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1:1.0/1-1-port2/disable 0
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1:1.0/1-1-port3/disable 0
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1:1.0/1-1-port4/disable 0
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1:1.0/1-1-port5/disable 0
+
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.1/idVendor 0424
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.1/idProduct ec00
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.1/busnum 1
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.1/bDeviceClass ff
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.1/speed 480
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.1/1-1.1:1.0/bInterfaceNumber 00
+
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/idVendor 05e3
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/idProduct 0610
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/busnum 1
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/maxchild 4
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/bDeviceClass 09
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/speed 480
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/product USB2.0 Hub
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2:1.0/bInterfaceNumber 00
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2:1.0/1-1.2-port1/disable 0
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2:1.0/1-1.2-port2/disable 0
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2:1.0/1-1.2-port3/disable 0
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2:1.0/1-1.2-port4/disable 0
+
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/idVendor 0403
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/idProduct 6001
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/serial FT000001
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/manufacturer FTDI
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/product FT232R USB UART
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/busnum 1
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/bDeviceClass 00
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/speed 12
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/1-1.2.1:1.0/bInterfaceNumber 00
+l devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/1-1.2.1:1.0/driver bus/usb/drivers/ftdi_sio
+d devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/1-1.2.1:1.0/ttyUSB0/tty/ttyUSB0
+
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/idVendor 0403
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/idProduct 6010
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/serial FT000002
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/manufacturer FTDI
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/product Dual RS232-HS
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/busnum 1
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/bDeviceClass 00
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/speed 480
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.0/bInterfaceNumber 00
+l devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.0/driver bus/usb/drivers/ftdi_sio
+d devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.0/ttyUSB1/tty/ttyUSB1
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.1/bInterfaceNumber 01
+l devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.1/driver bus/usb/drivers/ftdi_sio
+d devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.1/ttyUSB2/tty/ttyUSB2
+
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/idVendor 2e8a
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/idProduct 000a
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/serial 0000
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/busnum 1
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/bDeviceClass ef
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/speed 12
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/1-1.3:1.0/bInterfaceNumber 00
+l devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/1-1.3:1.0/driver bus/usb/drivers/cdc_acm
+d devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/1-1.3:1.0/tty/ttyACM0
+
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/idVendor 067b
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/idProduct 2303
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/busnum 1
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/bDeviceClass 00
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/speed 12
+f devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/1-1.4:1.0/bInterfaceNumber 00
+l devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/1-1.4:1.0/driver bus/usb/drivers/pl2303
+d devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/1-1.4:1.0/ttyUSB3/tty/ttyUSB3
+
+# Platform UARTs: PL011 used by Bluetooth (serdev child), mini-UART as console,
+# an 8250 placeholder without hardware, and a spare PL011 exposed via config.
+d devices/platform/soc/3f201000.serial/serial0/serial0-0
+d devices/platform/soc/3f201000.serial/tty/ttyAMA0
+l devices/platform/soc/3f201000.serial/driver bus/amba/drivers/uart-pl011
+d devices/platform/soc/3f215040.serial/tty/ttyS0
+d devices/platform/serial8250/tty/ttyS1
+d devices/platform/soc/3f201a00.serial/tty/ttyAMA1
+l devices/platform/soc/3f201a00.serial/driver bus/amba/drivers/uart-pl011
+d devices/virtual/tty/tty1
+d bus/usb/drivers/ftdi_sio
+d bus/usb/drivers/cdc_acm
+d bus/usb/drivers/pl2303
+d bus/amba/drivers/uart-pl011
+
+# /sys/class/tty
+l class/tty/ttyUSB0 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/1-1.2.1:1.0/ttyUSB0/tty/ttyUSB0
+l devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/1-1.2.1:1.0/ttyUSB0/tty/ttyUSB0/device devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/1-1.2.1:1.0/ttyUSB0
+l class/tty/ttyUSB1 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.0/ttyUSB1/tty/ttyUSB1
+l devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.0/ttyUSB1/tty/ttyUSB1/device devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.0/ttyUSB1
+l class/tty/ttyUSB2 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.1/ttyUSB2/tty/ttyUSB2
+l devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.1/ttyUSB2/tty/ttyUSB2/device devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2/1-1.2.2:1.1/ttyUSB2
+l class/tty/ttyACM0 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/1-1.3:1.0/tty/ttyACM0
+l devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/1-1.3:1.0/tty/ttyACM0/device devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3/1-1.3:1.0
+l class/tty/ttyUSB3 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/1-1.4:1.0/ttyUSB3/tty/ttyUSB3
+l devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/1-1.4:1.0/ttyUSB3/tty/ttyUSB3/device devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4/1-1.4:1.0/ttyUSB3
+l class/tty/ttyAMA0 devices/platform/soc/3f201000.serial/tty/ttyAMA0
+l devices/platform/soc/3f201000.serial/tty/ttyAMA0/device devices/platform/soc/3f201000.serial
+l class/tty/ttyAMA1 devices/platform/soc/3f201a00.serial/tty/ttyAMA1
+l devices/platform/soc/3f201a00.serial/tty/ttyAMA1/device devices/platform/soc/3f201a00.serial
+l class/tty/ttyS0 devices/platform/soc/3f215040.serial/tty/ttyS0
+l devices/platform/soc/3f215040.serial/tty/ttyS0/device devices/platform/soc/3f215040.serial
+f devices/platform/soc/3f215040.serial/tty/ttyS0/type 4
+l class/tty/ttyS1 devices/platform/serial8250/tty/ttyS1
+l devices/platform/serial8250/tty/ttyS1/device devices/platform/serial8250
+f devices/platform/serial8250/tty/ttyS1/type 0
+l class/tty/tty1 devices/virtual/tty/tty1
+f class/tty/console/active ttyS0 tty1
+
+# /sys/bus/usb/devices
+l bus/usb/devices/usb1 devices/platform/soc/3f980000.usb/usb1
+l bus/usb/devices/1-0:1.0 devices/platform/soc/3f980000.usb/usb1/1-0:1.0
+l bus/usb/devices/1-1 devices/platform/soc/3f980000.usb/usb1/1-1
+l bus/usb/devices/1-1:1.0 devices/platform/soc/3f980000.usb/usb1/1-1/1-1:1.0
+l bus/usb/devices/1-1.1 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.1
+l bus/usb/devices/1-1.2 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2
+l bus/usb/devices/1-1.2:1.0 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2:1.0
+l bus/usb/devices/1-1.2.1 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1
+l bus/usb/devices/1-1.2.1:1.0 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.1/1-1.2.1:1.0
+l bus/usb/devices/1-1.2.2 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.2/1-1.2.2
+l bus/usb/devices/1-1.3 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.3
+l bus/usb/devices/1-1.4 devices/platform/soc/3f980000.usb/usb1/1-1/1-1.4
