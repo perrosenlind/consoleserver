@@ -1,0 +1,311 @@
+/* Network section — builds on the app's tokens (app.css); no new colours. */
+
+.net-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.net-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: none;
+  color: var(--fg-2);
+  cursor: pointer;
+  font: inherit;
+  margin-bottom: -1px;
+}
+.net-tab:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.net-tab.on {
+  background: var(--bg-2);
+  border-color: var(--border);
+  color: var(--fg);
+  box-shadow: inset 0 2px 0 var(--accent);
+  font-weight: 600;
+}
+
+/* pending management transaction */
+.net-tx {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 2px solid var(--err);
+  border-radius: var(--radius);
+  background: var(--err-bg);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+}
+.net-tx > .icon {
+  color: var(--err);
+  flex: none;
+}
+.net-tx-text {
+  flex: 1;
+  min-width: 0;
+}
+.net-tx-count {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--err);
+  min-width: 64px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.net-tx-keep {
+  height: 32px;
+  padding: 0 16px;
+  font-weight: 600;
+}
+.net-guard-warn p {
+  margin: 6px 0 0;
+}
+.net-guard .dlg-title .icon {
+  color: var(--err);
+}
+
+.net-mgmt {
+  font-weight: 600;
+}
+.table tr.net-mgmt-row td:first-child {
+  box-shadow: inset 3px 0 0 var(--err);
+}
+.net-persist {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+}
+.net-temp {
+  color: var(--fg-3);
+  border-style: dashed;
+}
+
+.net-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.net-card-head h2 {
+  margin: 0;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.net-sub {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.net-kv {
+  margin: 6px 0 10px;
+}
+.net-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+}
+.net-fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px 8px;
+  margin: 0 0 10px;
+  min-width: 0;
+}
+.net-fieldset legend {
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.net-fieldset > .check {
+  margin: 3px 0;
+}
+.net-ack {
+  align-items: flex-start;
+  padding: 8px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  margin-top: 8px;
+}
+
+/* tools */
+.net-toolform {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 4px 12px;
+}
+.net-toolform > .field,
+.net-toolform > .check,
+.net-toolform > .btn,
+.net-toolform > .net-runbar {
+  margin-bottom: 8px;
+}
+.net-toolform > .check {
+  height: 28px;
+}
+.net-filter {
+  flex: 1;
+  min-width: 260px;
+}
+.net-output {
+  max-height: 420px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--term-bg);
+  color: var(--term-fg);
+  padding: 4px 6px;
+  min-height: 60px;
+}
+.net-output .table td {
+  border-bottom-color: transparent;
+}
+.net-output .table tbody tr:hover {
+  background: transparent;
+}
+.net-timeout td {
+  color: var(--warn);
+}
+.net-summary {
+  padding: 6px 4px;
+  border-top: 1px solid var(--border);
+}
+.net-tcp {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.net-tcp.ok {
+  border-color: var(--ok);
+}
+.net-tcp.bad {
+  border-color: var(--err);
+}
+.net-wrap {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.net-pre {
+  max-height: 60vh;
+  overflow: auto;
+  background: var(--bg-3);
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  white-space: pre;
+}
+.net-tail {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+/* meters / progress */
+.net-limits {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(160px, 260px)) 1fr;
+  gap: 8px 16px;
+  align-items: end;
+  margin-bottom: 10px;
+}
+.net-limit-text {
+  align-self: center;
+}
+.net-meter-head {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 3px;
+}
+.net-meter-bar,
+.net-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.net-meter-bar > span,
+.net-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s;
+}
+.net-meter-bar.warn > span {
+  background: var(--warn);
+}
+.net-meter-bar.full > span {
+  background: var(--err);
+}
+.net-bar.time > span {
+  background: var(--fg-3);
+}
+.net-bar + .net-bar {
+  margin-top: 3px;
+}
+.net-progress-cell {
+  min-width: 160px;
+}
+.net-output-row + .net-output-row {
+  margin-top: 2px;
+}
+
+.net-error-msg {
+  margin-top: 4px;
+  white-space: pre-wrap;
+}
+.net-error-hint {
+  margin-top: 4px;
+  color: var(--fg);
+}
+
+.net-steps {
+  display: flex;
+  gap: 4px;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 10px;
+}
+.net-steps li {
+  flex: 1;
+  padding: 4px 8px;
+  border-bottom: 2px solid var(--border);
+  color: var(--fg-3);
+  font-size: 12px;
+}
+.net-steps li.on {
+  border-color: var(--accent);
+  color: var(--fg);
+  font-weight: 600;
+}
+.net-steps li.done {
+  border-color: var(--ok);
+  color: var(--fg-2);
+}
+.net-convert-result .row {
+  margin-bottom: 6px;
+}
+.net-view a.btn,
+.dlg a.btn {
+  text-decoration: none;
+  color: inherit;
+}
