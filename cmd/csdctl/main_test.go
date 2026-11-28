@@ -17,6 +17,7 @@ func TestRun(t *testing.T) {
 		{[]string{"help"}, 0, "commands"},
 		{[]string{"nope"}, 2, ""},
 		{[]string{"pki", "list", "--state-dir", t.TempDir()}, 1, ""},
+		{[]string{"bundle", "help"}, 0, ""},
 	}
 	for _, c := range cases {
 		var out, errb bytes.Buffer

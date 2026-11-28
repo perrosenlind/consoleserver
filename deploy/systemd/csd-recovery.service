@@ -27,7 +27,8 @@ MemoryMax=48M
 OOMScoreAdjust=-800
 
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SYS_BOOT CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_KILL
+# CAP_NET_ADMIN: basic network config (ip addr/route) with auto-revert, ADR-016
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_SYS_BOOT CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_KILL
 ProtectSystem=strict
 # rollback = switch /usr/lib/csd/current and re-install units; restore = /etc/csd + /var/lib/csd
 ReadWritePaths=/usr/lib/csd /etc/csd /var/lib/csd /etc/systemd/system -/var/log/csd-install.log
