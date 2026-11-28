@@ -164,13 +164,20 @@ func TestSystemEndpoints(t *testing.T) {
 	})
 	r := e.do("GET", "/api/v1/health", nil)
 	e.expect(r, 200, "")
-	comps := r.m["components"].(map[string]any)
-	if r.m["status"] != "degraded" || comps["broker"].(map[string]any)["status"] != "ok" || comps["agent"].(map[string]any)["status"] != "failing" {
+	comps := map[string]map[string]any{}
+	for i, c := range r.m["components"].([]any) {
+		cm := c.(map[string]any)
+		comps[cm["component"].(string)] = cm
+		if i == 0 && cm["component"] != "app" {
+			t.Fatalf("app not first: %s", r.raw)
+		}
+	}
+	if r.m["status"] != "degraded" || comps["broker"]["status"] != "ok" || comps["agent"]["status"] != "failing" {
 		t.Fatalf("%s", r.raw)
 	}
 	r = e.do("GET", "/api/v1/system/info", nil)
 	e.expect(r, 200, "")
-	if r.m["version"] != "test" || r.m["platform"] == "" {
+	if r.m["version"] != "test" || r.m["platform"] == "" || r.m["arch"] == "" || r.m["timezone"] != "UTC" || r.m["uptime_seconds"] == nil {
 		t.Fatalf("%s", r.raw)
 	}
 	r = e.do("GET", "/api/v1/openapi.yaml", nil)

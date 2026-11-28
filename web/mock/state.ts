@@ -12,6 +12,7 @@ import type {
   SerialSettings,
   Session,
   USBNode,
+  WorkspaceRecord,
 } from '../src/api/types';
 
 const now = () => new Date().toISOString();
@@ -55,7 +56,23 @@ export interface MockSession extends Session {
   prompt: string;
 }
 
+export const MOCK_WORKSPACE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+export const MOCK_MAX_WORKSPACES = 100;
+
 export class MockState {
+  workspaces = new Map<string, WorkspaceRecord>();
+
+  /** PUT /workspaces/{id} (upsert). Returns an error message or the record. */
+  putWorkspace(id: string, name: unknown, layout: unknown): WorkspaceRecord | string {
+    if (!MOCK_WORKSPACE_ID_RE.test(id)) return 'invalid workspace id';
+    if (typeof name !== 'string' || !name.trim()) return 'name required';
+    if (layout === undefined || layout === null) return 'layout required';
+    if (!this.workspaces.has(id) && this.workspaces.size >= MOCK_MAX_WORKSPACES) return 'too many workspaces';
+    const r: WorkspaceRecord = { id, name: name.trim(), layout, updated_at: now() };
+    this.workspaces.set(id, r);
+    return r;
+  }
+
   groups: Group[] = [
     { id: 'g-fgt', name: 'FortiGate', description: 'All FortiGate firewalls' },
     { id: 'g-rack1', name: 'Lab-Rack-1' },
@@ -243,6 +260,7 @@ export class MockState {
       clients: [],
       config_lock: null,
       created_at: now(),
+      lines: { dtr: true, rts: true },
       ring: [],
       seq: 0,
       lineBuf: '',

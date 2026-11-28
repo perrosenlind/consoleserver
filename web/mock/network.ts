@@ -201,7 +201,8 @@ export class NetMockState {
     const seg = path.split('/').filter(Boolean).map(decodeURIComponent);
     if (seg[0] === 'network') return this.network(m, seg.slice(1), q, b);
     if (seg[0] === 'services') return this.services(m, seg.slice(1), q, b);
-    if (seg[0] === 'captures') return this.pcap(m, seg.slice(1), b);
+    // /pcap/* (captures, rings, files, limits, validate-filter) and /captures/convert
+    if (seg[0] === 'pcap' || (seg[0] === 'captures' && seg[1] === 'convert')) return this.pcap(m, seg.slice(1), b);
     return undefined;
   }
 
@@ -552,7 +553,7 @@ export class NetMockState {
         return ok({ file: { path: `pcap/${name}`, name, size: 1200 + packets * 98 }, parser: 'fortigate.sniffer', format: b.format ?? 'pcapng', stats: { lines: text.split('\n').length, packets, bytes: packets * 74, skipped: hex && !packets ? 1 : b.session_id ? 2 : 0, skip_reasons: b.session_id ? { no_data: 2 } : hex && !packets ? { missing_start: 1 } : {}, interfaces: ['port1'] } });
       }
     }
-    return fail(404, 'not_found', `mock: no route ${m} /captures/${s.join('/')}`);
+    return fail(404, 'not_found', `mock: no route ${m} /pcap/${s.join('/')}`);
   }
 }
 
@@ -597,7 +598,7 @@ export function networkMock(): Plugin {
     configureServer(server) {
       server.middlewares.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
         const url = new URL(req.url ?? '/', 'http://mock');
-        if (!/^\/api\/v1\/(network|services|captures)\//.test(url.pathname)) return next();
+        if (!/^\/api\/v1\/(network|services|captures|pcap)\//.test(url.pathname)) return next();
         void (async () => {
           const ctype = String(req.headers['content-type'] ?? '');
           const raw = req.method === 'GET' ? '' : await readRaw(req);
@@ -640,7 +641,7 @@ export function networkMock(): Plugin {
           res.end(JSON.stringify({ error: { code: 'internal', message: String(e) } }));
         });
       });
-      server.config.logger.info('  csd network mock active on /api/v1/{network,services,captures}');
+      server.config.logger.info('  csd network mock active on /api/v1/{network,services,pcap,captures/convert}');
     },
   };
 }

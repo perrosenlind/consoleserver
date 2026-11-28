@@ -3,7 +3,7 @@
 
 import { signal } from '@preact/signals';
 import type { ITheme } from '@xterm/xterm';
-import { allPanes } from '../layout/model';
+import { allPanes, uid } from '../layout/model';
 import { broadcastOn, broadcastSelection, planInput, type BroadcastPlan } from '../state/broadcast';
 import { sessionsById, upsertSession } from '../state/data';
 import { api, services } from '../state/services';
@@ -83,10 +83,12 @@ let lastDeniedToast = 0;
 /** Route user input from a pane, fanning out when broadcasting. */
 export function routeInput(sourcePaneId: string, data: Uint8Array): void {
   const plan = currentPlan(sourcePaneId);
+  // One broadcast id per fan-out so the server can correlate the sends.
+  const bid = plan.broadcasting ? uid('bc') : undefined;
   let failed = 0;
   for (const paneId of plan.panes) {
     const c = controllers.get(paneId);
-    if (!c || !c.sendRaw(data)) failed++;
+    if (!c || !c.sendRaw(data, bid)) failed++;
   }
   if (failed && Date.now() - lastDeniedToast > 3000) {
     lastDeniedToast = Date.now();

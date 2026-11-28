@@ -283,6 +283,9 @@ describe('TerminalStream', () => {
     expect(ins.map((m) => m.t)).toEqual(['in', 'in']);
     expect(Array.from(b64ToBytes(ins[0]!.d))).toEqual([0xc3, 0xa9]);
     expect(Array.from(b64ToBytes(ins[1]!.d))).toEqual([3]);
+    expect(ins[0]).not.toHaveProperty('bid');
+    expect(s.send('z', 'bc1')).toBe(true);
+    expect((last().sent as Array<{ bid?: string }>).at(-1)!.bid).toBe('bc1');
   });
 
   it('send returns false when the socket throws', () => {

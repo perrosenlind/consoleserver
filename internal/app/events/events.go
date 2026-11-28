@@ -392,6 +392,11 @@ func (s *MemStore) Subscribe(f Filter, buffer int) (*Subscription, error) {
 	return sub, nil
 }
 
+// Fanout delivers ev to matching live subscribers without storing it or
+// assigning an ID. It never blocks. Durable stores (internal/app/dbstore)
+// use a MemStore as their subscription hub through it.
+func (s *MemStore) Fanout(ev contracts.Event) { s.fanout(ev) }
+
 func (s *MemStore) fanout(ev contracts.Event) {
 	s.subMu.Lock()
 	defer s.subMu.Unlock()

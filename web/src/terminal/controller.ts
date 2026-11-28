@@ -251,8 +251,8 @@ export class TermController {
   // ---- input/output ----
 
   /** Send bytes to this pane's session (used by the input router). */
-  sendRaw(data: Uint8Array): boolean {
-    return this.stream.send(data);
+  sendRaw(data: Uint8Array, bid?: string): boolean {
+    return this.stream.send(data, bid);
   }
 
   private writeRx(data: Uint8Array, ts: number): void {
@@ -298,6 +298,7 @@ export class TermController {
 
   private setSession(s: Session): void {
     this.session.value = s;
+    if (s.lines && typeof s.lines.dtr === 'boolean' && typeof s.lines.rts === 'boolean') this.lines.value = { dtr: s.lines.dtr, rts: s.lines.rts };
     this.degraded.value = s.state === 'degraded';
     this.closed.value = s.state === 'closed';
     this.deps.onSession?.(s);

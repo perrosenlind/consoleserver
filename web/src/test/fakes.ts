@@ -50,6 +50,7 @@ export function fakeBackend(clientId = 'web-me'): FakeBackend {
 
 export class FakeStream {
   sent: Uint8Array[] = [];
+  bids: (string | undefined)[] = [];
   resized: [number, number][] = [];
   started = false;
   stopped = false;
@@ -62,9 +63,10 @@ export class FakeStream {
   stop() {
     this.stopped = true;
   }
-  send(d: Uint8Array) {
+  send(d: Uint8Array, bid?: string) {
     if (!this.connected) return false;
     this.sent.push(d);
+    this.bids.push(bid);
     return true;
   }
   resize(c: number, r: number) {

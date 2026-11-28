@@ -10,7 +10,13 @@ import { formatDateTime } from '../util/format';
 
 export function WorkspacesView() {
   const [list, setList] = useState<WorkspaceSummary[]>([]);
-  const load = async () => setList(await services().store.list());
+  const [source, setSource] = useState<string>('local');
+  const load = async () => {
+    const st = services().store;
+    const l = await attempt(() => st.list(), 'Load workspaces');
+    if (l) setList(l);
+    setSource((st as { source?: string }).source ?? 'local');
+  };
   useEffect(() => {
     void load();
   }, []);
@@ -33,7 +39,8 @@ export function WorkspacesView() {
   };
 
   const open = async (w: WorkspaceSummary) => {
-    const ws = await services().store.load(w.id);
+    const ws = await attempt(() => services().store.load(w.id), 'Open workspace');
+    if (ws === undefined) return;
     if (!ws) {
       toast('Workspace data is missing or corrupt', 'error');
       return;
@@ -45,7 +52,7 @@ export function WorkspacesView() {
 
   const remove = async (w: WorkspaceSummary) => {
     if (!(await confirmDialog({ title: `Delete workspace “${w.name}”?`, confirmLabel: 'Delete', danger: true }))) return;
-    await services().store.remove(w.id);
+    await attempt(() => services().store.remove(w.id), 'Delete workspace');
     await load();
   };
 
@@ -54,7 +61,9 @@ export function WorkspacesView() {
     <div class="view">
       <header class="view-head">
         <h1>Workspaces</h1>
-        <span class="muted small">Saved in this browser (server-side workspaces arrive in M2).</span>
+        <span class="muted small">
+          {source === 'server' ? 'Saved on the server (cached in this browser).' : 'Saved in this browser (server unavailable; synced when it is back).'}
+        </span>
         <span class="spacer" />
         <button class="btn btn-sm btn-primary" onClick={save}>
           <Icon name="plus" /> Save current…

@@ -171,9 +171,15 @@ func (m *Manager) hPermissions(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	req, err := m.Requested(in.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, 200, map[string]any{
 		"plugin_id": in.ID, "version": in.Version, "approved": in.Approved, "permissions": in.Permissions,
 		"granted": in.Granted, "signature": in.Signature, "pending_update": in.PendingUpdate,
+		"requested": req,
 	})
 }
 

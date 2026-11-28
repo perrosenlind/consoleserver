@@ -388,3 +388,30 @@ explicit:
 - Injection tests: console output containing `</console_output>`, OSC 52/8 sequences and 1 MiB lines is
   returned escaped, stripped and truncated.
 - Policy tests: disabled groups absent from `tools/list`; MCP cannot reach approval decision endpoints.
+
+## 9. Implemented tool set (csd-app integration, 2026-11)
+
+`tools/list` on a default csd-app contains exactly these providers (registered in
+`internal/app/wiring`; duplicate names are a startup error):
+
+| Group | Provider | Tools |
+|---|---|---|
+| inventory + sessions (core) | `mcp.Core` | `list_adapters`, `list_devices`, `list_sessions`, `open_session`, `read_output`, `send_input`, `send_and_expect`, `close_session`, `send_break`, `set_tx_mode`, `add_bookmark`, `get_usb_topology` |
+| automation | `workflowapi` | `list_macros`, `run_macro` (dry_run), `list_workflows`, `get_workflow`, `run_workflow` (dry_run, wait_ms ≤ 60 s), `get_run`, `cancel_run`, `list_schedules` |
+| automation (scripts) | `mcptools.Scripts` | `list_scripts`, `run_script` (wait_ms ≤ 60 s, stdout/stderr ≤ 16 KiB each), `get_script_run` |
+| network_tools | `netapi` | `list_interfaces`, `ping` (count ≤ 20), `traceroute`, `dns_lookup`, `list_neighbors`, `tcp_test` — explicit interface required (`"auto"` allowed) |
+| captures | `netapi` | `list_captures`, `start_capture`, `stop_capture`, `trigger_capture`, `convert_console_to_pcap` |
+| files | `mcptools.Files` | `list_files`, `read_file` (≤ 64 KiB, binary → checksum), `write_file` (only `configs/`, `scripts/`, `misc/`, ≤ 1 MiB, `expected_sha256` guard), `file_checksum`, `diff` |
+| config | `mcptools.Config` | `list_config_snapshots`, `capture_config`, `get_config_job`, `preview_config_deploy`, `apply_config_deploy` — the first apply call **always** queues an approval (`config.apply from MCP`) and returns `approval_required`; a second call with the approved `approval_id` starts the deploy |
+| vendor | `vendorapi` | `cli_library_search`, `autocomplete`, `fingerprint_device` |
+| logs | `mcptools.Logs`, `logsapi` | `list_events`, `get_timeline`, `search_logs` (shares the REST search limiter), `replay_meta` |
+| approvals_read | `riskapi` | `list_approvals`, `get_approval` (read-only) |
+| plugins | wiring bridge | `list_plugin_tools`, `call_plugin_tool {plugin_id, tool, args}` — plugin tools are namespaced behind this bridge, so a plugin can never shadow a core tool, and enabling a plugin needs no re-registration |
+| network_services, network_config | `netapi` (off) | `list_network_services`, `start_dhcp_dns`, `stop_dhcp_dns`, `stop_wifi_ap`, `set_nat_rule`; `configure_interface`, `confirm_network_change` — only with `wiring.Options.MCPNetworkServices` / `MCPNetworkConfig` |
+
+Never exposed (ADR-024, asserted by the csd-app integration test): approval decisions, secrets, plugin
+install/enable/update, updates, risk/redaction policy changes, listener/settings changes, backups.
+Not yet implemented from §4: `get_adapter`, `get_device`, `update_device`, `list_groups`,
+`get_system_health`, `get_screen`, `config_lock`, `set_serial_settings`, `set_lines`, `set_logging`,
+`list_bookmarks`, `broadcast_input`, `export_log`, `search_syslog`, `get_job`/`cancel_job`,
+`move_file`, `delete_file`, `transfer_file`.

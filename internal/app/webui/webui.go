@@ -92,7 +92,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b, ok := h.read(name)
 	if !ok {
 		// Paths that look like files 404; everything else is a client route.
-		if path.Ext(name) != "" && name != "index.html" {
+		// Client routes under popout/ always get the SPA (ids may contain dots).
+		if path.Ext(name) != "" && name != "index.html" && !strings.HasPrefix(name, "popout/") {
 			http.NotFound(w, r)
 			return
 		}

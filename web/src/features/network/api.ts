@@ -49,7 +49,10 @@ const enc = encodeURIComponent;
 
 export const NET = '/network';
 export const SVC = '/services';
-export const PCAP = '/captures';
+/** Packet captures, rings and capture files live under /api/v1/pcap/*. */
+export const PCAP = '/pcap';
+/** Console-output → PCAP conversion is the one capture route under /api/v1/captures. */
+export const CAPTURES_CONVERT = '/captures/convert';
 
 const STATUS_CODE: Record<number, ErrorBody['code']> = {
   400: 'invalid_argument',
@@ -392,11 +395,11 @@ export class NetApi {
     fd.append('file', new Blob([text], { type: 'text/plain' }), 'console.txt');
     fd.append('format', format);
     if (name) fd.append('name', name);
-    const res = await this.raw('POST', `${PCAP}/convert`, { body: fd });
+    const res = await this.raw('POST', CAPTURES_CONVERT, { body: fd });
     return normalizeConvert(JSON.parse((await res.text()) || '{}'));
   }
   async convertSession(req: { session_id: string; from?: string; to?: string; format: ConvertFormat; name?: string }): Promise<ConvertResult> {
-    return normalizeConvert(await this.api.post<unknown>(`${PCAP}/convert`, req));
+    return normalizeConvert(await this.api.post<unknown>(CAPTURES_CONVERT, req));
   }
   /** Download URL for a file under the file-manager root (docs/06-rest-api.md §5.8). */
   filesContentUrl(path: string) {

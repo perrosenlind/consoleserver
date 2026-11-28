@@ -96,8 +96,22 @@ export function PendingChangeBody({ p, close }: { p: PendingChange; close: (v: s
   );
 }
 
+const valid = (s: string | undefined): s is string => !!s && !Number.isNaN(Date.parse(s));
+
+/** Label for a /network/transactions entry; `kind` is "iface" | "wifi" (absent on older servers). */
+export function txnLabel(t: Transaction, fallback = 'Network change'): string {
+  return t.kind === 'wifi' ? 'Wi-Fi change' : t.kind === 'iface' ? 'Interface change' : fallback;
+}
+
+/** Pending entries only (state absent = pending), with a usable id. */
+export function pendingOnly(ts: unknown): Transaction[] {
+  if (!Array.isArray(ts)) return [];
+  return ts.filter((t): t is Transaction => !!t && typeof t === 'object' && typeof (t as Transaction).id === 'string' && ((t as Transaction).state ?? 'pending') === 'pending');
+}
+
 export function txnChange(t: Transaction, label: string): PendingChange {
-  const exp = t.expires_at && !Number.isNaN(Date.parse(t.expires_at)) ? t.expires_at : new Date(Date.now() + DEFAULT_TXN_SECONDS * 1000).toISOString();
+  // Wi-Fi transactions carry expires_at, interface transactions deadline.
+  const exp = valid(t.expires_at) ? t.expires_at : valid(t.deadline) ? t.deadline : new Date(Date.now() + DEFAULT_TXN_SECONDS * 1000).toISOString();
   return { kind: 'network', id: t.id, expires_at: exp, label: t.interface ? `${label} (${t.interface})` : label };
 }
 
@@ -122,7 +136,7 @@ export async function loadPendingChanges(kinds: PendingChange['kind'][] = ['list
   }
   if (kinds.includes('network')) {
     try {
-      for (const t of await wifiApi.pendingTxns()) out.push(txnChange(t, 'Network change'));
+      for (const t of pendingOnly(await wifiApi.pendingTxns())) out.push(txnChange(t, txnLabel(t)));
     } catch {
       /* endpoint may not exist */
     }

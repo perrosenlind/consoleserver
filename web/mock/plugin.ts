@@ -9,7 +9,11 @@ import type { Duplex } from 'node:stream';
 import type { Plugin } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Adapter, Device, Group } from '../src/api/types';
+import { opsMiddleware } from './ops.ts';
+import { createPolicyMock } from './policy.ts';
+import { createSettingsMock } from './settings.ts';
 import { MockState, newId, type MockSession, type StreamFrame } from './state.ts';
+import { terminalPlusMock } from './terminalplus.ts';
 
 type Json = Record<string, unknown>;
 
@@ -46,6 +50,9 @@ async function readBody(req: IncomingMessage): Promise<Json> {
 
 export function mockBackend(): Plugin {
   const st = new MockState();
+  const tp = terminalPlusMock();
+  const settingsMock = createSettingsMock();
+  const policyMock = createPolicyMock();
   const startedAt = Date.now();
 
   // Background chatter: periodic console output on active sessions, occasional events.
@@ -126,10 +133,13 @@ export function mockBackend(): Plugin {
     const cid = String(req.headers['x-csd-client-id'] ?? 'rest');
     const seg = path.split('/').filter(Boolean).map(decodeURIComponent);
     const body = m === 'GET' ? {} : await readBody(req);
+    // terminal-plus routes (vendors, CLI library, log search, replay) never clash with the ones below.
+    const tpr = tp.handle(m, path, url.searchParams, body) ?? settingsMock.handle(m, path, body, url.searchParams) ?? policyMock.handle(m, path, body, url.searchParams);
+    if (tpr) return send(res, tpr.status, tpr.body);
 
     if (path === '/health') {
       return send(res, 200, {
-        status: 'ok',
+        status: 'degraded',
         components: ['app', 'broker', 'agent'].map((c) => ({
           component: c,
           status: c === 'agent' ? 'degraded' : 'ok',
@@ -140,7 +150,18 @@ export function mockBackend(): Plugin {
       });
     }
     if (path === '/system/info') {
-      return send(res, 200, { version: '0.1.0-mock', hostname: 'csd-lab', platform: 'linux/arm64 (Raspberry Pi 3 Model B)', uptime: '73h12m5s', timezone: 'Europe/Stockholm' });
+      const up = Math.round((Date.now() - startedAt) / 1000) + 73 * 3600;
+      return send(res, 200, {
+        version: '0.1.0-mock',
+        hostname: 'csd-lab',
+        platform: 'linux/arm64',
+        arch: 'arm64',
+        go_version: 'go1.27',
+        started_at: new Date(Date.now() - up * 1000).toISOString(),
+        uptime: `${Math.floor(up / 3600)}h${Math.floor((up % 3600) / 60)}m${up % 60}s`,
+        uptime_seconds: up,
+        timezone: 'Europe/Stockholm',
+      });
     }
     if (path === '/usb/topology') return send(res, 200, st.topology());
 
@@ -212,6 +233,23 @@ export function mockBackend(): Plugin {
       }
       if (m === 'DELETE') {
         st.groups.splice(i, 1);
+        return send(res, 204);
+      }
+    }
+
+    if (seg[0] === 'workspaces') {
+      const id = seg[1];
+      if (!id && m === 'GET') return send(res, 200, { items: [...st.workspaces.values()] });
+      if (id && m === 'GET') {
+        const w = st.workspaces.get(id);
+        return w ? send(res, 200, w) : err(res, 404, 'not_found', 'workspace not found');
+      }
+      if (id && m === 'PUT') {
+        const r = st.putWorkspace(id, body.name, body.layout);
+        return typeof r === 'string' ? err(res, 400, 'invalid_argument', r) : send(res, 200, r);
+      }
+      if (id && m === 'DELETE') {
+        if (!st.workspaces.delete(id)) return err(res, 404, 'not_found', 'workspace not found');
         return send(res, 204);
       }
     }
@@ -299,6 +337,7 @@ export function mockBackend(): Plugin {
         }
         case 'PUT lines':
           if (!requireLock(res, s, cid)) return;
+          s.lines = { dtr: Boolean(body.dtr), rts: Boolean(body.rts) };
           evt(s, 'lines_changed', `DTR=${body.dtr ? 1 : 0} RTS=${body.rts ? 1 : 0}`, body);
           return send(res, 204);
         case 'POST break':
@@ -319,6 +358,11 @@ export function mockBackend(): Plugin {
           return send(res, 201, b);
         }
         case 'GET log': {
+          // Attribution arrives as ?client=web&client_id=… (downloads cannot set headers).
+          st.event('info', 'audit', 'session.log_download', `Log of ${s.title} downloaded`, {
+            session_id: s.id,
+            source: url.searchParams.get('client') === 'web' ? 'WEB' : 'REST',
+          });
           const lines = s.ring
             .filter((f) => f.t !== 'ev' && f.d)
             .map((f) => `${new Date(Math.floor(f.ts / 1e6)).toISOString()} ${f.t.toUpperCase()}${f.src ? `[${f.src}]` : ''} ${JSON.stringify(Buffer.from(f.d!, 'base64').toString())}`);
@@ -336,6 +380,7 @@ export function mockBackend(): Plugin {
     name: 'csd-mock-backend',
     apply: 'serve',
     configureServer(server) {
+      server.middlewares.use(opsMiddleware());
       server.middlewares.use((req, res, next) => {
         if (!req.url?.startsWith('/api/v1/')) return next();
         handle(req, res).catch((e: unknown) => err(res, 500, 'internal', String(e)));

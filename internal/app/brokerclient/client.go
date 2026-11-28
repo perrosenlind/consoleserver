@@ -117,6 +117,11 @@ func sessPath(id string, suffix string) string {
 
 // do performs a JSON control call. A nil out discards the response body.
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	return c.doQ(ctx, method, path, nil, in, out)
+}
+
+// doQ is do with a query string.
+func (c *Client) doQ(ctx context.Context, method, path string, q url.Values, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -125,7 +130,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.url(path, nil), body)
+	req, err := http.NewRequestWithContext(ctx, method, c.url(path, q), body)
 	if err != nil {
 		return contracts.Errf(contracts.ErrInternal, err.Error())
 	}
@@ -354,6 +359,48 @@ func (c *Client) AddBookmark(ctx context.Context, id string, comment string, p c
 	var b contracts.Bookmark
 	err := c.do(ctx, http.MethodPost, sessPath(id, "/bookmarks"), body, &b)
 	return b, err
+}
+
+// PortState returns the current serial settings and modem lines of a
+// session (GET /broker/v1/sessions/{id}/port-state).
+func (c *Client) PortState(ctx context.Context, id string) (contracts.SerialSettings, contracts.ModemLines, error) {
+	var out struct {
+		Settings contracts.SerialSettings `json:"settings"`
+		Lines    contracts.ModemLines     `json:"lines"`
+	}
+	err := c.do(ctx, http.MethodGet, sessPath(id, "/port-state"), nil, &out)
+	return out.Settings, out.Lines, err
+}
+
+// ReloadPolicy asks the broker to reload risk/redaction policy (and other
+// DB-synced configuration) from the shared database
+// (POST /broker/v1/policy/reload).
+func (c *Client) ReloadPolicy(ctx context.Context) error {
+	return c.do(ctx, http.MethodPost, "/broker/v1/policy/reload", struct{}{}, nil)
+}
+
+// DecideApproval delivers an approval decision for TX held by the broker
+// (POST /broker/v1/sessions/{id}/approvals/{approval_id}, ADR-022).
+// decision is "approved", "denied" or "expired".
+func (c *Client) DecideApproval(ctx context.Context, sessionID, approvalID, decision string) error {
+	body := struct {
+		Decision string `json:"decision"`
+	}{decision}
+	return c.do(ctx, http.MethodPost, sessPath(sessionID, "/approvals/"+url.PathEscape(approvalID)), body, nil)
+}
+
+// ListApprovals lists approvals held by the broker's TX policy
+// (GET /broker/v1/approvals?state=), e.g. interactive input waiting for a
+// human decision.
+func (c *Client) ListApprovals(ctx context.Context, state contracts.ApprovalState) ([]contracts.Approval, error) {
+	q := url.Values{}
+	if state != "" {
+		q.Set("state", string(state))
+	}
+	q.Set("limit", "256")
+	var p contracts.Page[contracts.Approval]
+	err := c.doQ(ctx, http.MethodGet, "/broker/v1/approvals", q, nil, &p)
+	return p.Items, err
 }
 
 // Health returns the broker's health report.

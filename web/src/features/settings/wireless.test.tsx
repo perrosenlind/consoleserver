@@ -6,7 +6,7 @@ import { currentView } from '../../state/workspace';
 import { answer, resetAll, type FakeBackend } from '../../test/fakes';
 import { DialogHost, dialogs } from '../../ui/dialogs';
 import SettingsPage, { PendingChangesBanner } from './index';
-import { loadPendingChanges, txnChange } from './pending';
+import { loadPendingChanges, pendingOnly, txnChange, txnLabel } from './pending';
 import { Bars, emptyNetwork } from './Wireless';
 import {
   byPriority,
@@ -15,11 +15,13 @@ import {
   isEnterprise,
   moveItem,
   parseImport,
+  orderIds,
   prioritiesFor,
   signalBars,
   txnOf,
   validateAp,
   validateProfile,
+  roamingServeUi,
   validateRoaming,
   wouldConnect,
   type ApProfile,
@@ -250,7 +252,14 @@ describe('Wireless tab', () => {
   it('reorders by buttons and drag-and-drop', async () => {
     be.on('GET', '/network/wifi/scan', () => ({ items: [{ ssid: 'Lab-Mgmt', signal: -50, security: 'wpa2-psk' }, { ssid: 'Site-B', signal: -60, security: 'wpa3-sae' }] }));
     page();
-    fireEvent.click(await screen.findByLabelText('Move Corp-8021X up'));
+    // external (netplan / other NM) networks are read-only and not orderable until adopted
+    const up = (await screen.findByLabelText('Move Corp-8021X up')) as HTMLButtonElement;
+    expect(up.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('Adopt Corp-8021X'));
+    await waitFor(() => expect(be.calls.some((c) => c.method === 'POST' && c.path === '/network/wifi/profiles/wf-3/adopt')).toBe(true));
+    await waitFor(() => expect(screen.queryByLabelText('Adopt Corp-8021X')).toBeNull());
+    expect(wifiState().profiles.find((p) => p.id === 'wf-3')!.csd_managed).toBe(true);
+    fireEvent.click(screen.getByLabelText('Move Corp-8021X up'));
     await waitFor(() => expect(be.calls.some((c) => c.method === 'PUT' && c.path === '/network/wifi/profiles/order')).toBe(true));
     expect(be.calls.find((c) => c.path === '/network/wifi/profiles/order')!.body).toEqual({ ids: ['wf-1', 'wf-3', 'wf-2'] });
     await waitFor(() => expect(wifiState().profiles.find((p) => p.id === 'wf-3')!.priority).toBe(20));
@@ -263,6 +272,10 @@ describe('Wireless tab', () => {
     await screen.findByText('Management connection at risk');
     fireEvent.click(screen.getByText('Apply with auto-revert'));
     await waitFor(() => expect(be.calls.filter((c) => c.path === '/network/wifi/profiles/order').at(-1)!.body).toEqual({ ids: ['wf-2', 'wf-1', 'wf-3'] }));
+  });
+
+  it('orderIds sends every csd profile exactly once', () => {
+    expect(orderIds([P({ id: 'a', ssid: 'A' }), P({ id: 'x', ssid: 'X', csd_managed: false }), P({ id: 'b', ssid: 'B' }), P({ id: 'a', ssid: 'A' })])).toEqual(['a', 'b']);
   });
 
   it('toggles autoconnect, deletes, and blocks deleting the last management network', async () => {
@@ -373,6 +386,11 @@ describe('Wireless tab', () => {
     expect(within(card).getByText(/connected as client/)).toBeTruthy();
     expect((within(card).getByLabelText('Enable fallback access point') as HTMLInputElement).checked).toBe(false);
     fireEvent.click(within(card).getByLabelText('Enable fallback access point'));
+    // serving the UI on the AP is an explicit, separate opt-in (default off)
+    const serve = within(card).getByLabelText('Serve the web UI/API on the fallback AP') as HTMLInputElement;
+    expect(serve.checked).toBe(false);
+    expect(within(card).queryByText(/web UI will also listen on the fallback AP address/)).toBeNull();
+    fireEvent.click(serve);
     expect(within(card).getByText(/web UI will also listen on the fallback AP address/)).toBeTruthy();
     expect(within(card).getByText(/supports AP and client at the same time/)).toBeTruthy();
     fireEvent.input(within(card).getByLabelText('Fallback timeout'), { target: { value: '10' } });
@@ -380,7 +398,16 @@ describe('Wireless tab', () => {
     fireEvent.input(within(card).getByLabelText('Fallback timeout'), { target: { value: '180' } });
     fireEvent.input(within(card).getByLabelText('Retry interval'), { target: { value: '600' } });
     fireEvent.click(within(card).getByText('Save fallback'));
-    await waitFor(() => expect(wifiState().roaming.fallback).toMatchObject({ enabled: true, ap_profile_id: 'ap-1', timeout_s: 180, retry_interval_s: 600 }));
+    await waitFor(() => expect(wifiState().roaming.fallback).toMatchObject({ enabled: true, ap_profile_id: 'ap-1', timeout_s: 180, retry_interval_s: 600, serve_ui: true }));
+    expect(wifiState().roaming).toMatchObject({ serve_ui: true });
+  });
+
+  it('roamingServeUi reads either place and defaults to false', () => {
+    const fb = { enabled: true, timeout_s: 60, retry_interval_s: 60 };
+    expect(roamingServeUi({ fallback: fb })).toBe(false);
+    expect(roamingServeUi({ fallback: fb, serve_ui: true })).toBe(true);
+    expect(roamingServeUi({ fallback: { ...fb, serve_ui: false }, serve_ui: true })).toBe(false);
+    expect(roamingServeUi({ fallback: { ...fb, serve_ui: true } })).toBe(true);
   });
 });
 
@@ -394,7 +421,7 @@ describe('pending changes', () => {
       </>,
     );
     const b = await screen.findByLabelText('Pending changes');
-    expect(b.textContent).toMatch(/Network change \(wlan0\)/);
+    expect(b.textContent).toMatch(/Wi-Fi change \(wlan0\)/);
     fireEvent.click(within(b).getByText('Review…'));
     fireEvent.click(await screen.findByText('Confirm (keep)'));
     await waitFor(() => expect(wifiState().txns.size).toBe(0));
@@ -414,6 +441,39 @@ describe('pending changes', () => {
     fireEvent.click(within(b).getByText('Review…'));
     fireEvent.click(await screen.findByText('Revert now'));
     await waitFor(() => expect(be.calls.some((c) => c.path === '/settings/listeners/revert')).toBe(true));
+  });
+
+  it('tolerates the kind field and mixed iface/wifi transactions', async () => {
+    expect(txnLabel({ id: 'a', expires_at: '', kind: 'wifi' })).toBe('Wi-Fi change');
+    expect(txnLabel({ id: 'a', expires_at: '', kind: 'iface' })).toBe('Interface change');
+    expect(txnLabel({ id: 'a', expires_at: '', kind: 'other' })).toBe('Network change');
+    expect(txnChange({ id: 'i', expires_at: '', deadline: '2999-01-01T00:00:00Z', kind: 'iface' }, 'X').expires_at).toBe('2999-01-01T00:00:00Z');
+    expect(pendingOnly(null)).toEqual([]);
+    expect(pendingOnly([{ id: 'a' }, { id: 'b', state: 'confirmed' }, null, { nope: 1 }]).map((t) => t.id)).toEqual(['a']);
+    be.on('GET', '/settings/listeners', () => ({ status: 404 }));
+    be.on('GET', '/network/transactions', () => ({
+      items: [
+        { id: 'tx-i', kind: 'iface', state: 'pending', deadline: '2999-01-01T00:00:00Z', interface: 'eth0', description: 'static 192.0.2.5/24' },
+        { id: 'tx-w', kind: 'wifi', expires_at: '2999-01-01T00:00:00Z', interface: 'wlan0' },
+        { id: 'tx-old', kind: 'iface', state: 'reverted', deadline: '2020-01-01T00:00:00Z' },
+      ],
+    }));
+    be.on('POST', '/network/transactions/tx-i/confirm', () => ({ status: 200, body: { id: 'tx-i', state: 'confirmed' } }));
+    const l = await loadPendingChanges();
+    expect(l.map((p) => [p.id, p.label])).toEqual([
+      ['tx-i', 'Interface change (eth0)'],
+      ['tx-w', 'Wi-Fi change (wlan0)'],
+    ]);
+    render(
+      <>
+        <PendingChangesBanner />
+        <DialogHost />
+      </>,
+    );
+    const b = await screen.findByLabelText('Pending changes');
+    fireEvent.click(within(b).getAllByText('Review…')[0]!);
+    fireEvent.click(await screen.findByText('Confirm (keep)'));
+    await waitFor(() => expect(be.calls.some((c) => c.method === 'POST' && c.path === '/network/transactions/tx-i/confirm')).toBe(true));
   });
 
   it('expired changes show the reverted state; helpers tolerate missing endpoints', async () => {

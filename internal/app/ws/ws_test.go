@@ -95,10 +95,13 @@ func TestStreamProtocol(t *testing.T) {
 		t.Fatalf("rx %+v", m)
 	}
 
-	send(t, c, ClientMsg{T: "in", D: base64.StdEncoding.EncodeToString([]byte("ls\r"))})
+	send(t, c, ClientMsg{T: "in", D: base64.StdEncoding.EncodeToString([]byte("ls\r")), BID: "b-1"})
 	m = read(t, c)
 	if m.T != "tx" || string(m.D) != "ls\r" || m.Src != contracts.SourceWeb || m.CID != "tab-1" {
 		t.Fatalf("tx %+v", m)
+	}
+	if txs := fb.TXRequests(); len(txs) != 1 || txs[0].BroadcastID != "b-1" {
+		t.Fatalf("broadcast id not forwarded: %+v", txs)
 	}
 
 	send(t, c, ClientMsg{T: "resize", Cols: 132, Rows: 43})
@@ -112,6 +115,7 @@ func TestStreamProtocol(t *testing.T) {
 
 	for _, bad := range []any{
 		ClientMsg{T: "in", D: "***"},
+		ClientMsg{T: "in", D: "eA==", BID: strings.Repeat("b", 200)},
 		ClientMsg{T: "in", D: base64.StdEncoding.EncodeToString(make([]byte, 70<<10))},
 		ClientMsg{T: "resize", Cols: 0, Rows: 1},
 		ClientMsg{T: "dance"},
@@ -150,7 +154,21 @@ func TestStreamProtocol(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _, err := c.Read(ctx)
+	// Control replies (pong/error) travel on a separate queue from data
+	// frames, so one may still arrive after the closed event: drain them
+	// (bounded) before checking the close status.
+	var err error
+	for i := 0; i < 16; i++ {
+		var b []byte
+		if _, b, err = c.Read(ctx); err != nil {
+			break
+		}
+		var m ServerMsg
+		_ = json.Unmarshal(b, &m)
+		if m.T == "rx" || m.T == "tx" {
+			t.Fatalf("data after close: %+v", m)
+		}
+	}
 	if websocket.CloseStatus(err) != websocket.StatusNormalClosure {
 		t.Fatalf("close status: %v", err)
 	}

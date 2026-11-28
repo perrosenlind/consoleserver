@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/perrosenlind/consoleserver/internal/app/api/authz"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
@@ -110,7 +112,29 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, s)
+	WriteJSON(w, http.StatusOK, a.withLines(r.Context(), s))
+}
+
+// PortStater is optionally implemented by the broker client: it reports the
+// current serial settings and modem lines of a session.
+type PortStater interface {
+	PortState(ctx context.Context, id string) (contracts.SerialSettings, contracts.ModemLines, error)
+}
+
+// withLines fills Session.Lines for serial sessions from the broker's port
+// state when the broker did not include it. Failures leave it unset.
+func (a *API) withLines(ctx context.Context, s contracts.Session) contracts.Session {
+	if s.Lines != nil || s.Kind != contracts.KindSerial {
+		return s
+	}
+	ps, ok := a.d.Broker.(PortStater)
+	if !ok {
+		return s
+	}
+	if _, l, err := ps.PortState(ctx, s.ID); err == nil {
+		s.Lines = &l
+	}
+	return s
 }
 
 func (a *API) closeSession(w http.ResponseWriter, r *http.Request) {
@@ -306,7 +330,7 @@ func (a *API) sessionReply(w http.ResponseWriter, r *http.Request, id string) {
 		WriteError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, s)
+	WriteJSON(w, http.StatusOK, a.withLines(r.Context(), s))
 }
 
 func lockTTL(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
@@ -570,21 +594,40 @@ func (a *API) addBookmark(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, bm)
 }
 
-var logExt = map[string]string{"text": "txt", "raw": "bin", "csl": "csl"}
+var logExt = map[string]string{"text": "txt", "raw": "bin", "csl": "csl", "asciicast": "cast"}
+
+// LogRangeResolver is optionally implemented by the LogExporter: it turns
+// bookmark ids into a time range (bookmark_from / bookmark_to).
+type LogRangeResolver interface {
+	ResolveRange(ctx context.Context, id string, from, to time.Time, fromBookmark, toBookmark string) (time.Time, time.Time, error)
+}
 
 func (a *API) downloadLog(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := a.allow(w, r, "sessions.log.download", "session:"+id); !ok {
+	p, ok := a.allow(w, r, "sessions.log.download", "session:"+id)
+	if !ok {
 		return
 	}
 	qv := r.URL.Query()
+	// Browser downloads cannot set headers: ?client=web&client_id= attribute
+	// the download like X-CSD-Client / X-CSD-Client-Id would.
+	if c := qv.Get("client"); strings.EqualFold(c, "web") {
+		p.Source = contracts.SourceWeb
+	}
+	if cid := qv.Get("client_id"); cid != "" {
+		if !authz.ValidClientID(cid) {
+			WriteError(w, invalidField("client_id", "invalid"))
+			return
+		}
+		p.ClientID = cid
+	}
 	format := qv.Get("format")
 	if format == "" {
 		format = "text"
 	}
 	ext, ok := logExt[format]
 	if !ok {
-		WriteError(w, invalidField("format", "must be text|raw|csl"))
+		WriteError(w, invalidField("format", "must be text|raw|csl|asciicast"))
 		return
 	}
 	var from, to time.Time
@@ -609,12 +652,38 @@ func (a *API) downloadLog(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, contracts.Errf(contracts.ErrUnavailable, "log export not available"))
 		return
 	}
+	bf, bt := qv.Get("bookmark_from"), qv.Get("bookmark_to")
+	if bf == "" {
+		bf = qv.Get("from_bookmark")
+	}
+	if bt == "" {
+		bt = qv.Get("to_bookmark")
+	}
+	if bf != "" || bt != "" {
+		rr, ok := a.d.Logs.(LogRangeResolver)
+		if !ok {
+			WriteError(w, contracts.Errf(contracts.ErrUnavailable, "bookmark ranges not available"))
+			return
+		}
+		var err error
+		if from, to, err = rr.ResolveRange(r.Context(), id, from, to, bf, bt); err != nil {
+			WriteError(w, err)
+			return
+		}
+	}
 	body, ctype, err := a.d.Logs.ExportLog(r.Context(), id, from, to, format)
 	if err != nil {
 		WriteError(w, err)
 		return
 	}
 	defer body.Close()
+	if _, err := a.d.Events.AppendEvent(r.Context(), contracts.Event{
+		TS: contracts.Now(), Severity: "info", Category: "audit", Type: "session.log_downloaded",
+		Message: "session log downloaded", SessionID: id, Source: p.Source,
+		Data: map[string]any{"client_id": p.ClientID, "format": format},
+	}); err != nil {
+		a.log.Warn("audit log download", "err", err)
+	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{}) // large downloads
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Disposition", `attachment; filename="session-`+sanitizeFilename(id)+`.`+ext+`"`)

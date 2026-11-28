@@ -210,6 +210,10 @@ func TestHTTPEndToEnd(t *testing.T) {
 	if resp.StatusCode != 200 || string(b) != "0123456789" || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "inline") {
 		t.Errorf("full %d", resp.StatusCode)
 	}
+	resp, b = e.do("GET", "/api/v1/files/content?path=firmware/fw.bin", nil, nil)
+	if resp.StatusCode != 200 || string(b) != "0123456789" {
+		t.Errorf("content alias %d", resp.StatusCode)
+	}
 	resp, b = e.do("HEAD", "/api/v1/files/download?path=firmware/fw.bin", nil, nil)
 	if resp.StatusCode != 200 || len(b) != 0 {
 		t.Errorf("head %d", resp.StatusCode)

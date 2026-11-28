@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/perrosenlind/consoleserver/internal/app/api/authz"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
@@ -78,6 +79,11 @@ type Config struct {
 	Events          EventSink
 	Clock           func() time.Time
 	InUse           func(path string) bool
+	// Persist, if set, saves targets/routes/policies after REST changes
+	// (CreateTarget, UpdateTarget, DeleteTarget, SetRoutes, UpdatePolicies).
+	Persist Persister
+	// Authz, if set, authorizes every REST handler (nil allows).
+	Authz authz.Authorizer
 }
 
 // Manager owns targets, routes, policies, health and retention runs.
@@ -94,7 +100,10 @@ type Manager struct {
 	events   EventSink
 	clock    func() time.Time
 	inUse    func(string) bool
+	persist  Persister
+	authz    authz.Authorizer
 
+	cfgMu      sync.Mutex // serializes configuration changes (validate, persist, commit)
 	runMu      sync.Mutex // one retention run at a time
 	healthMu   sync.Mutex
 	lastHealth map[string]string // target id -> status|cause
@@ -113,6 +122,8 @@ func NewManager(cfg Config) (*Manager, error) {
 		events:     cfg.Events,
 		clock:      cfg.Clock,
 		inUse:      cfg.InUse,
+		persist:    cfg.Persist,
+		authz:      cfg.Authz,
 		lastHealth: map[string]string{},
 	}
 	if m.degraded == 0 {
@@ -228,16 +239,11 @@ func (m *Manager) Policy(c Category) (Policy, bool) {
 // SetPolicies replaces the given categories' policies (others keep their
 // current value). Forced-protected categories stay protected.
 func (m *Manager) SetPolicies(ps []Policy) error {
-	seen := map[Category]bool{}
-	for _, p := range ps {
-		if err := p.Validate(); err != nil {
-			return err
-		}
-		if seen[p.Category] {
-			return invalid("duplicate policy for category " + string(p.Category))
-		}
-		seen[p.Category] = true
+	if err := validatePolicies(ps); err != nil {
+		return err
 	}
+	m.cfgMu.Lock()
+	defer m.cfgMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, p := range ps {

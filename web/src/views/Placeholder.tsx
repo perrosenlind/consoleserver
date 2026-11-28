@@ -2,7 +2,7 @@ import { settingsOpen } from '../state/commands';
 import { Icon } from '../ui/Icon';
 import type { ViewDef } from './registry';
 
-export function Placeholder({ view }: { view: ViewDef }) {
+export function Placeholder({ view, notYet = false }: { view: ViewDef; notYet?: boolean }) {
   return (
     <div class="view">
       <header class="view-head">
@@ -10,7 +10,7 @@ export function Placeholder({ view }: { view: ViewDef }) {
       </header>
       <section class="card placeholder">
         <Icon name={view.icon} size={28} />
-        <h2>Coming in a later milestone{view.milestone ? ` (${view.milestone})` : ''}</h2>
+        <h2>{notYet ? 'Not available in this build yet' : `Coming in a later milestone${view.milestone ? ` (${view.milestone})` : ''}`}</h2>
         {view.blurb && <p class="muted">{view.blurb}</p>}
       </section>
     </div>

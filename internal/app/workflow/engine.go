@@ -814,7 +814,7 @@ func (c *coord) launch(s *Step) {
 	spec := catalogByType[s.Type]
 	x := &Exec{
 		Engine: c.e, RunID: c.run.ID, WorkflowID: c.run.WorkflowID, Step: s, Params: pm, Attempt: attempt,
-		Principal:  contracts.Principal{Name: c.run.Trigger.Principal.Name, Source: contracts.SourceWorkflow, ClientID: "wf-" + c.run.ID + "-" + s.ID},
+		Principal:  contracts.Principal{Name: c.run.Trigger.Principal.Name, Source: stepSource(c.run.Trigger), ClientID: "wf-" + c.run.ID + "-" + s.ID},
 		ApprovalID: st.ApprovalID, depth: c.depth, chain: append(append([]string(nil), c.run.Trigger.Chain...), c.run.WorkflowID),
 		coord: c, env: env,
 	}
@@ -1299,4 +1299,14 @@ func limitOutputs(m map[string]any) map[string]any {
 		return map[string]any{"_truncated": true, "_error": "outputs exceed size limit"}
 	}
 	return m
+}
+
+// stepSource is the TX source of a run's steps: WORKFLOW, except that runs
+// started from MCP keep Source MCP so MCP-scoped risk rules (ADR-024) apply
+// to everything the workflow sends.
+func stepSource(t Trigger) contracts.Source {
+	if t.Principal.Source == contracts.SourceMCP {
+		return contracts.SourceMCP
+	}
+	return contracts.SourceWorkflow
 }

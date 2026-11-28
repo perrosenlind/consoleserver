@@ -165,7 +165,12 @@ GET    /broker/v1/health
 `DELETE /sessions/{id}` and `DELETE .../config-lock` carry a JSON body `{"principal":Principal}`.
 `ttl`/`duration` fields are Go duration strings (`contracts.Duration`); an omitted `ttl` means the
 broker default. Errors use the same `{"error": contracts.Error}` envelope as the public API.
-`Session.head_seq` is the newest seq in the session ring.
+`Session.head_seq` is the newest seq in the session ring. `Session.lines` (optional, `contracts.ModemLines`)
+is the current DTR/RTS state of a serial session; the app fills it from
+`GET /broker/v1/sessions/{id}/port-state` when the broker omits it. The app also calls
+`POST /broker/v1/policy/reload` after every risk/redaction/maintenance-window change (the broker re-reads
+the `risk_rules`, `redaction_rules` and `maintenance_windows` tables) and delivers approval decisions for
+held TX with `POST /broker/v1/sessions/{id}/approvals/{approval_id} {"decision"}` (404 tolerated).
 
 Stream: server→client **binary** messages, each one `contracts.Frame` encoded **big endian** as:
 `u8 dir(1 rx,2 tx,3 event) | u64 seq | i64 ts_ns | u8 len(source) | source | u16 len(client) | client | u32 len | payload`
@@ -206,7 +211,9 @@ the app writes user-configured fields.**
 
 ## 5. Public REST API (`csd-app`), base `/api/v1`
 
-Conventions: JSON; errors `{"error": contracts.Error}` with HTTP status mapped from code
+State-changing requests (not GET/HEAD/OPTIONS) under `/api/v1/` must carry `X-CSD-Client` (`web`, `rest`
+or `mcp`), and requests whose `Origin` does not match `Host` are refused with 403 (ADR-026; `/mcp` only
+gets the Origin check). Conventions: JSON; errors `{"error": contracts.Error}` with HTTP status mapped from code
 (`not_found`→404, `invalid_argument`→400, `conflict`/`locked`/`tx_denied`→409, `risk_blocked`→403,
 `approval_required`→202, `resource_limit`→429, `unavailable`→503); list responses `contracts.Page`;
 `Idempotency-Key` honoured on POST. Every request gets a `Principal{name:"anonymous", source:"REST"|"WEB"}`
@@ -215,8 +222,10 @@ Conventions: JSON; errors `{"error": contracts.Error}` with HTTP status mapped f
 M1 resources:
 
 ```
-GET    /api/v1/health
-GET    /api/v1/system/info                         version, hostname, platform, uptime
+GET    /api/v1/health                              {status:"ok"|"degraded", version, components:[contracts.Health]}
+                                                   (app first, then broker, agent, database, vault ... sorted)
+GET    /api/v1/system/info                         {version, hostname, platform, arch, go_version, started_at,
+                                                    uptime (Go duration), uptime_seconds, timezone}
 
 GET    /api/v1/adapters                            Page<Adapter>   (?configured=false for new ones)
 GET    /api/v1/adapters/{id}
@@ -266,7 +275,8 @@ Web UI WebSocket protocol (`/api/v1/sessions/{id}/stream`), JSON text messages:
   A slow browser loses frames, reported as one `ev` of type `gap` (message "websocket client too slow").
   Close codes: 1000 after an `ev` of type `closed` (session closed); 1013 (try again later) when the
   stream ended otherwise (e.g. broker restart) — reconnect with `from_seq` = last seen seq.
-- client→server: `{"t":"in","d":"<base64>"}`, `{"t":"resize","cols":N,"rows":N}`,
+- client→server: `{"t":"in","d":"<base64>","bid":"<broadcast id, optional>"}` (`bid` becomes
+  `TXRequest.broadcast_id`, ≤ 128 chars), `{"t":"resize","cols":N,"rows":N}`,
   `{"t":"ping"}` (server replies `{"t":"pong"}`; also keeps config-lock heartbeats alive for this client).
 - Browsers cannot set headers on the upgrade, so the stream principal has source `WEB` and its client id
   from `?client_id=` (send the same id as `X-CSD-Client-Id` on REST calls, e.g. to acquire the lock).

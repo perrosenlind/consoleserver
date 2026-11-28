@@ -9,8 +9,9 @@
 //   - Frame.ts           -> unix nanoseconds (number; exceeds 2^53 so it is only
 //                           millisecond-accurate after JSON.parse — order by seq)
 //
-// Types marked PROVISIONAL are not (yet) defined in internal/contracts; they
-// are the frontend's best guess and are listed in web/README.md.
+// Types for services not (yet) in internal/contracts (macros, workflows) are
+// tolerant: unknown fields are ignored and most fields are optional. Remaining
+// gaps are listed in web/README.md.
 
 export type RFC3339 = string;
 export type GoDuration = string;
@@ -160,7 +161,7 @@ export const INVENTORY_KEYS = [
 export interface Device {
   id: string;
   name: string;
-  /** Group ids (PROVISIONAL: contracts does not say whether these are ids or names; UI accepts both). */
+  /** Group ids (contracts.Device.Groups). Older data may hold names; the UI accepts both. */
   groups?: string[];
   inventory: DeviceInventory;
   labels?: Record<string, string>;
@@ -168,11 +169,12 @@ export interface Device {
 
 export type DeviceInput = Omit<Device, 'id'>;
 
-/** PROVISIONAL: device group (§14). Not yet in internal/contracts. */
+/** contracts.DeviceGroup (§14). */
 export interface Group {
   id: string;
   name: string;
   description?: string;
+  labels?: Record<string, string>;
 }
 
 export type GroupInput = Omit<Group, 'id'>;
@@ -230,6 +232,8 @@ export interface Session {
   created_at: RFC3339;
   cols?: number;
   rows?: number;
+  /** Current DTR/RTS modem lines; absent when the broker does not know (yet). */
+  lines?: { dtr: boolean; rts: boolean };
 }
 
 export interface OpenSessionRequest {
@@ -327,20 +331,23 @@ export interface Health {
   checks?: Record<string, string>;
 }
 
-/**
- * PROVISIONAL: GET /api/v1/health response. The doc lists the endpoint but no
- * shape; the UI accepts either a single Health or {status, components: Health[]}.
- */
-export type HealthResponse = Health | { status: string; components: Health[] };
+/** GET /api/v1/health. Older backends answered with a single Health; still accepted. */
+export type HealthResponse = Health | { status: 'ok' | 'degraded' | 'down' | string; components: Health[] };
 
-/** PROVISIONAL: GET /api/v1/system/info ("version, hostname, platform, uptime"). */
+/** GET /api/v1/system/info. */
 export interface SystemInfo {
   version: string;
   hostname: string;
+  /** e.g. "linux/arm64". */
   platform: string;
+  arch?: string;
+  go_version?: string;
+  /** Go duration string ("73h12m5s"). */
   uptime: GoDuration;
-  /** PROVISIONAL: configured display timezone (csd.yaml `timezone`). */
+  uptime_seconds?: number;
+  /** Configured display timezone (csd.yaml `timezone`). */
   timezone?: string;
+  started_at?: RFC3339;
 }
 
 // ---- WebSocket stream protocol (docs/02-interfaces.md §5) -------------------
@@ -368,9 +375,17 @@ export interface WsPong {
 export type WsServerMessage = WsHello | WsData | WsPong;
 
 export type WsClientMessage =
-  | { t: 'in'; d: Base64 }
+  | { t: 'in'; d: Base64; bid?: string }
   | { t: 'resize'; cols: number; rows: number }
   | { t: 'ping' };
 
-// ---- workspaces (PROVISIONAL, M2) -------------------------------------------
-// The layout document itself lives in src/layout/model.ts.
+// ---- workspaces -------------------------------------------------------------
+// The layout document itself lives in src/layout/model.ts; the server stores
+// it opaquely in `layout`.
+
+export interface WorkspaceRecord {
+  id: string;
+  name: string;
+  layout: unknown;
+  updated_at: RFC3339;
+}

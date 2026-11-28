@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'preact/hooks';
-import type { Health, HealthResponse } from '../api/types';
+import type { Health, HealthResponse, SystemInfo } from '../api/types';
 import { backendOnline, systemInfo } from '../state/data';
 import { api } from '../state/services';
 import { Icon } from '../ui/Icon';
-import { formatDuration, parseGoDuration } from '../util/format';
+import { effectiveTimeZone } from '../state/settings';
+import { formatDateTime, formatDuration, parseGoDuration } from '../util/format';
 
-/** Normalize the (provisional) health response into a component list. */
+/** Uptime in ms: prefer the numeric uptime_seconds, fall back to the Go duration string. */
+export function systemUptimeMs(info: SystemInfo): number {
+  if (typeof info.uptime_seconds === 'number' && Number.isFinite(info.uptime_seconds)) return info.uptime_seconds * 1000;
+  return parseGoDuration(info.uptime);
+}
+
+/** Normalize the health response ({status, components} or a legacy single Health). */
 export function healthComponents(h: HealthResponse | null): { status: string; components: Health[] } {
   if (!h) return { status: 'unknown', components: [] };
   if ('components' in h && Array.isArray(h.components)) return { status: h.status, components: h.components };
@@ -14,7 +21,7 @@ export function healthComponents(h: HealthResponse | null): { status: string; co
 }
 
 export function statusClass(s: string): string {
-  return s === 'ok' ? 'st-ok' : s === 'degraded' ? 'st-warn' : s === 'unknown' ? 'st-off' : 'st-err';
+  return s === 'ok' ? 'st-ok' : s === 'degraded' ? 'st-warn' : s === 'unknown' ? 'st-off' : 'st-err'; // failing/down
 }
 
 export function HealthView() {
@@ -56,10 +63,19 @@ export function HealthView() {
             <span class="muted">Version</span> <span class="mono">{info.version}</span>
           </div>
           <div>
-            <span class="muted">Platform</span> <span class="mono">{info.platform}</span>
+            <span class="muted">Platform</span>{' '}
+            <span class="mono">
+              {info.platform}
+              {info.arch && !info.platform.includes(info.arch) ? ` (${info.arch})` : ''}
+            </span>
           </div>
+          {info.started_at && (
+            <div>
+              <span class="muted">Started</span> <span class="mono">{formatDateTime(info.started_at, effectiveTimeZone())}</span>
+            </div>
+          )}
           <div>
-            <span class="muted">Uptime</span> <span class="mono">{formatDuration(parseGoDuration(info.uptime))}</span>
+            <span class="muted">Uptime</span> <span class="mono">{formatDuration(systemUptimeMs(info))}</span>
           </div>
           {info.timezone && (
             <div>

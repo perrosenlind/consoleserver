@@ -122,6 +122,14 @@ func (fb *fakeBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(p, "/log"):
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, "log:"+r.URL.RawQuery)
+	case strings.HasSuffix(p, "/port-state"):
+		writeJSON(w, 200, map[string]any{"settings": contracts.DefaultSerialSettings(), "lines": contracts.ModemLines{DTR: true, RTS: true}})
+	case p == "/broker/v1/approvals":
+		if r.URL.Query().Get("state") != "pending" || r.URL.Query().Get("limit") != "256" {
+			writeJSON(w, 400, map[string]any{"error": contracts.Errf(contracts.ErrInvalid, "query")})
+			return
+		}
+		writeJSON(w, 200, contracts.Page[contracts.Approval]{Items: []contracts.Approval{{ID: "ba1", SessionID: "s1", State: contracts.ApprovalPending}}})
 	case p == "/broker/v1/health":
 		writeJSON(w, 200, contracts.Health{Component: "broker", Status: "ok"})
 	default:
@@ -198,6 +206,38 @@ func TestControlCalls(t *testing.T) {
 	}
 	if b := fb.body("DELETE /broker/v1/sessions/s2/config-lock"); b["principal"] == nil {
 		t.Fatalf("release body: %v", b)
+	}
+}
+
+func TestPolicyAndPortState(t *testing.T) {
+	fb, c := newFakeBroker(t)
+	ctx := context.Background()
+	st, l, err := c.PortState(ctx, "s1")
+	if err != nil || !l.DTR || !l.RTS || st.Baud != 9600 {
+		t.Fatal(st, l, err)
+	}
+	if as, err := c.ListApprovals(ctx, contracts.ApprovalPending); err != nil || len(as) != 1 || as[0].ID != "ba1" {
+		t.Fatal(as, err)
+	}
+	if err := c.ReloadPolicy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DecideApproval(ctx, "s1", "ap1", "approved"); err != nil {
+		t.Fatal(err)
+	}
+	if b := fb.body("POST /broker/v1/sessions/s1/approvals/ap1"); b["decision"] != "approved" {
+		t.Fatalf("decision body: %v (calls %v)", b, fb.calls)
+	}
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	found := false
+	for _, k := range fb.calls {
+		if k == "POST /broker/v1/policy/reload" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal(fb.calls)
 	}
 }
 
