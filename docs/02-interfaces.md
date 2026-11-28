@@ -162,6 +162,7 @@ Component identities (cert CN and URI SAN `spiffe://csd/<name>`): `agent`, `brok
 | app → broker | everything under /broker/v1 |
 | recovery → agent | system/*, health |
 | csdctl → agent | pki/*, system/* |
+| any identity → agent | `pki/renew` (own identity only), `pki/crl` |
 
 ## 8. Cross-links
 
