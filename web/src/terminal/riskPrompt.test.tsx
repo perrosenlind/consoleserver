@@ -168,7 +168,7 @@ describe('controller risk state', () => {
     // expiry via the queue
     c.clearNotice();
     c.onWsError(held({ approval_id: 'ap2' }));
-    upsertApproval(ap({ id: 'ap2', expires_at: new Date(Date.now() - 1).toISOString() }));
+    upsertApproval(ap({ id: 'ap2', expires_at: new Date(Date.now() - 60_000).toISOString() })); // well past: a -1 ms expiry raced the clock
     expect(c.risk.value.prompt).toBeNull();
     expect(c.notice.value!.text).toMatch(/expired/);
 

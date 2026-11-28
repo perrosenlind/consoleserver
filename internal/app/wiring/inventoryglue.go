@@ -14,7 +14,9 @@ const maxSerialScan = 10
 // invCatalog implements inventory.DeviceCatalog over the device repo.
 type invCatalog struct{ r *db.DeviceRepo }
 
-func (c invCatalog) Create(ctx context.Context, dv *contracts.Device) error { return c.r.Create(ctx, dv) }
+func (c invCatalog) Create(ctx context.Context, dv *contracts.Device) error {
+	return c.r.Create(ctx, dv)
+}
 
 func (c invCatalog) GetByName(ctx context.Context, name string) (contracts.Device, error) {
 	return c.r.GetByName(ctx, name)
