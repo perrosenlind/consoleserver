@@ -1,0 +1,40 @@
+procedures:
+  - id: junos
+    platforms: [junos]
+    prompt: '^([\w.-]+@)?[A-Za-z0-9][\w.-]*[>#] ?$'
+    paging_disable:
+      - set cli screen-length 0
+      - set cli screen-width 0
+    capture_command: show configuration | display set
+    end_marker: '^([\w.-]+@)?[A-Za-z0-9][\w.-]*[>#] ?$'
+    strip:
+      - '^([\w.-]+@)?[A-Za-z0-9][\w.-]*[>#] ?show configuration'
+      - '^\{(primary|secondary|master|backup|linecard|hold)(:node\d+|:\d+)?\}$'
+      - '^\s*---\(more( \d+%)?\)---\s*$'
+    file_extension: .set
+    deploy:
+      strategy: commit
+      mode: merge
+      enter: [configure exclusive]
+      load: [load set terminal]
+      load_end: ["\u0004"]
+      validate: [show | compare, commit check]
+      commit:
+        - commit confirmed 10 comment "consoleserver deploy"
+        - commit
+      exit: [exit configuration-mode]
+      rollback: [rollback 1, commit]
+      config_prompt: '^([\w.-]+@)?[A-Za-z0-9][\w.-]*# ?$'
+      error_patterns:
+        - '^error:'
+        - 'syntax error'
+        - 'missing mandatory statement'
+        - 'commit failed'
+        - 'configuration check-out failed'
+        - 'load complete \(\d+ errors?\)'
+      verify_prompts:
+        - '^commit complete$'
+        - '^configuration check succeeds$'
+        - '^load complete$'
+      confirm:
+        'Exit with uncommitted changes\? \[yes,no\]': 'no'

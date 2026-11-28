@@ -1,0 +1,92 @@
+synonyms:
+  packet capture: [monitor capture, embedded packet capture, epc, ethanalyzer, capture]
+  bgp neighbors: [show ip bgp summary, bgp peers]
+  interface errors: [show interfaces counters errors, crc]
+  save config: [write memory, copy run start]
+  mac table: [show mac address-table]
+  failover: [ha, high availability, standby]
+  port channel: [etherchannel, link aggregation]
+commands:
+  # --- status / inventory ---
+  - {template: 'show version', description: 'Software version, model, serial number, uptime and image', tags: [version, serial number, uptime, hardware], keywords: [firmware, model, inventory]}
+  - {template: 'show inventory', description: 'Chassis and module PIDs and serial numbers', tags: [inventory, serial number, hardware, transceiver], keywords: [modules, pid, sfp]}
+  - {template: 'show processes cpu sorted', description: 'Processes sorted by CPU usage', tags: [cpu, processes], keywords: [load, utilization], platforms: [ios, iosxe]}
+  - {template: 'show processes cpu history', description: 'CPU utilization history graph', tags: [cpu, cpu history], platforms: [ios, iosxe, nxos]}
+  - {template: 'show processes memory sorted', description: 'Processes sorted by memory usage', tags: [memory, processes], platforms: [ios, iosxe]}
+  - {template: 'show environment all', description: 'Power supplies, fans and temperature sensors', tags: [environment, power, temperature, fans], platforms: [ios, iosxe]}
+  - {template: 'show environment', description: 'Power supplies, fans and temperature sensors', tags: [environment, power, temperature, fans], platforms: [nxos, asa]}
+  - {template: 'show clock', description: 'Show the system clock', tags: [time, clock]}
+  - {template: 'show ntp associations', description: 'NTP peers and synchronization state', tags: [ntp, time sync], platforms: [ios, iosxe, asa]}
+  - {template: 'show ntp peer-status', description: 'NTP peer synchronization state', tags: [ntp, time sync], platforms: [nxos]}
+  - {template: 'show logging', description: 'Show the local log buffer', tags: [logs, syslog, logging]}
+  - {template: 'show users', description: 'Logged-in users and lines', tags: [users, sessions], platforms: [ios, iosxe, nxos]}
+  # --- configuration ---
+  - {template: 'show running-config', description: 'Show the running configuration', tags: [running config, configuration, backup], keywords: [show run]}
+  - {template: 'show running-config interface {interface}', description: 'Running configuration of one interface', tags: [interface config, running config]}
+  - {template: 'show startup-config', description: 'Show the saved startup configuration', tags: [startup config, saved config]}
+  - {template: 'configure terminal', description: 'Enter global configuration mode', tags: [config mode, configure], mode: config}
+  - {template: 'hostname {hostname}', description: 'Set the device hostname', tags: [hostname, set hostname], mode: config}
+  - {template: 'interface {interface}', description: 'Enter interface configuration mode', tags: [configure interface], mode: config}
+  - {template: 'write memory', description: 'Save the running configuration to startup', tags: [save config, write memory], risk: medium, platforms: [ios, iosxe, asa]}
+  - {template: 'copy running-config startup-config', description: 'Save the running configuration to startup', tags: [save config, copy run start], risk: medium}
+  - {template: 'copy running-config tftp://{server}/{filename}', description: 'Back up the running configuration to a TFTP server', tags: [backup config, tftp], risk: low}
+  # --- interfaces ---
+  - {template: 'show ip interface brief', description: 'Interface IP addresses and up/down status', tags: [interface status, ip address, interfaces], keywords: [link status, up down], platforms: [ios, iosxe, nxos]}
+  - {template: 'show interfaces status', description: 'Switch port status, VLAN, duplex and speed', tags: [interface status, port status], keywords: [speed, duplex], platforms: [ios, iosxe]}
+  - {template: 'show interface status', description: 'Port status, VLAN, duplex and speed', tags: [interface status, port status], platforms: [nxos]}
+  - {template: 'show interfaces {interface}', description: 'Detailed interface status and counters (CRC, input errors, drops)', tags: [interface errors, interface counters], keywords: [crc, drops, input errors], platforms: [ios, iosxe]}
+  - {template: 'show interfaces counters errors', description: 'Per-port error counters (FCS, align, collisions)', tags: [interface errors, error counters], keywords: [crc, fcs, drops], platforms: [ios, iosxe]}
+  - {template: 'show interface counters errors', description: 'Per-port error counters', tags: [interface errors, error counters], keywords: [crc, fcs, drops], platforms: [nxos]}
+  - {template: 'show interface', description: 'ASA interface status and counters', tags: [interface errors, interface status], platforms: [asa]}
+  - {template: 'show interface transceiver details', description: 'Transceiver DOM (optical power, temperature)', tags: [transceiver, optics, sfp], platforms: [nxos]}
+  - {template: 'show interfaces transceiver detail', description: 'Transceiver DOM (optical power, temperature)', tags: [transceiver, optics, sfp], platforms: [ios, iosxe]}
+  - {template: 'show cdp neighbors detail', description: 'CDP neighbors with addresses and platform', tags: [cdp neighbors, neighbors, lldp], platforms: [ios, iosxe, nxos]}
+  - {template: 'show lldp neighbors', description: 'LLDP neighbors', tags: [lldp neighbors, neighbors], platforms: [ios, iosxe, nxos]}
+  # --- layer 2 ---
+  - {template: 'show vlan brief', description: 'VLANs and assigned ports', tags: [vlan, vlans], platforms: [ios, iosxe, nxos]}
+  - {template: 'show mac address-table', description: 'MAC address table', tags: [mac table, mac address], platforms: [ios, iosxe, nxos]}
+  - {template: 'show mac address-table address {mac}', description: 'Find the port a MAC address is learned on', tags: [mac lookup, mac table], platforms: [ios, iosxe, nxos]}
+  - {template: 'show spanning-tree summary', description: 'Spanning tree mode and per-VLAN summary', tags: [spanning tree, stp], platforms: [ios, iosxe, nxos]}
+  - {template: 'show etherchannel summary', description: 'EtherChannel / port-channel bundle status', tags: [link aggregation, port channel, etherchannel], platforms: [ios, iosxe]}
+  - {template: 'show port-channel summary', description: 'Port-channel bundle status', tags: [link aggregation, port channel], platforms: [nxos]}
+  - {template: 'show vpc brief', description: 'vPC domain and peer-link status', tags: [vpc, high availability], platforms: [nxos]}
+  # --- routing ---
+  - {template: 'show ip route', description: 'IPv4 routing table', tags: [routing table, routes], platforms: [ios, iosxe, nxos]}
+  - {template: 'show ip route {prefix}', description: 'Route lookup for a prefix', tags: [route lookup, routing table], platforms: [ios, iosxe, nxos]}
+  - {template: 'show route', description: 'ASA routing table', tags: [routing table, routes], platforms: [asa]}
+  - {template: 'show ip bgp summary', description: 'BGP neighbor summary with state and prefixes received', tags: [bgp neighbors, bgp summary, bgp], keywords: [peers, neighbor state], platforms: [ios, iosxe, nxos]}
+  - {template: 'show ip bgp neighbors {neighbor_ip}', description: 'Detailed BGP neighbor state and timers', tags: [bgp neighbors, bgp peer], platforms: [ios, iosxe, nxos]}
+  - {template: 'show bgp summary', description: 'ASA BGP neighbor summary', tags: [bgp neighbors, bgp summary], platforms: [asa]}
+  - {template: 'show ip ospf neighbor', description: 'OSPF neighbors and adjacency state', tags: [ospf neighbors, neighbors, adjacency], platforms: [ios, iosxe, nxos]}
+  - {template: 'show ip arp', description: 'ARP table', tags: [arp, arp table], platforms: [ios, iosxe, nxos]}
+  - {template: 'show arp', description: 'ASA ARP table', tags: [arp, arp table], platforms: [asa]}
+  - {template: 'show standby brief', description: 'HSRP group status', tags: [hsrp, high availability, first hop redundancy], platforms: [ios, iosxe]}
+  # --- troubleshooting ---
+  - {template: 'ping {host}', description: 'Ping a host', tags: [ping, reachability]}
+  - {template: 'traceroute {host}', description: 'Traceroute to a host', tags: [traceroute]}
+  - {template: 'monitor capture {name} interface {interface} both', description: 'Define an embedded packet capture on an interface', tags: [packet capture, monitor capture, epc], platforms: [iosxe]}
+  - {template: 'monitor capture {name} match ipv4 any any', description: 'Set the packet capture filter', tags: [packet capture, capture filter], platforms: [iosxe]}
+  - {template: 'monitor capture {name} start', description: 'Start an embedded packet capture', tags: [packet capture, start capture], platforms: [iosxe]}
+  - {template: 'show monitor capture {name} buffer brief', description: 'Show captured packets', tags: [packet capture, capture buffer], platforms: [iosxe]}
+  - {template: 'capture {name} interface {interface} match ip {src} {dst}', description: 'ASA packet capture on an interface', tags: [packet capture, sniffer], platforms: [asa]}
+  - {template: 'show capture {name}', description: 'Show ASA captured packets', tags: [packet capture, capture buffer], platforms: [asa]}
+  - {template: 'packet-tracer input {interface} tcp {src} {sport} {dst} {dport}', description: 'Trace a simulated packet through ASA policy (flow debug)', tags: [packet trace, flow debug, policy lookup], platforms: [asa]}
+  - {template: 'ethanalyzer local interface inband', description: 'Capture control-plane packets on NX-OS', tags: [packet capture, ethanalyzer], platforms: [nxos]}
+  - {template: 'show conn', description: 'ASA connection table', tags: [sessions, connections], platforms: [asa]}
+  - {template: 'show xlate', description: 'ASA NAT translations', tags: [nat, translations], platforms: [asa]}
+  - {template: 'show crypto isakmp sa', description: 'IKE phase 1 security associations', tags: [vpn, ipsec, ike], platforms: [ios, iosxe, asa]}
+  - {template: 'show crypto ipsec sa', description: 'IPsec phase 2 SAs and counters', tags: [vpn, ipsec tunnel], platforms: [ios, iosxe, asa]}
+  # --- HA ---
+  - {template: 'show failover', description: 'ASA failover state and role', tags: [failover, high availability, ha status], platforms: [asa]}
+  - {template: 'show redundancy', description: 'Supervisor / RP redundancy state', tags: [redundancy, high availability, ha status], platforms: [iosxe, nxos]}
+  - {template: 'show switch', description: 'StackWise members and roles', tags: [stack, stack members], platforms: [iosxe, ios]}
+  # --- system / destructive ---
+  - {template: 'terminal length 0', description: 'Disable paging for this session', tags: [paging, terminal length], platforms: [ios, iosxe, nxos]}
+  - {template: 'terminal pager 0', description: 'Disable paging for this session', tags: [paging], platforms: [asa]}
+  - {template: 'reload', description: 'Reload (reboot) the device', tags: [reboot, reload], risk: high}
+  - {template: 'reload in {minutes}', description: 'Schedule a reload (safety net before risky changes)', tags: [reboot, scheduled reload, rollback], risk: high, platforms: [ios, iosxe]}
+  - {template: 'reload cancel', description: 'Cancel a scheduled reload', tags: [cancel reload], platforms: [ios, iosxe]}
+  - {template: 'write erase', description: 'Erase the startup configuration', tags: [factory reset, erase config], risk: critical}
+  - {template: 'factory-reset all', description: 'Erase all configuration and data (IOS-XE)', tags: [factory reset, zeroize], risk: critical, platforms: [iosxe]}
+  - {template: 'dir {filesystem}', description: 'List files on flash/bootflash', tags: [files, flash]}
+  - {template: 'show boot', description: 'Boot variables', tags: [boot, boot image], platforms: [ios, iosxe, nxos]}

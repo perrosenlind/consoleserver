@@ -1,0 +1,46 @@
+MikroTik 7.12.1 (stable)
+MikroTik Login: admin
+Password:
+
+
+
+  MMM      MMM       KKK                          TTTTTTTTTTT      KKK
+  MMMM    MMMM       KKK                          TTTTTTTTTTT      KKK
+  MMM MMMM MMM  III  KKK  KKK  RRRRRR     OOOOOO      TTT     III  KKK  KKK
+  MMM  MM  MMM  III  KKKKK     RRR  RRR  OOO  OOO     TTT     III  KKKKK
+  MMM      MMM  III  KKK KKK   RRRRRR    OOO  OOO     TTT     III  KKK KKK
+  MMM      MMM  III  KKK  KKK  RRR  RRR   OOOOOO      TTT     III  KKK  KKK
+
+  MikroTik RouterOS 7.12.1 (c) 1999-2023       https://www.mikrotik.com/
+
+Press F1 for help
+
+[admin@MikroTik-LAB] > /system resource print
+                   uptime: 1w2d03:04:05
+                  version: 7.12.1 (stable)
+               build-time: 2023-11-17 11:38:45
+         factory-software: 7.1
+              free-memory: 899.5MiB
+             total-memory: 1024.0MiB
+                      cpu: ARM64
+                cpu-count: 4
+            cpu-frequency: 350MHz
+                 cpu-load: 1%
+           free-hdd-space: 954.3MiB
+          total-hdd-space: 1024.0MiB
+  write-sect-since-reboot: 1234
+         write-sect-total: 5678
+               board-name: RB5009UG+S+
+        architecture-name: arm64
+                 platform: MikroTik
+[admin@MikroTik-LAB] > /system routerboard print
+       routerboard: yes
+        board-name: RB5009UG+S+
+             model: RB5009UG+S+
+          revision: r2
+     serial-number: HE00000A001
+     firmware-type: 70x0
+  factory-firmware: 7.0.5
+  current-firmware: 7.12.1
+  upgrade-firmware: 7.12.1
+[admin@MikroTik-LAB] >

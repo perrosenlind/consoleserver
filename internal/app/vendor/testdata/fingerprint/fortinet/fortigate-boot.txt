@@ -1,0 +1,18 @@
+
+FortiGate-100F (09:41-01.22.2024)
+Ver:05000013
+Serial number: FG100F0000000002
+CPU: 1600MHz
+Total RAM: 8 GB
+Initializing boot device...
+Initializing MAC... nplite#0
+Please wait for OS to boot, or press any key to display configuration menu.....
+
+Booting OS...
+Reading boot image... 2852365 bytes.
+Initializing firewall...
+
+System is starting...
+
+
+FGT-EDGE-B login:

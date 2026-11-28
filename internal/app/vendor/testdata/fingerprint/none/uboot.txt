@@ -1,0 +1,22 @@
+U-Boot SPL 2024.01 (Jan 01 2024 - 00:00:00 +0000)
+DRAM:  1 GiB
+Trying to boot from MMC1
+
+
+U-Boot 2024.01 (Jan 01 2024 - 00:00:00 +0000)
+
+Model: Generic ARM board
+DRAM:  1 GiB
+Core:  42 devices, 18 uclasses, devicetree: board
+MMC:   mmc@1c0f000: 0
+Loading Environment from FAT... OK
+In:    serial
+Out:   serial
+Err:   serial
+Net:   eth0: ethernet@1c30000
+Hit any key to stop autoboot:  0
+=> printenv serial#
+serial#=000000000000abcd
+=> version
+U-Boot 2024.01 (Jan 01 2024 - 00:00:00 +0000)
+=>

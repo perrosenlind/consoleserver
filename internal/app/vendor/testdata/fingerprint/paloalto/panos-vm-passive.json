@@ -1,0 +1,2 @@
+{"vendor": "paloalto", "platform": "panos", "min_confidence": 0.9,
+ "fields": {"hostname": "PA-VM-LAB-B", "model": "PA-VM", "serial": "007900000000123", "version": "11.0.3", "ha_role": "passive"}}

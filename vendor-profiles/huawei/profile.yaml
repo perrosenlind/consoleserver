@@ -1,0 +1,30 @@
+id: huawei
+name: Huawei
+description: 'Huawei VRP-based switches, routers and firewalls (S, CE, AR, NE series)'
+aliases: [vrp]
+platforms:
+  - {id: vrp, name: VRP, description: 'Huawei Versatile Routing Platform'}
+fingerprint:
+  prompts:
+    # "<HUAWEI-LAB>" user view, "[HUAWEI-LAB]" / "[~HUAWEI-LAB]" system view. HPE Comware uses the same style.
+    - {id: user-view, pattern: '^<(?P<hostname>[A-Za-z0-9][\w.-]*)>', weight: 25, evidence: 10}
+    - {id: system-view, pattern: '^\[[~*]?(?P<hostname>[A-Za-z0-9][\w.-]*)\]', weight: 20, evidence: 8}
+  banners:
+    - {id: vrp-banner, pattern: 'Huawei Versatile Routing Platform Software', weight: 95}
+    - {id: copyright, pattern: 'Copyright \(C\) \d{4}-\d{4} Huawei Technologies Co', weight: 80}
+  rules:
+    # display version
+    - {id: vrp-version, pattern: '^VRP \(R\) software, Version [\d.]+ \((?:\S+ )?(?P<version>V\d{3}R\d{3}\S*)\)', weight: 85}
+    - {id: vrp-version-short, pattern: '^VRP \(R\) software, Version (?P<version>[\d.]+)', weight: 60, evidence: 80}
+    - {id: model-uptime, pattern: '^(?:HUAWEI|Huawei) (?P<model>[A-Z][\w-]+)(?: [A-Za-z ]+?)? uptime is ', weight: 70, evidence: 60}
+    # display esn
+    - {id: esn, pattern: '^ESN of (?:slot|master|chassis) ?[\d/]*\s*:\s*(?P<serial>\w{12,24})\s*$', weight: 70, evidence: 30}
+    - {id: esn-device, pattern: '^Device serial number\s*:\s*(?P<serial>\w{12,24})\s*$', weight: 60, evidence: 10}
+    # current-configuration
+    - {id: sysname, pattern: '^\s*sysname (?P<hostname>\S+)\s*$', weight: 50, evidence: 0}
+    - {id: info-center, pattern: '^Info: (The current|Current) ', weight: 10, evidence: 5}
+    - {id: vrrp-state, pattern: '^\s*State\s*:\s*(?P<ha_role>Master|Backup)\s*$', weight: 40, evidence: 0, map: {ha_role: {master: primary, backup: secondary}}}
+  probes:
+    - {id: wake, command: "\r", kind: passive, description: 'Press Enter to elicit the prompt'}
+    - {id: display-version, command: display version, kind: active, description: 'VRP version and model'}
+    - {id: display-esn, command: display esn, kind: active, description: 'Equipment serial number'}

@@ -1,0 +1,2 @@
+{"vendor": "juniper", "platform": "junos", "min_confidence": 0.9,
+ "fields": {"hostname": "srx-lab-a", "model": "srx345", "serial": "CZ0000000001", "version": "22.4R2.8", "ha_role": "primary"}}

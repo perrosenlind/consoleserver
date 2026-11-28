@@ -1,0 +1,65 @@
+procedures:
+  - id: fortigate
+    platforms: [fortigate]
+    prompt: '^[A-Za-z0-9][\w.-]* (\([\w.-]+\) )?[#$] ?$'
+    # In multi-VDOM mode paging is set under "config global".
+    paging_disable:
+      - config system console
+      - set output standard
+      - end
+    paging_restore: []
+    capture_command: show full-configuration
+    start_marker: '^#config-version='
+    end_marker: '^[A-Za-z0-9][\w.-]* (\([\w.-]+\) )?[#$] ?$'
+    include_markers: false
+    strip:
+      - '^\s*--More--\s*$'
+      - '^[A-Za-z0-9][\w.-]* (\([\w.-]+\) )?[#$] ?show full-configuration\s*$'
+    file_extension: .conf
+    deploy:
+      # FortiOS config is self-contained (config ... end blocks): paste as-is.
+      strategy: paste
+      mode: merge
+      line_delay_ms: 20
+      save: []
+      error_patterns:
+        - 'Command fail\. Return code'
+        - 'command parse error'
+        - 'entry not found in datasource'
+        - 'node_check_object fail'
+        - 'Unknown action'
+      verify_prompts:
+        - '^[A-Za-z0-9][\w.-]* [#$] ?$'
+      confirm:
+        'Do you want to continue\? \(y/n\)': 'y'
+  - id: fortiswitch
+    platforms: [fortiswitch]
+    prompt: '^[A-Za-z0-9][\w.-]* (\([\w.-]+\) )?[#$] ?$'
+    paging_disable:
+      - config system console
+      - set output standard
+      - end
+    capture_command: show full-configuration
+    start_marker: '^#config-version='
+    end_marker: '^[A-Za-z0-9][\w.-]* (\([\w.-]+\) )?[#$] ?$'
+    strip: ['^\s*--More--\s*$']
+    file_extension: .conf
+    deploy:
+      strategy: paste
+      mode: merge
+      line_delay_ms: 20
+      error_patterns: ['Command fail\. Return code', 'command parse error']
+      verify_prompts: ['^[A-Za-z0-9][\w.-]* [#$] ?$']
+  - id: fortiap
+    platforms: [fortiap]
+    prompt: '^[A-Za-z0-9][\w.-]* ?[#$] ?$'
+    capture_command: cfg -s
+    end_marker: '^[A-Za-z0-9][\w.-]* ?[#$] ?$'
+    strip: ['^[A-Za-z0-9][\w.-]* ?[#$] ?cfg -s\s*$']
+    file_extension: .txt
+    deploy:
+      # FortiAP local config: "cfg -a VAR=value" lines, then "cfg -c" to commit.
+      strategy: commit
+      mode: merge
+      commit: [cfg -c]
+      error_patterns: ['Invalid', 'error']

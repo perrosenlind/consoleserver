@@ -1,0 +1,44 @@
+procedures:
+  - id: os10
+    platforms: [os10]
+    prompt: '^[A-Za-z0-9][\w.-]*(\(conf[\w-]*\))?#\s*$'
+    paging_disable: [terminal length 0]
+    capture_command: show running-configuration
+    start_marker: '^! Version '
+    end_marker: '^[A-Za-z0-9][\w.-]*#\s*$'
+    include_markers: true
+    strip:
+      - '^\s*--more--\s*$'
+    file_extension: .cfg
+    deploy:
+      strategy: paste-config-mode
+      mode: merge
+      enter: [configure terminal]
+      exit: [end]
+      save: [write memory]
+      line_delay_ms: 30
+      config_prompt: '^[A-Za-z0-9][\w.-]*\(conf[\w-]*\)#\s*$'
+      error_patterns: ['^\s*% Error', '^\s*% Invalid']
+      verify_prompts: ['^[A-Za-z0-9][\w.-]*#\s*$']
+  - id: os9
+    platforms: [os9]
+    prompt: '^[A-Za-z0-9][\w.-]*(\(conf[\w-]*\))?[#>]\s*$'
+    paging_disable: [terminal length 0]
+    capture_command: show running-config
+    start_marker: '^Current Configuration'
+    end_marker: '^end\s*$'
+    include_markers: false
+    strip: ['^\s*--More--\s*$']
+    file_extension: .cfg
+    deploy:
+      strategy: paste-config-mode
+      mode: merge
+      enter: [configure terminal]
+      exit: [end]
+      save: [write memory]
+      line_delay_ms: 30
+      config_prompt: '^[A-Za-z0-9][\w.-]*\(conf[\w-]*\)#\s*$'
+      error_patterns: ['^\s*% Error', '^\s*% Invalid']
+      verify_prompts: ['^[A-Za-z0-9][\w.-]*#\s*$']
+      confirm:
+        'Proceed with save\? \[confirm yes/no\]': 'yes'

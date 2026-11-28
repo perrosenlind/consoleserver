@@ -1,0 +1,30 @@
+procedures:
+  - id: routeros
+    platforms: [routeros]
+    prompt: '^\[[^@\]\s]+@[^\]]+\] ?[^>]*> ?$'
+    # RouterOS paging is avoided by printing "without-paging"; /export does not page
+    # when the terminal is not interactive. Login as "admin+ct" disables colors/console detection.
+    paging_disable: []
+    capture_command: /export terse
+    start_marker: '^# .* by RouterOS '
+    end_marker: '^\[[^@\]\s]+@[^\]]+\] ?[^>]*> ?$'
+    include_markers: false
+    strip:
+      - '^\[[^@\]\s]+@[^\]]+\] ?[^>]*> ?/export'
+      - '^# software id = '
+    file_extension: .rsc
+    deploy:
+      # An .rsc export is a script of absolute-path commands: paste as-is.
+      strategy: paste
+      mode: merge
+      line_delay_ms: 30
+      error_patterns:
+        - 'bad command name'
+        - 'syntax error'
+        - 'expected end of command'
+        - 'failure:'
+        - 'input does not match any value'
+        - 'no such item'
+      verify_prompts: ['^\[[^@\]\s]+@[^\]]+\] ?> ?$']
+      confirm:
+        'Reboot, yes\? \[y/N\]': 'y'

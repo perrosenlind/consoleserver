@@ -1,0 +1,33 @@
+procedures:
+  - id: eos
+    platforms: [eos]
+    prompt: '^[A-Za-z0-9][\w.-]*(\(config[^)]*\))?[#>] ?$'
+    paging_disable: [terminal length 0, terminal width 32767]
+    capture_command: show running-config
+    start_marker: '^! Command: show running-config'
+    end_marker: '^end\s*$'
+    include_markers: true
+    strip:
+      - '^[A-Za-z0-9][\w.-]*[#>] ?show running-config\s*$'
+      - '^! Time:'
+    file_extension: .cfg
+    deploy:
+      # A configuration session gives atomic apply with abort on error;
+      # "commit timer" may be used for automatic rollback.
+      strategy: paste-config-mode
+      mode: merge
+      enter: [configure session csd-deploy]
+      commit: [commit]
+      exit: [end]
+      save: [write memory]
+      rollback: [abort]
+      line_delay_ms: 5
+      config_prompt: '^[A-Za-z0-9][\w.-]*\(config[^)]*\)#'
+      error_patterns:
+        - '^% Invalid input'
+        - '^% Incomplete command'
+        - '^% Ambiguous command'
+        - '^% Error'
+      verify_prompts: ['^[A-Za-z0-9][\w.-]*#\s*$']
+      confirm:
+        'Proceed with reload\? \[confirm\]': 'y'

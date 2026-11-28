@@ -1,0 +1,67 @@
+synonyms:
+  packet capture: [tcpdump, monitor session]
+  high availability: [mlag]
+  save config: [write memory, copy running-config startup-config]
+commands:
+  # --- status / inventory ---
+  - {template: 'show version', description: 'Model, serial number, EOS version, uptime and memory', tags: [version, serial number, uptime], keywords: [firmware, model, inventory]}
+  - {template: 'show inventory', description: 'Chassis, transceiver and module inventory with serial numbers', tags: [inventory, serial number, transceiver], keywords: [hardware, sfp, optics]}
+  - {template: 'show hostname', description: 'Hostname and FQDN', tags: [hostname]}
+  - {template: 'show environment all', description: 'Temperature, fan and power supply status', tags: [environment, temperature, fans, power], keywords: [psu, sensors]}
+  - {template: 'show processes top once', description: 'Top processes by CPU and memory', tags: [cpu, processes, memory], keywords: [load, utilization]}
+  - {template: 'show logging last {minutes} minutes', description: 'Syslog buffer entries of the last N minutes', tags: [logs, logging, syslog]}
+  - {template: 'show clock', description: 'Current date and time', tags: [time, clock]}
+  - {template: 'show ntp status', description: 'NTP synchronization status', tags: [ntp, time sync]}
+  - {template: 'show reload cause', description: 'Reason for the last reload', tags: [reload cause, crash, reboot reason]}
+  # --- configuration ---
+  - {template: 'show running-config', description: 'Show the running configuration', tags: [running config, configuration, backup], keywords: [show run]}
+  - {template: 'show running-config section {section}', description: 'Show one section of the running configuration', tags: [running config section]}
+  - {template: 'show running-config diffs', description: 'Diff between running and startup configuration', tags: [config diff, unsaved changes]}
+  - {template: 'show startup-config', description: 'Show the startup configuration', tags: [startup config]}
+  - {template: 'configure terminal', description: 'Enter global configuration mode', mode: config, tags: [configure, config mode]}
+  - {template: 'configure session {name}', description: 'Start a named configuration session (commit/abort)', mode: config, tags: [config session, commit, candidate config]}
+  - {template: 'commit timer {hh:mm:ss}', description: 'Commit a configuration session with automatic rollback unless confirmed', mode: config, tags: [commit confirm, rollback], risk: medium}
+  - {template: 'write memory', description: 'Save the running configuration to startup-config', tags: [save config, write memory], risk: medium}
+  - {template: 'copy running-config startup-config', description: 'Save the running configuration', tags: [save config], risk: medium}
+  - {template: 'hostname {hostname}', description: 'Set the device hostname', mode: config, tags: [hostname, set hostname]}
+  # --- interfaces ---
+  - {template: 'show interfaces status', description: 'Interface link status, VLAN, speed and type', tags: [interface status, link status], keywords: [up down, speed, duplex]}
+  - {template: 'show interfaces {interface}', description: 'Detailed interface status and counters', tags: [interface detail, interface counters]}
+  - {template: 'show interfaces counters errors', description: 'Per-interface error counters (FCS, alignment, symbol, runts, giants)', tags: [interface errors, error counters], keywords: [crc, fcs, input errors]}
+  - {template: 'show interfaces counters discards', description: 'Per-interface discard counters', tags: [interface discards, drops]}
+  - {template: 'show interfaces counters rates', description: 'Per-interface traffic rates', tags: [interface rates, bandwidth, utilization]}
+  - {template: 'show interfaces transceiver', description: 'Transceiver DOM readings (light levels, temperature)', tags: [transceiver, optics, dom], keywords: [sfp, light levels]}
+  - {template: 'show ip interface brief', description: 'IP interfaces with addresses and status', tags: [ip interfaces, interface addresses]}
+  - {template: 'clear counters {interface}', description: 'Reset interface counters', tags: [clear counters], risk: medium}
+  # --- layer 2 ---
+  - {template: 'show vlan', description: 'VLAN table and member ports', tags: [vlan, vlans]}
+  - {template: 'show mac address-table', description: 'MAC address table', tags: [mac table, mac address], keywords: [fdb]}
+  - {template: 'show mac address-table address {mac}', description: 'Find the port of a MAC address', tags: [mac lookup, mac table]}
+  - {template: 'show lldp neighbors', description: 'LLDP neighbors per interface', tags: [lldp neighbors, neighbors], keywords: [discovery, cdp]}
+  - {template: 'show spanning-tree', description: 'Spanning tree state per instance', tags: [spanning tree, stp]}
+  - {template: 'show port-channel summary', description: 'Port-channel members and LACP state', tags: [link aggregation, port channel, lacp]}
+  - {template: 'show mlag', description: 'MLAG state and peer connectivity', tags: [mlag, high availability], keywords: [peer link]}
+  - {template: 'show mlag config-sanity', description: 'MLAG configuration consistency check', tags: [mlag, config sanity]}
+  - {template: 'show arp', description: 'ARP table', tags: [arp, arp table]}
+  # --- routing ---
+  - {template: 'show ip route', description: 'IPv4 routing table', tags: [routing table, routes]}
+  - {template: 'show ip route {prefix}', description: 'Route lookup for a prefix', tags: [route lookup, routing table]}
+  - {template: 'show ip bgp summary', description: 'BGP neighbor summary (state, prefixes received)', tags: [bgp summary, bgp neighbors], keywords: [peers]}
+  - {template: 'show ip bgp neighbors {neighbor_ip}', description: 'Detailed BGP neighbor state', tags: [bgp neighbors, bgp peer]}
+  - {template: 'show ip bgp neighbors {neighbor_ip} received-routes', description: 'Routes received from a BGP neighbor', tags: [bgp received routes]}
+  - {template: 'show ip ospf neighbor', description: 'OSPF neighbors', tags: [ospf neighbors, neighbors]}
+  - {template: 'show vrf', description: 'VRF list', tags: [vrf]}
+  - {template: 'show vxlan vtep', description: 'Remote VXLAN VTEPs', tags: [vxlan, evpn]}
+  # --- troubleshooting ---
+  - {template: 'ping {host}', description: 'Ping a host', tags: [ping, reachability]}
+  - {template: 'ping vrf {vrf} {host}', description: 'Ping a host in a VRF', tags: [ping vrf, reachability]}
+  - {template: 'traceroute {host}', description: 'Traceroute to a host', tags: [traceroute]}
+  - {template: 'tcpdump interface {interface} filter {filter}', description: 'Packet capture of CPU-bound traffic on an interface', tags: [packet capture, tcpdump, sniffer], keywords: [capture traffic, pcap]}
+  - {template: 'monitor session {name} source {interface} destination cpu', description: 'Mirror interface traffic to the CPU for capture', mode: config, tags: [packet capture, port mirror, span], keywords: [monitor session]}
+  - {template: 'bash', description: 'Enter the Linux bash shell', tags: [bash, shell], risk: medium}
+  - {template: 'show tech-support', description: 'Collect troubleshooting output', tags: [tech support, diagnostics]}
+  # --- system / destructive ---
+  - {template: 'reload', description: 'Reload the switch', tags: [reload, reboot, restart], risk: high}
+  - {template: 'write erase', description: 'Erase the startup configuration', tags: [erase config, factory reset], risk: critical}
+  - {template: 'delete flash:{filename}', description: 'Delete a file from flash', tags: [delete file], risk: high}
+  - {template: 'boot system flash:{image}', description: 'Set the boot image', mode: config, tags: [firmware upgrade, boot image], risk: high}

@@ -1,0 +1,35 @@
+
+PA-VM login: admin
+Password:
+Last login: Mon Mar 18 09:55:12 2024 from 192.0.2.50
+
+Number of failed attempts since last successful login: 0
+
+
+
+admin@PA-VM-LAB-B(passive)> show high-availability state
+
+Group 1:
+  Mode: Active-Passive
+
+  Local Information:
+    Version: 1
+    Mode: Active-Passive
+    State: passive (last 2 days)
+    Device Information:
+      Management IPv4 Address: 192.0.2.21/24
+      Management IPv6 Address:
+    HA1 Control Links Joint Configuration:
+
+  Peer Information:
+    Connection status: up
+    Version: 1
+    Mode: Active-Passive
+    State: active (last 2 days)
+
+admin@PA-VM-LAB-B(passive)> show system info | match "model\|serial\|sw-version"
+model: PA-VM
+serial: 007900000000123
+sw-version: 11.0.3
+
+admin@PA-VM-LAB-B(passive)>

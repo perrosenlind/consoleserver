@@ -1,0 +1,74 @@
+# Default risk rules (scope vendor:aruba). match/nomatch are self-tests run at load.
+risk:
+  - id: zeroize
+    name: Erase all / zeroize
+    pattern: '^\s*erase\s+all(\s+zeroize)?\b'
+    action: block
+    platforms: [aoscx]
+    match: [erase all zeroize, '  erase all']
+    nomatch: [show erase-history, '# erase all zeroize is dangerous']
+  - id: erase-startup
+    name: Erase startup configuration
+    pattern: '^\s*erase\s+startup-config\b'
+    action: block
+    match: [erase startup-config]
+    nomatch: [show startup-config, copy running-config startup-config]
+  - id: boot-reload
+    name: Reboot / reload / boot image
+    pattern: '^\s*(reload|boot(\s+system)?)(\s|$)'
+    action: approval
+    platforms: [aoscx, procurve]
+    match: [reload, boot system primary, boot, 'reload after 10']
+    nomatch: [show reboot-history, show boot-history, show reload]
+  - id: comware-reset-saved
+    name: Reset saved configuration
+    pattern: '^\s*reset\s+saved-configuration\b'
+    action: block
+    platforms: [comware]
+    match: [reset saved-configuration, reset saved-configuration backup]
+    nomatch: [display saved-configuration, reset counters interface]
+  - id: comware-reboot
+    name: Reboot
+    pattern: '^\s*reboot(\s|$)'
+    action: approval
+    platforms: [comware]
+    match: [reboot, reboot slot 1]
+    nomatch: [display reboot-info, display version]
+  - id: comware-format
+    name: Format storage
+    pattern: '^\s*format\s+\S+'
+    action: block
+    platforms: [comware]
+    match: ['format flash:']
+    nomatch: [display device, 'info-center format unicom']
+redaction:
+  - id: cx-user-password
+    name: AOS-CX user password ciphertext
+    pattern: '^\s*user\s+\S+(?:\s+group\s+\S+)?\s+password\s+(?:ciphertext|plaintext)\s+(\S+)'
+    match: ['user admin group administrators password ciphertext AQBapZ0000fake']
+    nomatch: [user admin group administrators]
+  - id: cx-key-ciphertext
+    name: RADIUS/TACACS key ciphertext
+    pattern: '\bkey\s+(?:ciphertext|plaintext)\s+(\S+)'
+    match: ['radius-server host 192.0.2.20 key ciphertext AQBapW0000fake', 'tacacs-server host 192.0.2.21 key plaintext labkey']
+    nomatch: [radius-server host 192.0.2.20]
+  - id: snmp-community
+    name: SNMP community
+    pattern: '^\s*snmp-server\s+community\s+("[^"]*"|\S+)'
+    match: ['snmp-server community lab-ro', 'snmp-server community "lab-rw" operator unrestricted']
+    nomatch: [snmp-server contact noc, snmp-server host 192.0.2.30]
+  - id: procurve-manager-password
+    name: ProCurve manager/operator password
+    pattern: '^\s*password\s+(?:manager|operator)\s+(?:user-name\s+\S+\s+)?(?:plaintext|sha1|sha-256)\s+("[^"]*"|\S+)'
+    match: ['password manager user-name admin plaintext labpass', 'password operator sha1 "0000fakehash"']
+    nomatch: [password manager, password minimum-length 8]
+  - id: comware-password
+    name: Comware password (cipher/simple/hash)
+    pattern: '^\s*password\s+(?:cipher|simple|hash|irreversible-cipher)\s+(\S+)'
+    match: ['password cipher $c$3$fake0000', 'password simple labpass', 'password hash $h$6$fake']
+    nomatch: [password-recovery enable, password-control enable]
+  - id: comware-snmp-community
+    name: Comware SNMP community
+    pattern: '^\s*snmp-agent\s+community\s+(?:read|write)\s+(?:cipher\s+|simple\s+)?(\S+)'
+    match: ['snmp-agent community read cipher $c$3$fakecommunity', 'snmp-agent community write simple lab-rw']
+    nomatch: [snmp-agent sys-info version v3]

@@ -1,0 +1,8 @@
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+rules:
+  - {class: prompt, pattern: '^[A-Za-z0-9][\w.-]*(\(conf[\w-]*\))?[#>]'}
+  - {class: error, pattern: '^\s*% (Error|Invalid|Incomplete|Ambiguous).*$'}
+  - {class: warning, pattern: '^\s*% Warning.*$'}
+  - {class: interface, pattern: '\b(ethernet|Ethernet|TenGigabitEthernet|TwentyFiveGigE|fortyGigE|hundredGigE|Te|Tf|Fo|Hu|port-channel|Po|vlan|Vl|loopback|mgmt|ManagementEthernet|Ma)\s?\d+(\/\d+)*(:\d+)?\b'}
+  - {class: keyword, pattern: '^\s*(interface|router|ip|ipv6|hostname|vlt-domain|vlan|username|snmp-server|logging|ntp|spanning-tree|switchport|channel-group|no|shutdown|description|exit|end)\b'}
+  - {class: comment, pattern: '^!.*$'}

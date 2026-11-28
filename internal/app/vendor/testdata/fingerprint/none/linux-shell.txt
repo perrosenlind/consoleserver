@@ -1,0 +1,19 @@
+Debian GNU/Linux 13 lab-host ttyS0
+
+lab-host login: ops
+Password:
+Linux lab-host 6.12.0-1-arm64 #1 SMP Debian 6.12.6-1 (2025-01-01) aarch64
+
+The programs included with the Debian GNU/Linux system are free software;
+Last login: Mon Mar 18 10:00:00 2024 from 192.0.2.50
+ops@lab-host:~$ hostname
+lab-host
+ops@lab-host:~$ uname -a
+Linux lab-host 6.12.0-1-arm64 #1 SMP Debian 6.12.6-1 (2025-01-01) aarch64 GNU/Linux
+ops@lab-host:~$ ip -br addr
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+eth0             UP             192.0.2.10/24
+ops@lab-host:~$ sudo -i
+root@lab-host:~# cat /etc/hostname
+lab-host
+root@lab-host:~#

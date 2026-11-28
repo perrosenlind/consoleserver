@@ -1,0 +1,59 @@
+id: cisco
+name: Cisco
+description: 'Cisco IOS, IOS-XE, NX-OS and ASA devices'
+aliases: [ios, nexus, catalyst, asa]
+platforms:
+  - {id: ios, name: IOS, description: 'Classic Cisco IOS (Catalyst / ISR)'}
+  - {id: iosxe, name: IOS-XE, description: 'Cisco IOS XE (Catalyst 9000, ISR 4000, ASR 1000)'}
+  - {id: nxos, name: NX-OS, description: 'Cisco Nexus Operating System'}
+  - {id: asa, name: ASA, description: 'Cisco Adaptive Security Appliance'}
+fingerprint:
+  prompts:
+    # "SW-LAB-A#", "SW-LAB-A>", "SW-LAB-A(config-if)#", ASA "ASA-LAB-A/pri/act#"
+    - {id: prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*)(\(config[\w-]*\))?[#>]', weight: 20, evidence: 8}
+    - id: asa-failover-prompt
+      pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*)/(pri|sec)/(?P<ha_role>act|stby)(\(config[\w-]*\))?[#>]'
+      weight: 30
+      evidence: 50
+      platform: asa
+      map: {ha_role: {act: active, stby: standby}}
+  banners:
+    - {id: press-return, pattern: '^Press RETURN to get started', weight: 40}
+    - {id: user-access, pattern: '^User Access Verification\s*$', weight: 40}
+    - {id: tac-support, pattern: 'TAC support: http://www\.cisco\.com/tac', weight: 50}
+    - {id: copyright, pattern: 'Copyright \(c\) \d{4}-\d{4} by Cisco Systems', weight: 60}
+    - {id: asa-type-help, pattern: '^Type help or ''\?'' for a list of available commands\.', weight: 40, platform: asa}
+  rules:
+    # show version (classic IOS); IOS-XE 16+ prints "Cisco IOS Software [Name]," so needs the comma right after Software.
+    - {id: ios-version, pattern: '^Cisco IOS Software, .*Version (?P<version>[^, ]+)', weight: 80, platform: ios}
+    - {id: iosxe-3x, pattern: '^Cisco IOS Software, IOS-XE Software,.*Version (?P<version>[^, ]+)', weight: 90, platform: iosxe}
+    - {id: iosxe-version, pattern: '^Cisco IOS XE Software, Version (?P<version>\S+)', weight: 95, platform: iosxe}
+    - {id: iosxe-bracket, pattern: '^Cisco IOS Software \[\w+\],', weight: 70, platform: iosxe}
+    - {id: nxos-banner, pattern: '^Cisco Nexus Operating System \(NX-OS\) Software', weight: 95, platform: nxos}
+    - {id: nxos-version, pattern: '^\s*(NXOS|system):\s+version (?P<version>\S+)', weight: 80, platform: nxos}
+    - {id: nxos-chassis, pattern: '^\s*cisco (?P<model>Nexus\s?\d+ \S+) [Cc]hassis', weight: 70, platform: nxos}
+    - {id: nxos-device-name, pattern: '^\s*Device name: (?P<hostname>\S+)', weight: 70, evidence: 10, platform: nxos}
+    - {id: asa-version, pattern: '^Cisco Adaptive Security Appliance Software Version (?P<version>\S+)', weight: 95, platform: asa}
+    - {id: asa-hardware, pattern: '^Hardware:\s+(?P<model>[\w-]+),', weight: 70, evidence: 20, platform: asa}
+    - {id: asa-uptime, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) up \d+ (days?|hours?|mins?)', weight: 50, evidence: 0}
+    - {id: asa-serial, pattern: '^Serial Number: (?P<serial>[A-Z0-9]{8,14})\s*$', weight: 70, evidence: 0}
+    - id: asa-failover-host
+      pattern: '^\s*This host: (Primary|Secondary) - (?P<ha_role>Active|Standby Ready|Standby|Failed)'
+      weight: 60
+      evidence: 30
+      platform: asa
+      map: {ha_role: {active: active, 'standby ready': standby, standby: standby, failed: failed}}
+    - {id: uptime-hostname, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) uptime is ', weight: 50, evidence: 5}
+    - {id: processor-model, pattern: '^[Cc]isco (?P<model>[\w/-]+) \(.*\) processor', weight: 50, evidence: 30}
+    - {id: board-id, pattern: '^\s*Processor [Bb]oard ID (?P<serial>[A-Z0-9]+)', weight: 50, evidence: 20}
+    - {id: model-number, pattern: '^Model [Nn]umber\s*: (?P<model>\S+)', weight: 60, evidence: 10}
+    - {id: system-serial, pattern: '^System [Ss]erial [Nn]umber\s*: (?P<serial>\S+)', weight: 60, evidence: 10}
+    - {id: inventory-pid, pattern: '^PID: (?P<model>[\w/+-]+)\s*, VID: \S*\s*, SN: (?P<serial>[A-Z0-9]+)', weight: 45, evidence: 20}
+    - {id: image-file, pattern: '^System image file is "(flash|bootflash|disk0|nvram)\d?:', weight: 30}
+    - {id: config-hostname, pattern: '^hostname (?P<hostname>\S+)\s*$', weight: 45, evidence: 5}
+    - {id: redundancy-state, pattern: '^\s*my state = \d+ -(?P<ha_role>ACTIVE|STANDBY HOT|STANDBY COLD)', weight: 50, evidence: 10, map: {ha_role: {active: active, 'standby hot': standby, 'standby cold': standby}}}
+  probes:
+    - {id: wake, command: "\r", kind: passive, description: 'Press Enter to elicit the prompt'}
+    - {id: show-version, command: show version, kind: active, description: 'Software version, model, serial and uptime'}
+    - {id: show-inventory, command: show inventory, kind: active, platforms: [ios, iosxe, nxos, asa], description: 'Chassis PID and serial'}
+    - {id: show-failover, command: show failover, kind: active, platforms: [asa], description: 'ASA failover role'}

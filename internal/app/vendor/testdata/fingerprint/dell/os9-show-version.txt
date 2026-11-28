@@ -1,0 +1,22 @@
+S4048-LAB-A#show version
+Dell Real Time Operating System Software
+Dell Operating System Version: 2.0
+Dell Application Software Version: 9.14(2.12)
+Copyright (c) 1999-2021 by Dell Inc. All Rights Reserved.
+Build Time: Thu Oct 21 05:48:35 2021
+Build Path: /build/build01/SW/SRC
+S4048-LAB-A uptime is 2 week(s), 3 day(s), 4 hour(s), 5 minute(s)
+
+System image file is "system://A"
+
+System Type: S4048-ON
+Control Processor: Intel Rangeley with 3 Gbytes (3203911680 bytes) of memory, core(s) 2.
+
+16G bytes of boot flash memory.
+
+  1 52-port TE/FG (SK-ON)
+ 48 Ten GigabitEthernet/IEEE 802.3 interface(s)
+  6 Forty GigabitEthernet/IEEE 802.3 interface(s)
+S4048-LAB-A#show inventory | grep Service
+Service Tag             : DEF5678
+S4048-LAB-A#

@@ -1,0 +1,12 @@
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+rules:
+  - {class: prompt, pattern: '^[\w.-]+@[A-Za-z0-9][\w.-]*[>#] ?'}
+  - {class: prompt, pattern: '^\{(primary|secondary|master|backup|linecard|hold)(:node\d+|:\d+)?\}$'}
+  - {class: prompt, pattern: '^\[edit[^\]]*\]$'}
+  - {class: error, pattern: '^(error|syntax error|unknown command)[:.].*$', flags: i}
+  - {class: error, pattern: 'missing mandatory statement.*|commit failed.*|configuration check-out failed'}
+  - {class: warning, pattern: '^warning:.*$', flags: i}
+  - {class: success, pattern: '^(commit complete|configuration check succeeds)$'}
+  - {class: keyword, pattern: '^\s*(set|delete|deactivate|activate|edit|show|commit|rollback|load|request|monitor|clear|run|top|up|exit)\b'}
+  - {class: interface, pattern: '\b((ge|xe|et|fe|so|ae|gr|ip|lt|st|irb|vlan|lo|em|fxp|me|reth|fab|swfab)-?\d*(/\d+){0,3}(\.\d+)?)\b'}
+  - {class: comment, pattern: '^\s*(#|/\*).*$'}

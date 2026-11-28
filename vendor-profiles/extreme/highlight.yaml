@@ -1,0 +1,8 @@
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+rules:
+  - {class: prompt, pattern: '^\*? ?[A-Za-z0-9][\w.-]*\.\d+ # ?'}
+  - {class: prompt, pattern: '^[A-Za-z0-9][\w.-]*:\d+(\([\w/-]+\))?[#>] ?'}
+  - {class: error, pattern: '(% Invalid input detected at .*|Error: .*|% Ambiguous command.*|% Incomplete command.*)'}
+  - {class: keyword, pattern: '^\s*(configure|create|delete|enable|disable|unconfigure|show|save|interface|vlan|router|exit|end|no)\b'}
+  - {class: interface, pattern: '\b(\d+:\d+|\d+/\d+(/\d+)?|mlt\s?\d+|vlan\s?\d+|mgmt|loopback\s?\d+)\b', flags: i}
+  - {class: comment, pattern: '^\s*#.*$'}

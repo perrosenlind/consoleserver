@@ -1,0 +1,19 @@
+OS10 login: admin
+Password:
+Last login: Mon Mar 18 09:00:00 2024 on ttyS0
+Linux OS10 4.19.0-25-amd64 #1 SMP Debian 4.19.289-2 x86_64
+The programs included with the Debian GNU/Linux system are free software.
+-*- Dell SmartFabric OS10 -*-
+
+S5248-LAB-A# show version
+Dell SmartFabric OS10 Enterprise
+Copyright (c) 1999-2023 by Dell Inc. All Rights Reserved.
+OS Version: 10.5.5.1
+Build Version: 10.5.5.1.123
+Build Time: 2023-07-18T09:16:23+0000
+System Type: S5248F-ON
+Architecture: x86_64
+Up Time: 2 weeks 3 days 04:05:06
+S5248-LAB-A# show license status | grep Service
+Service Tag     : ABC1234
+S5248-LAB-A#

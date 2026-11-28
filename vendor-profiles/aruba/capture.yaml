@@ -1,0 +1,59 @@
+procedures:
+  - id: aoscx
+    platforms: [aoscx]
+    prompt: '^[A-Za-z0-9][\w.-]*(\([\w-]+\))?# ?$'
+    paging_disable: [no page]
+    capture_command: show running-config
+    start_marker: '^Current configuration:'
+    end_marker: '^[A-Za-z0-9][\w.-]*(\([\w-]+\))?# ?$'
+    strip: ['^\s*--MORE--', '^[A-Za-z0-9][\w.-]*# ?show running-config\s*$']
+    file_extension: .cfg
+    deploy:
+      strategy: paste-config-mode
+      mode: merge
+      enter: [configure terminal]
+      exit: [end]
+      save: [write memory]
+      line_delay_ms: 20
+      config_prompt: '^[A-Za-z0-9][\w.-]*\(config[\w-]*\)# ?$'
+      error_patterns: ['Invalid input:', '% Unrecognized command', 'Incomplete command']
+      verify_prompts: ['^[A-Za-z0-9][\w.-]*# ?$']
+  - id: procurve
+    platforms: [procurve]
+    prompt: '^[A-Za-z0-9][\w.-]*(\([\w-]+\))?# ?$'
+    paging_disable: [no page]
+    capture_command: show running-config
+    start_marker: '^Running configuration:'
+    end_marker: '^[A-Za-z0-9][\w.-]*(\([\w-]+\))?# ?$'
+    strip: ['^\s*-- MORE --', '^[A-Za-z0-9][\w.-]*# ?show running-config\s*$']
+    file_extension: .cfg
+    deploy:
+      strategy: paste-config-mode
+      mode: merge
+      enter: [configure terminal]
+      exit: [end]
+      save: [write memory]
+      line_delay_ms: 30
+      config_prompt: '^[A-Za-z0-9][\w.-]*\(config[\w-]*\)# ?$'
+      error_patterns: ['Invalid input:', 'Ambiguous input', 'Incomplete input']
+      verify_prompts: ['^[A-Za-z0-9][\w.-]*# ?$']
+  - id: comware
+    platforms: [comware]
+    prompt: '^[<\[][\w.-]+[>\]]$'
+    paging_disable: [screen-length disable]
+    capture_command: display current-configuration
+    start_marker: '^#\s*$'
+    end_marker: '^return\s*$'
+    include_markers: true
+    strip: ['^\s*---- More ----', '^<[\w.-]+>display current-configuration\s*$']
+    file_extension: .cfg
+    deploy:
+      strategy: paste-config-mode
+      mode: merge
+      enter: [system-view]
+      exit: [return]
+      save: [save force]
+      line_delay_ms: 30
+      config_prompt: '^\[[\w./-]+\]$'
+      error_patterns: ['% Unrecognized command', '% Wrong parameter', '% Incomplete command', '% Too many parameters']
+      verify_prompts: ['^<[\w.-]+>$']

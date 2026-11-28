@@ -1,0 +1,60 @@
+# Default risk rules (scope vendor:juniper). match/nomatch are self-tests run at load.
+risk:
+  - id: zeroize
+    name: Zeroize (factory reset)
+    pattern: '^\s*request\s+system\s+zeroize\b'
+    action: block
+    match: [request system zeroize, '  request system zeroize media']
+    nomatch: [show log messages | match zeroize, show system zeroize-status]
+  - id: factory-default
+    name: Load factory-default configuration
+    pattern: '^\s*load\s+factory-default\b'
+    action: block
+    match: [load factory-default]
+    nomatch: [load merge terminal, show configuration | match factory-default]
+  - id: reboot
+    name: Reboot, halt or power off
+    pattern: '^\s*request\s+system\s+(reboot|halt|power-off|power-cycle)\b'
+    action: approval
+    match: [request system reboot, request system halt in 5, request system power-off]
+    nomatch: [show system reboot, show system uptime, show log messages | match reboot]
+  - id: software
+    name: Software install or rollback
+    pattern: '^\s*request\s+system\s+software\s+(add|delete|rollback)\b'
+    action: approval
+    match: [request system software add /var/tmp/junos.tgz reboot, request system software rollback]
+    nomatch: [show system software]
+  - id: delete-all
+    name: Delete entire configuration hierarchy
+    pattern: '^\s*(\[edit\]\s*)?delete\s*$'
+    action: block
+    match: [delete, '  delete  ']
+    nomatch: [delete interfaces ge-0/0/1 unit 0, show | compare | match delete]
+  - id: storage-cleanup
+    name: Storage cleanup / snapshot delete
+    pattern: '^\s*request\s+system\s+(storage\s+cleanup|snapshot\s+delete)\b'
+    action: approval
+    match: [request system storage cleanup, request system snapshot delete snap1]
+    nomatch: [show system storage, request system snapshot]
+  - id: cluster-failover
+    name: Chassis cluster failover
+    pattern: '^\s*request\s+chassis\s+cluster\s+failover\b'
+    action: approval
+    match: [request chassis cluster failover redundancy-group 1 node 1]
+    nomatch: [show chassis cluster status]
+redaction:
+  - id: encrypted-password
+    name: Junos encrypted-password
+    pattern: '\bencrypted-password\s+("[^"]*"|\S+)'
+    match: ['set system root-authentication encrypted-password "$6$abcd$0000000000"', 'encrypted-password $6$abc$def;']
+    nomatch: [set system login user admin class super-user]
+  - id: secret-9
+    name: Junos $9$ obfuscated secrets
+    pattern: '("?\$9\$[^"\s;]+"?)'
+    match: ['secret "$9$AbCdEfGhIjK"', 'authentication-key "$9$Zz00aa"']
+    nomatch: [set system host-name r1-lab]
+  - id: plaintext-secret
+    name: Junos secrets / keys / communities
+    pattern: '\b(?:secret|pre-shared-key\s+(?:ascii-text|hexadecimal)|authentication-key|plain-text-password-value|community)\s+("[^"]*"|\S+)'
+    match: ['set security ike policy p1 pre-shared-key ascii-text "lab-psk"', 'set snmp community public-lab authorization read-only', 'set protocols bgp group ext authentication-key s3cret', 'set system radius-server 192.0.2.5 secret radiuslab']
+    nomatch: [show snmp statistics, set system services ssh]

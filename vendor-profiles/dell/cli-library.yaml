@@ -1,0 +1,45 @@
+synonyms:
+  vlt: [mlag, multi chassis link aggregation]
+  save config: [write memory, copy running-configuration startup-configuration]
+commands:
+  - {template: 'show version', description: 'OS version, system type and uptime', tags: [version, uptime], keywords: [firmware, model]}
+  - {template: 'show inventory', description: 'Service tag, part and serial numbers', tags: [inventory, serial number, hardware]}
+  - {template: 'show system', description: 'Unit status, hardware type, fans and power supplies', tags: [environment, hardware, power, fans]}
+  - {template: 'show environment', description: 'Temperature, fan and PSU status', tags: [environment, temperature, fans, power]}
+  - {template: 'show processes node-id 1', description: 'Process CPU and memory usage', tags: [cpu, processes, memory], platforms: [os10]}
+  - {template: 'show processes cpu', description: 'Process CPU usage', tags: [cpu, processes], platforms: [os9]}
+  - {template: 'show running-configuration', description: 'Show the running configuration', tags: [running config, configuration, backup], keywords: [show run], platforms: [os10]}
+  - {template: 'show running-config', description: 'Show the running configuration', tags: [running config, configuration, backup], keywords: [show run], platforms: [os9]}
+  - {template: 'show startup-configuration', description: 'Show the saved startup configuration', tags: [startup config], platforms: [os10]}
+  - {template: 'configure terminal', description: 'Enter configuration mode', tags: [config mode, configure], mode: config}
+  - {template: 'hostname {hostname}', description: 'Set the hostname', tags: [hostname, set hostname], mode: config}
+  - {template: 'interface {interface}', description: 'Enter interface configuration', tags: [configure interface], mode: config}
+  - {template: 'write memory', description: 'Save the running configuration', tags: [save config, write memory], risk: medium}
+  - {template: 'copy running-configuration startup-configuration', description: 'Save the running configuration to startup', tags: [save config], risk: medium, platforms: [os10]}
+  - {template: 'show interface status', description: 'Port status, speed and VLAN', tags: [interface status, port status], platforms: [os10]}
+  - {template: 'show interfaces status', description: 'Port status, speed and VLAN', tags: [interface status, port status], platforms: [os9]}
+  - {template: 'show interface {interface}', description: 'Interface details and counters (CRC, input errors, discards)', tags: [interface errors, interface counters], keywords: [crc, drops], platforms: [os10]}
+  - {template: 'show interfaces {interface}', description: 'Interface details and counters', tags: [interface errors, interface counters], keywords: [crc, drops], platforms: [os9]}
+  - {template: 'show ip interface brief', description: 'Interface IP addresses and status', tags: [interface status, ip address]}
+  - {template: 'show lldp neighbors', description: 'LLDP neighbors', tags: [lldp neighbors, neighbors]}
+  - {template: 'show vlan', description: 'VLANs and member ports', tags: [vlan, vlans]}
+  - {template: 'show mac address-table', description: 'MAC address table', tags: [mac table, mac address], platforms: [os10]}
+  - {id: show-mac-address-table-os9, template: 'show mac-address-table', description: 'MAC address table', tags: [mac table, mac address], platforms: [os9]}
+  - {template: 'show spanning-tree brief', description: 'Spanning tree summary', tags: [spanning tree, stp], platforms: [os10]}
+  - {template: 'show port-channel summary', description: 'Port-channel (LAG) status', tags: [link aggregation, port channel], platforms: [os10]}
+  - {template: 'show vlt {domain_id}', description: 'VLT domain status and role', tags: [vlt, high availability, ha status], platforms: [os10]}
+  - {template: 'show ip route', description: 'IPv4 routing table', tags: [routing table, routes]}
+  - {template: 'show ip bgp summary', description: 'BGP neighbor summary', tags: [bgp neighbors, bgp summary]}
+  - {template: 'show ip bgp neighbors {neighbor_ip}', description: 'Detailed BGP neighbor state', tags: [bgp neighbors, bgp peer]}
+  - {template: 'show ip ospf neighbor', description: 'OSPF neighbors', tags: [ospf neighbors, neighbors]}
+  - {template: 'show ip arp', description: 'ARP table', tags: [arp, arp table], platforms: [os10]}
+  - {template: 'show arp', description: 'ARP table', tags: [arp, arp table], platforms: [os9]}
+  - {template: 'show logging log-file', description: 'Show the system log', tags: [logs, syslog], platforms: [os10]}
+  - {template: 'show logging', description: 'Show the log buffer', tags: [logs, syslog], platforms: [os9]}
+  - {template: 'ping {host}', description: 'Ping a host', tags: [ping, reachability]}
+  - {template: 'traceroute {host}', description: 'Traceroute to a host', tags: [traceroute]}
+  - {template: 'monitor session {id}', description: 'Configure a port mirroring session for packet capture', tags: [packet capture, port mirror, span], mode: config}
+  - {template: 'terminal length 0', description: 'Disable paging', tags: [paging]}
+  - {template: 'reload', description: 'Reload (reboot) the switch', tags: [reboot, reload], risk: high}
+  - {template: 'delete startup-configuration', description: 'Delete the startup configuration', tags: [factory reset, erase config], risk: critical, platforms: [os10]}
+  - {template: 'restore factory-defaults stack-unit all clear-all', description: 'Restore factory defaults (erases configuration)', tags: [factory reset], risk: critical, platforms: [os9]}

@@ -1,0 +1,35 @@
+id: mikrotik
+name: MikroTik
+description: 'MikroTik RouterOS routers and switches (RouterBOARD, CCR, CRS, CHR)'
+aliases: [routeros, routerboard]
+platforms:
+  - {id: routeros, name: RouterOS, description: 'MikroTik RouterOS v6/v7'}
+fingerprint:
+  prompts:
+    # "[admin@MikroTik-LAB] > ", "[admin@MikroTik-LAB] /ip address> "
+    - {id: prompt, pattern: '^\[[^@\]\s]+@(?P<hostname>[^\]]+)\] ?[^>]*> ?', weight: 40, evidence: 60}
+  banners:
+    - {id: banner-version, pattern: 'MikroTik RouterOS (?P<version>\d+\.\d+(?:\.\d+)?(?:rc\d+|beta\d+)?)', weight: 90}
+    - {id: banner-url, pattern: 'https?://www\.mikrotik\.com', weight: 60}
+    - {id: banner-help, pattern: 'Press F1 for help', weight: 40, evidence: 30}
+    - {id: login-prompt, pattern: '^MikroTik Login: ?$', weight: 30, evidence: 50}
+  rules:
+    # /system resource print
+    - {id: resource-version, pattern: '^\s*version: (?P<version>\d+\.\d+(?:\.\d+)?\S*)(?: \(\w+\))?\s*$', weight: 70, evidence: 15}
+    - {id: resource-board, pattern: '^\s*board-name: (?P<model>\S+)\s*$', weight: 60, evidence: 40}
+    - {id: resource-platform, pattern: '^\s*platform: MikroTik\s*$', weight: 80}
+    - {id: resource-arch, pattern: '^\s*architecture-name: \w+', weight: 30}
+    # /system routerboard print
+    - {id: rb-model, pattern: '^\s*model: (?P<model>\S+)\s*$', weight: 65, evidence: 5}
+    - {id: rb-serial, pattern: '^\s*serial-number: (?P<serial>[A-Z0-9]{8,16})\s*$', weight: 70, evidence: 20}
+    - {id: rb-firmware, pattern: '^\s*(current|factory|upgrade)-firmware: \d', weight: 40}
+    - {id: rb-routerboard, pattern: '^\s*routerboard: (yes|no)\s*$', weight: 60}
+    # /system identity print, /export
+    - {id: identity, pattern: '^\s*name: (?P<hostname>\S.*?)\s*$', weight: 60, evidence: 0}
+    - {id: export-header, pattern: '^# \S+ \d+:\d+:\d+ by RouterOS (?P<version>\S+)', weight: 80}
+    - {id: export-identity, pattern: '^/system identity set name=(?P<hostname>\S+)', weight: 55, evidence: 40}
+  probes:
+    - {id: wake, command: "\r", kind: passive, description: 'Press Enter to elicit the prompt'}
+    - {id: resource, command: /system resource print, kind: active, description: 'RouterOS version and board name'}
+    - {id: routerboard, command: /system routerboard print, kind: active, description: 'Model, serial number and firmware'}
+    - {id: identity, command: /system identity print, kind: active, description: 'System identity (hostname)'}

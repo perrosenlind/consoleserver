@@ -1,0 +1,49 @@
+synonyms:
+  packet capture: [tcpdump, mirror session, diag utilities]
+  save config: [write memory, save force]
+  vsx: [high availability, mclag]
+commands:
+  # --- ArubaOS-CX ---
+  - {template: 'show version', description: 'Software version and build', tags: [version, firmware], platforms: [aoscx, procurve]}
+  - {template: 'show system', description: 'Hostname, product name, serial number and uptime', tags: [system status, serial number, hostname, uptime], keywords: [inventory], platforms: [aoscx, procurve]}
+  - {template: 'show interface brief', description: 'Interface status summary (link, speed, VLAN)', tags: [interface status, link status], platforms: [aoscx]}
+  - {template: 'show interface {interface}', description: 'Interface detail including error counters', tags: [interface errors, interface counters], keywords: [crc, drops], platforms: [aoscx]}
+  - {template: 'show lldp neighbor-info', description: 'LLDP neighbors', tags: [lldp neighbors, neighbors], platforms: [aoscx]}
+  - {template: 'show mac-address-table', description: 'MAC address table', tags: [mac table, mac address], platforms: [aoscx]}
+  - {template: 'show vlan', description: 'VLAN list and member ports', tags: [vlan], platforms: [aoscx]}
+  - {template: 'show ip route', description: 'IPv4 routing table', tags: [routing table, routes], platforms: [aoscx]}
+  - {template: 'show lacp interfaces', description: 'LACP link aggregation status', tags: [link aggregation, lacp], platforms: [aoscx]}
+  - {template: 'show spanning-tree', description: 'Spanning tree status', tags: [spanning tree], platforms: [aoscx, procurve]}
+  - {template: 'show vsx status', description: 'VSX pair status and role', tags: [vsx, high availability, ha status], platforms: [aoscx]}
+  - {template: 'show running-config', description: 'Running configuration', tags: [running config, configuration], platforms: [aoscx, procurve]}
+  - {template: 'diag utilities tcpdump command-options {options}', description: 'Capture control-plane packets with tcpdump', tags: [packet capture, tcpdump], platforms: [aoscx]}
+  - {template: 'mirror session {id}', description: 'Configure a port mirror session for packet capture', mode: config, tags: [packet capture, port mirror, span], platforms: [aoscx]}
+  - {template: 'show logging -r', description: 'Event log, newest first', tags: [logs, event log], platforms: [aoscx]}
+  - {template: 'write memory', description: 'Save running configuration to startup', tags: [save config], risk: medium, platforms: [aoscx, procurve]}
+  - {template: 'boot system {image}', description: 'Reboot into the primary or secondary image', tags: [reboot, boot image], risk: high, platforms: [aoscx]}
+  - {template: 'erase all zeroize', description: 'Erase all configuration and data (factory reset)', tags: [factory reset, zeroize], risk: critical, platforms: [aoscx]}
+  # --- ArubaOS-Switch / ProCurve ---
+  - {template: 'show interfaces brief', description: 'Port status summary', tags: [interface status, link status], platforms: [procurve]}
+  - {template: 'show interfaces {port}', description: 'Port counters including errors', tags: [interface errors, interface counters], keywords: [crc, drops], platforms: [procurve]}
+  - {template: 'show lldp info remote-device', description: 'LLDP neighbors', tags: [lldp neighbors, neighbors], platforms: [procurve]}
+  - {template: 'show mac-address', description: 'MAC address table', tags: [mac table, mac address], platforms: [procurve]}
+  - {template: 'show vlans', description: 'VLAN list', tags: [vlan], platforms: [procurve]}
+  - {template: 'show trunks', description: 'Trunk (link aggregation) status', tags: [link aggregation, trunk], platforms: [procurve]}
+  - {template: 'show logging -r', description: 'Event log, newest first', tags: [logs, event log], platforms: [procurve], id: procurve-show-logging}
+  - {template: 'reload', description: 'Reboot the switch', tags: [reboot, reload], risk: high, platforms: [procurve]}
+  - {template: 'erase startup-config', description: 'Erase startup configuration (factory default on reboot)', tags: [factory reset, erase config], risk: critical, platforms: [procurve, aoscx]}
+  # --- Comware ---
+  - {template: 'display version', description: 'Comware version, model and uptime', tags: [version, firmware, uptime], platforms: [comware]}
+  - {template: 'display device manuinfo', description: 'Manufacturing info including serial number', tags: [serial number, inventory], platforms: [comware]}
+  - {template: 'display interface brief', description: 'Interface status summary', tags: [interface status, link status], platforms: [comware]}
+  - {template: 'display interface {interface}', description: 'Interface detail and error counters', tags: [interface errors, interface counters], platforms: [comware]}
+  - {template: 'display mac-address', description: 'MAC address table', tags: [mac table, mac address], platforms: [comware]}
+  - {template: 'display lldp neighbor-information list', description: 'LLDP neighbors', tags: [lldp neighbors, neighbors], platforms: [comware]}
+  - {template: 'display vlan brief', description: 'VLAN list', tags: [vlan], platforms: [comware]}
+  - {template: 'display ip routing-table', description: 'IPv4 routing table', tags: [routing table, routes], platforms: [comware]}
+  - {template: 'display link-aggregation summary', description: 'Link aggregation groups', tags: [link aggregation, lacp], platforms: [comware]}
+  - {template: 'display current-configuration', description: 'Running configuration', tags: [running config, configuration], platforms: [comware]}
+  - {template: 'system-view', description: 'Enter system view (configuration mode)', tags: [configure, config mode], platforms: [comware]}
+  - {template: 'save force', description: 'Save the running configuration', tags: [save config], risk: medium, platforms: [comware]}
+  - {template: 'reboot', description: 'Reboot the device', tags: [reboot, restart], risk: high, platforms: [comware]}
+  - {template: 'reset saved-configuration', description: 'Erase the startup configuration', tags: [factory reset, erase config], risk: critical, platforms: [comware]}

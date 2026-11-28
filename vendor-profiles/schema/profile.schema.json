@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/perrosenlind/consoleserver/vendor-profiles/schema/profile.schema.json",
+  "title": "Vendor profile (profile.yaml)",
+  "type": "object",
+  "required": ["id", "name", "platforms", "fingerprint"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"$ref": "#/$defs/id", "description": "Stable lowercase vendor id; used as risk scope vendor:<id>"},
+    "name": {"type": "string", "minLength": 1},
+    "description": {"type": "string"},
+    "aliases": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "platforms": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "name": {"type": "string", "minLength": 1},
+          "description": {"type": "string"}
+        }
+      }
+    },
+    "fingerprint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "prompts": {"type": "array", "items": {"$ref": "#/$defs/matchRule"}},
+        "banners": {"type": "array", "items": {"$ref": "#/$defs/matchRule"}},
+        "rules": {"type": "array", "items": {"$ref": "#/$defs/matchRule"}},
+        "probes": {"type": "array", "items": {"$ref": "#/$defs/probe"}}
+      }
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "maxLength": 64},
+    "field": {"type": "string", "enum": ["hostname", "model", "serial", "version", "ha_role", "platform"]},
+    "matchRule": {
+      "type": "object",
+      "required": ["id", "pattern", "weight"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "pattern": {"type": "string", "minLength": 1, "description": "Go RE2 regex over one line; named captures yield fields"},
+        "ignore_case": {"type": "boolean"},
+        "platform": {"$ref": "#/$defs/id"},
+        "weight": {"type": "integer", "minimum": 1, "maximum": 100},
+        "evidence": {"type": "integer", "minimum": 0, "maximum": 100, "description": "vendor/platform evidence; defaults to weight"},
+        "set": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hostname": {"type": "string"}, "model": {"type": "string"}, "serial": {"type": "string"},
+            "version": {"type": "string"}, "ha_role": {"type": "string"}, "platform": {"type": "string"}
+          }
+        },
+        "map": {
+          "type": "object",
+          "additionalProperties": {"type": "object", "additionalProperties": {"type": "string"}}
+        }
+      }
+    },
+    "probe": {
+      "type": "object",
+      "required": ["id", "command", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "command": {"type": "string"},
+        "kind": {"type": "string", "enum": ["passive", "active"]},
+        "platforms": {"type": "array", "items": {"$ref": "#/$defs/id"}},
+        "description": {"type": "string"}
+      }
+    }
+  }
+}

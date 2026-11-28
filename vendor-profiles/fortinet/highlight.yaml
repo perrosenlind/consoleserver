@@ -1,0 +1,8 @@
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+rules:
+  - {class: prompt, pattern: '^[A-Za-z0-9][\w.-]* (\([\w.-]+\) )?[#$] ?'}
+  - {class: error, pattern: '(Command fail\. Return code -?\d+|command parse error.*|Unknown action \d+|entry not found in datasource|node_check_object fail!.*)'}
+  - {class: keyword, pattern: '^\s*(config|edit|set|unset|append|select|unselect|next|end|abort|show|get|execute|diagnose)\b'}
+  - {class: interface, pattern: '\b(port\d+|wan\d?|lan\d?|dmz|internal\d*|mgmt\d?|ha\d?|x\d+|s\d+|vw\d+|npu\d+_vlink\d+|fortilink|ssl\.root|a\d|b\d)\b'}
+  - {class: warning, pattern: '\b(Warning|Attention):'}
+  - {class: comment, pattern: '^#.*$'}

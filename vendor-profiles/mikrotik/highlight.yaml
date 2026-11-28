@@ -1,0 +1,9 @@
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+rules:
+  - {class: prompt, pattern: '^\[[^@\]\s]+@[^\]]+\] ?[^>]*> ?'}
+  - {class: error, pattern: '^(bad command name|syntax error|expected end of command|input does not match any value|failure:|no such item).*$'}
+  - {class: keyword, pattern: '(^|\s)\/[a-z][a-z0-9-]*(\s+[a-z][a-z0-9-]*)*'}
+  - {class: keyword, pattern: '\b(add|set|remove|print|enable|disable|export|find|where)\b'}
+  - {class: interface, pattern: '\b(ether|sfp-sfpplus|sfp|qsfpplus|combo|wlan|bridge|vlan|bond|pppoe-out|wg|lte)\d*(-[\w]+)?\b'}
+  - {class: string, pattern: '\b[a-z][a-z0-9-]*='}
+  - {class: comment, pattern: '^#.*$'}

@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/perrosenlind/consoleserver/vendor-profiles/schema/risk.schema.json",
+  "title": "Risk and redaction defaults (risk.yaml)",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "risk": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "pattern"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "name": {"type": "string", "minLength": 1},
+          "pattern": {"type": "string", "minLength": 1, "description": "Go RE2 regex matched against each sent line"},
+          "action": {"type": "string", "enum": ["block", "approval", "allow"]},
+          "platforms": {"type": "array", "items": {"$ref": "#/$defs/id"}},
+          "enabled": {"type": "boolean"},
+          "match": {"$ref": "#/$defs/examples"},
+          "nomatch": {"$ref": "#/$defs/examples"}
+        }
+      }
+    },
+    "redaction": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "pattern"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "name": {"type": "string", "minLength": 1},
+          "pattern": {"type": "string", "minLength": 1, "description": "Go RE2 regex; capture group 1 is masked"},
+          "enabled": {"type": "boolean"},
+          "match": {"$ref": "#/$defs/examples"},
+          "nomatch": {"$ref": "#/$defs/examples"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "maxLength": 64},
+    "examples": {"type": "array", "items": {"type": "string"}}
+  }
+}

@@ -1,0 +1,9 @@
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+rules:
+  - {class: prompt, pattern: '^[A-Za-z0-9][\w.-]*(\(config[^)]*\))?[#>] ?'}
+  - {class: error, pattern: '^% (Invalid input|Incomplete command|Ambiguous command|Unavailable command).*$'}
+  - {class: error, pattern: '\b(errdisabled|notconnect)\b'}
+  - {class: interface, pattern: '\b(Ethernet|Et|Management|Ma|Port-Channel|Po|Vlan|Vl|Loopback|Lo|Vxlan|Vx)\d+(\/\d+)*(\.\d+)?\b'}
+  - {class: keyword, pattern: '^\s*(interface|router|vlan|ip|ipv6|hostname|username|ntp|snmp-server|logging|spanning-tree|mlag|management|aaa|no|end|exit)\b'}
+  - {class: comment, pattern: '^!.*$'}
+  - {class: number, pattern: '\b\d+\.\d+\.\d+[A-Z]\b'}

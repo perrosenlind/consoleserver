@@ -1,0 +1,46 @@
+id: fortinet
+name: Fortinet
+description: FortiOS-based devices (FortiGate firewalls, FortiSwitch, FortiAP)
+aliases: [fortios, fortigate]
+platforms:
+  - {id: fortigate, name: FortiGate, description: 'FortiOS next-generation firewall'}
+  - {id: fortiswitch, name: FortiSwitch, description: 'FortiSwitchOS'}
+  - {id: fortiap, name: FortiAP, description: 'FortiAP wireless access point'}
+fingerprint:
+  prompts:
+    # "FGT-LAB-A # ", "FGT-LAB-A (global) # ", "FGT-LAB-A (port1) # " (note the space before #)
+    - {id: prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) (\([\w.-]+\) )?[#$] ?', weight: 25, evidence: 20}
+    - {id: login-prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) login: ?$', weight: 20, evidence: 5}
+  banners:
+    # boot banner: "FortiGate-60F (13:24-03.13.2024)"
+    - id: boot-model
+      pattern: '^(?P<model>Forti(?P<platform>Gate|Switch|AP|WiFi)-[\w-]+) \(\d\d:\d\d-\d\d\.\d\d\.\d{4}\)'
+      weight: 70
+      map: {platform: {gate: fortigate, switch: fortiswitch, ap: fortiap, wifi: fortiap}}
+    - {id: boot-serial, pattern: '^Serial number: ?(?P<serial>F[A-Z0-9]{9,19})$', weight: 50, evidence: 30}
+    - {id: fortiguard, pattern: 'FortiGuard|FortiOS|Fortinet', weight: 30, ignore_case: true}
+  rules:
+    # get system status
+    - id: status-version
+      pattern: '^Version: (?P<model>Forti(?P<platform>Gate|Switch|AP|WiFi)[-\w]*) v(?P<version>\d+\.\d+\.\d+)'
+      weight: 90
+      map: {platform: {gate: fortigate, switch: fortiswitch, ap: fortiap, wifi: fortiap}}
+    - {id: status-serial, pattern: '^Serial-Number: (?P<serial>[A-Z][A-Z0-9]{9,19})\s*$', weight: 80, evidence: 40}
+    - {id: status-hostname, pattern: '^Hostname: (?P<hostname>\S+)\s*$', weight: 60, evidence: 0}
+    - {id: status-opmode, pattern: '^Operation Mode: (NAT|Transparent)', weight: 30, platform: fortigate}
+    - {id: status-vdom, pattern: '^Current virtual domain: ', weight: 30, platform: fortigate}
+    - {id: ha-standalone, pattern: '^Current HA mode: standalone', weight: 60, evidence: 20, platform: fortigate, set: {ha_role: standalone}}
+    - id: ha-member
+      pattern: '^Current HA mode: [\w-]+, (?P<ha_role>master|primary|backup|slave|secondary)'
+      weight: 70
+      evidence: 30
+      platform: fortigate
+      map: {ha_role: {master: primary, slave: secondary, backup: secondary}}
+    # get system ha status
+    - {id: ha-status-role, pattern: '^(?P<ha_role>Primary|Secondary)\s*: \S+\s*,\s*F[A-Z0-9]+', weight: 40, evidence: 10, platform: fortigate, map: {ha_role: {primary: primary, secondary: secondary}}}
+    - {id: config-hostname, pattern: '^\s*set hostname "?(?P<hostname>[^"\s]+)"?', weight: 50, evidence: 10}
+    - {id: config-header, pattern: '^#config-version=(?P<model>F[A-Z0-9]+)-(?P<version>\d+\.\d+\.\d+)', weight: 80}
+  probes:
+    - {id: wake, command: "\r", kind: passive, description: 'Press Enter to elicit the prompt'}
+    - {id: system-status, command: get system status, kind: active, description: 'Version, serial, hostname and HA mode'}
+    - {id: ha-status, command: get system ha status, kind: active, platforms: [fortigate], description: 'HA role of this unit'}

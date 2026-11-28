@@ -1,0 +1,32 @@
+ASA-LAB-A/pri/act# show version
+
+Cisco Adaptive Security Appliance Software Version 9.16(4)
+SSP Operating System Version 2.10(1.162)
+Device Manager Version 7.18(1)
+
+Compiled on Wed 10-Aug-22 13:10 GMT by builders
+System image file is "disk0:/asa9-16-4-smp-k8.bin"
+Config file at boot was "startup-config"
+
+ASA-LAB-A up 12 days 3 hours
+failover cluster up 12 days 3 hours
+
+Hardware:   ASA5516, 8192 MB RAM, CPU Atom C2000 series 2416 MHz, 1 CPU (8 cores)
+Internal ATA Compact Flash, 8192MB
+BIOS Flash M25P64 @ 0xfed01000, 16384KB
+
+ 0: Int: Internal-Data0/0    : address is 0000.5e00.5301, irq 11
+ 1: Ext: GigabitEthernet1/1  : address is 0000.5e00.5302, irq 5
+
+Licensed features for this platform:
+Maximum Physical Interfaces       : Unlimited      perpetual
+Failover                          : Active/Active  perpetual
+
+Serial Number: JAD000000A1
+Running Permanent Activation Key: 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+Configuration register is 0x1
+Configuration last modified by enable_15 at 10:00:00.000 UTC Mon Mar 18 2024
+ASA-LAB-A/pri/act# show failover | include host
+        This host: Primary - Active
+        Other host: Secondary - Standby Ready
+ASA-LAB-A/pri/act#

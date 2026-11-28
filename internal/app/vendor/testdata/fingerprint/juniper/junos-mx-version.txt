@@ -1,0 +1,29 @@
+
+r1-lab (ttyu0)
+
+login: admin
+Password:
+
+Last login: Mon Mar 18 09:58:01 from 192.0.2.50
+
+--- JUNOS 21.4R3-S5.4 Kernel 64-bit  JNPR-12.1-20230817.1b4f1c8_buil
+admin@r1-lab> show version
+Hostname: r1-lab
+Model: mx204
+Junos: 21.4R3-S5.4
+JUNOS OS Kernel 64-bit  [20230817.1b4f1c8_builder_stable_12]
+JUNOS OS libs [20230817.1b4f1c8_builder_stable_12]
+JUNOS OS runtime [20230817.1b4f1c8_builder_stable_12]
+JUNOS Packet Forwarding Engine Support (MX/EX92XX Common) [21.4R3-S5.4]
+JUNOS Routing Software Suite [21.4R3-S5.4]
+
+admin@r1-lab> show chassis hardware
+Hardware inventory:
+Item             Version  Part number  Serial number     Description
+Chassis                                JN0000000AFC      MX204
+Midplane         REV 27   750-070866   ACRA0000          MX204
+PEM 0            Rev 04   740-069994   1EDT00000001      DC 650W PSU
+Routing Engine 0          BUILTIN      BUILTIN           RE-S-1600x8
+FPC 0                     BUILTIN      BUILTIN           MPC-BUILTIN
+
+admin@r1-lab>

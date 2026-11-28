@@ -1,0 +1,2 @@
+{"vendor": "aruba", "platform": "comware", "min_confidence": 0.9,
+ "fields": {"hostname": "HPE-LAB", "model": "5130-48G-4SFP+ EI Switch", "serial": "CN00000001", "version": "7.1.070, Release 6635P07"}}

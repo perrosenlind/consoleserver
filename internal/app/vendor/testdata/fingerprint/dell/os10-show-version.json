@@ -1,0 +1,2 @@
+{"vendor": "dell", "platform": "os10", "min_confidence": 0.9,
+ "fields": {"hostname": "S5248-LAB-A", "model": "S5248F-ON", "serial": "ABC1234", "version": "10.5.5.1"}}

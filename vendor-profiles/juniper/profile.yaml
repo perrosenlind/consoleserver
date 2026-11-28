@@ -1,0 +1,36 @@
+id: juniper
+name: Juniper Networks
+description: 'Junos OS devices (MX, EX, QFX, SRX, PTX, ACX)'
+aliases: [junos, jnpr]
+platforms:
+  - {id: junos, name: Junos OS, description: 'Junos OS / Junos OS Evolved'}
+fingerprint:
+  prompts:
+    # "admin@r1-lab> ", "admin@r1-lab# " (shared format with PAN-OS: low evidence)
+    - {id: prompt, pattern: '^[\w.-]+@(?P<hostname>[A-Za-z0-9][\w.-]*)[>#] ?', weight: 25, evidence: 12}
+    # SRX chassis cluster / virtual chassis line above the prompt: "{primary:node0}", "{master:0}"
+    - id: cluster-banner
+      pattern: '^\{(?P<ha_role>primary|secondary|master|backup|linecard|hold|disabled|ineligible)(:node\d+|:\d+)?\}\s*$'
+      weight: 80
+      evidence: 60
+      map: {ha_role: {master: primary, backup: secondary}}
+  banners:
+    - {id: junos-banner, pattern: '^--- JUNOS (?P<version>\d+\.\d+[\w.-]*) ', weight: 85, evidence: 95}
+    - {id: console-login, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) \(ttyu?\d+\)\s*$', weight: 50, evidence: 30}
+    - {id: amnesiac, pattern: '^Amnesiac \(ttyu?\d+\)\s*$', weight: 50, evidence: 60}
+    - {id: juniper-name, pattern: 'Juniper Networks|JUNOS|Junos OS', weight: 30, evidence: 40}
+  rules:
+    # show version
+    - {id: version-hostname, pattern: '^Hostname: (?P<hostname>\S+)\s*$', weight: 60, evidence: 0}
+    - {id: version-model, pattern: '^Model: (?P<model>(mx|ex|qfx|srx|ptx|acx|vmx|vsrx|vqfx|nfx|jrr)[\w-]*)\s*$', weight: 70, evidence: 50, ignore_case: true}
+    - {id: version-junos, pattern: '^Junos: (?P<version>\d+\.\d+[\w.-]*)\s*$', weight: 90, evidence: 90}
+    - {id: version-junos-evo, pattern: '^Junos OS Evolved: (?P<version>\d+\.\d+[\w.-]*)\s*$', weight: 90, evidence: 90}
+    - {id: version-legacy, pattern: '^JUNOS (Base OS|Software) (boot|Release) \[(?P<version>[^\]]+)\]', weight: 80, evidence: 90}
+    # show chassis hardware: "Chassis                                JN0000000AFC      MX204"
+    - {id: chassis-serial, pattern: '^Chassis\s+(?P<serial>[A-Z0-9]{8,16})\s+(?P<model>\S+)', weight: 70, evidence: 30}
+    # cluster status: "node0                   100         primary        no       no"
+    - {id: config-hostname, pattern: '^\s*set system host-name (?P<hostname>\S+)', weight: 50, evidence: 30}
+  probes:
+    - {id: wake, command: "\r", kind: passive, description: 'Press Enter to elicit the prompt'}
+    - {id: show-version, command: show version, kind: active, description: 'Hostname, model and Junos version'}
+    - {id: chassis-hardware, command: show chassis hardware, kind: active, description: 'Chassis serial number'}

@@ -1,0 +1,37 @@
+C9300-LAB-B#show version
+Cisco IOS XE Software, Version 17.09.04a
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+
+Cisco IOS-XE software, Copyright (c) 2005-2023 by cisco Systems, Inc.
+All rights reserved.  Certain components of Cisco IOS-XE software are
+licensed under the GNU General Public License ("GPL") Version 2.0.
+
+ROM: IOS-XE ROMMON
+BOOTLDR: System Bootstrap, Version 17.11.1r, RELEASE SOFTWARE (P)
+
+C9300-LAB-B uptime is 1 week, 2 days, 3 hours, 4 minutes
+Uptime for this control processor is 1 week, 2 days, 3 hours, 6 minutes
+System returned to ROM by Reload Command
+System image file is "flash:packages.conf"
+Last reload reason: Reload Command
+
+cisco C9300-48P (X86) processor with 1341862K/6147K bytes of memory.
+Processor board ID FOC0000X002
+1 Virtual Ethernet interface
+56 Gigabit Ethernet interfaces
+2048K bytes of non-volatile configuration memory.
+8388608K bytes of physical memory.
+
+Base Ethernet MAC Address          : 00:00:5e:00:53:02
+Motherboard Assembly Number        : 73-00000-01
+Model Revision Number              : A0
+Model Number                       : C9300-48P
+System Serial Number               : FOC0000X002
+
+Configuration register is 0x102
+
+C9300-LAB-B#

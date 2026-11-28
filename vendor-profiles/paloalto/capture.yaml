@@ -1,0 +1,36 @@
+procedures:
+  - id: panos
+    platforms: [panos]
+    prompt: '^[\w.-]+@[A-Za-z0-9][\w.-]*(\([\w-]+\))?[>#] ?$'
+    paging_disable:
+      - set cli pager off
+      - set cli config-output-format set
+    paging_restore:
+      - set cli config-output-format default
+    # In set format, "show" inside configuration mode prints the candidate as set commands.
+    capture_command: show config running
+    end_marker: '^[\w.-]+@[A-Za-z0-9][\w.-]*(\([\w-]+\))?[>#] ?$'
+    strip:
+      - '^[\w.-]+@[A-Za-z0-9][\w.-]*(\([\w-]+\))?[>#] ?show config running'
+      - '^\[edit\]$'
+    file_extension: .set
+    deploy:
+      strategy: commit
+      mode: merge
+      enter: [configure]
+      validate: [validate full]
+      commit: ['commit description "consoleserver deploy"']
+      exit: [exit]
+      rollback: [revert config]
+      line_delay_ms: 10
+      config_prompt: '^[\w.-]+@[A-Za-z0-9][\w.-]*(\([\w-]+\))?# ?$'
+      error_patterns:
+        - 'Invalid syntax'
+        - 'Unknown command'
+        - 'Validation Error'
+        - 'Commit failed'
+        - 'Server error'
+      verify_prompts:
+        - 'Configuration committed successfully'
+      confirm:
+        'Do you want to continue\? \(y or n\)': 'y'

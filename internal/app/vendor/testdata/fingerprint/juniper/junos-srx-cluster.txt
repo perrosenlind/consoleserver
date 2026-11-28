@@ -1,0 +1,28 @@
+
+{primary:node0}
+admin@srx-lab-a> show version
+node0:
+--------------------------------------------------------------------------
+Hostname: srx-lab-a
+Model: srx345
+Junos: 22.4R2.8
+JUNOS Software Release [22.4R2.8]
+
+node1:
+--------------------------------------------------------------------------
+Hostname: srx-lab-a
+Model: srx345
+Junos: 22.4R2.8
+JUNOS Software Release [22.4R2.8]
+
+{primary:node0}
+admin@srx-lab-a> show chassis hardware node 0
+node0:
+--------------------------------------------------------------------------
+Hardware inventory:
+Item             Version  Part number  Serial number     Description
+Chassis                                CZ0000000001      SRX345
+Routing Engine   REV 0x09 650-066025   CZ0000000001      RE-SRX345
+
+{primary:node0}
+admin@srx-lab-a>
