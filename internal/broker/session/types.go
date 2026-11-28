@@ -108,6 +108,22 @@ type LogSink interface {
 // onOverflow is called (non-blocking) when the sink starts dropping frames.
 type LogFactory func(sessionID, logKey string, onOverflow func(dropped uint64)) (LogSink, error)
 
+// TXRedactor produces the copy of TX that enters the session ring, i.e. what
+// is replayed to newly attaching clients and fanned out live to every
+// attachment (implemented by *redact.Redactor). It must keep its own
+// per-session state, separate from the log writer's redactor, because both
+// consume the same TX bytes. With redaction enabled it returns completed
+// lines only (nil while a line is being typed), so keystrokes of a secret
+// never reach the ring (doc 10 §7 stage 8).
+type TXRedactor interface {
+	RedactTX(sessionID string, source contracts.Source, data []byte) []byte
+	// ObserveRX arms the password-prompt detector with device output.
+	ObserveRX(sessionID string, data []byte)
+	// Flush returns the redacted pending partial TX line (on close).
+	Flush(sessionID string) (tx, rx []byte)
+	Forget(sessionID string)
+}
+
 // NetDialer opens SSH/Telnet endpoints (implemented with internal/broker/netterm).
 type NetDialer func(ctx context.Context, req contracts.OpenSessionRequest) (backend.Endpoint, error)
 
@@ -119,6 +135,9 @@ type Config struct {
 	NetDial  NetDialer           // nil: ssh/telnet unsupported
 	Logs     LogFactory          // nil: logging disabled
 	Filters  []TXFilter
+	// TXView redacts the ring copy of TX (replay and live fan-out). nil:
+	// the ring carries raw TX (development/tests only).
+	TXView TXRedactor
 	// NetLogKey derives the log owner key of an SSH/Telnet session
 	// (ADR-015). nil: "<kind>-<sanitized target>".
 	NetLogKey func(req contracts.OpenSessionRequest) string

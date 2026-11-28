@@ -137,6 +137,11 @@ func TestSupervisorPolicies(t *testing.T) {
 		c.WaitForWaiters(1)
 		c.Advance(time.Second)
 		waitFor(t, func() bool { return len(r.Procs()) == 2 })
+		// The runner records the process before the supervisor publishes
+		// it; a Stop in between finds no process to signal and then waits
+		// on the fake clock forever (hung under -race load). Wait until the
+		// restarted process is the supervised one.
+		waitFor(t, func() bool { return s.Status().Pid == r.LastProc().Pid() })
 		s.Stop()
 	})
 }

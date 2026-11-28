@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 func ctxT(t *testing.T) context.Context {
@@ -181,7 +182,7 @@ func TestRingCloseWakesSubscribers(t *testing.T) {
 		if !errors.Is(err, ErrClosed) {
 			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("not woken")
 	}
 }

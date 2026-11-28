@@ -44,8 +44,8 @@ func TestMemory(t *testing.T) {
 	if _, ok, _ := m.GetAgentCursor(ctx, "k"); ok {
 		t.Fatal("cursor exists")
 	}
-	m.SetAgentCursor(ctx, "k", 42)
-	if v, ok, _ := m.GetAgentCursor(ctx, "k"); !ok || v != 42 {
+	m.SetAgentCursor(ctx, "k", AgentCursor{Seq: 42})
+	if v, ok, _ := m.GetAgentCursor(ctx, "k"); !ok || v.Seq != 42 {
 		t.Fatal(v, ok)
 	}
 }

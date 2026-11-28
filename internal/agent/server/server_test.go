@@ -22,6 +22,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/agent/serialport"
 	"github.com/perrosenlind/consoleserver/internal/agent/usb"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -176,7 +177,7 @@ func TestUSBEndpoints(t *testing.T) {
 	if code != 202 || !strings.Contains(string(b), `"duration":"1m0s"`) {
 		t.Fatalf("%d %s", code, b)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	for {
 		u.mu.Lock()
 		n := len(u.identified)
@@ -345,12 +346,12 @@ func TestServeGracefulShutdown(t *testing.T) {
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			t.Fatal(err)
 		}
-	case <-time.After(6 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("shutdown hung")
 	}
 	select {
 	case <-pollDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("long-poll not released")
 	}
 	// Serve returns listener errors

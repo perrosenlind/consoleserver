@@ -15,9 +15,13 @@ import (
 )
 
 // Healthcheck queries GET /broker/v1/health of the running broker with the
-// broker's own certificate. It returns 0 for ok/degraded, 1 otherwise.
+// broker's own certificate. It returns 0 for ok/degraded, 1 otherwise. The
+// request is bounded by ctx's deadline when it has one, else by 5s.
 func Healthcheck(ctx context.Context, s *Settings, out io.Writer) int {
 	hc := &http.Client{Timeout: 5 * time.Second}
+	if _, ok := ctx.Deadline(); ok {
+		hc.Timeout = 0
+	}
 	scheme := "http"
 	if !s.InsecureDev {
 		scheme = "https"

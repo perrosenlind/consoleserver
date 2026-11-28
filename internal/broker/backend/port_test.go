@@ -11,6 +11,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/broker/backend"
 	"github.com/perrosenlind/consoleserver/internal/broker/backend/fake"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 type sink struct {
@@ -53,7 +54,7 @@ func (s *sink) lastState() contracts.SessionState {
 
 func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	for time.Now().Before(deadline) {
 		if f() {
 			return
@@ -162,7 +163,7 @@ func TestPortEndpointReopenAfterAgentRestart(t *testing.T) {
 	eventually(t, "reopened", func() bool { return fb.StreamCount("k") == 1 })
 	fb.InjectRX("k", []byte("new"))
 	eventually(t, "new data after restart", func() bool { return s.RXString() == "new" })
-	if !s.has(contracts.EvGap, "agent_restart") {
+	if !s.has(contracts.EvGap, backend.ReasonAgentRestarted) {
 		t.Fatal("no restart gap")
 	}
 }
@@ -196,7 +197,7 @@ func TestPortEndpointPTYTerminatesWithoutReopen(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected terminal error")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("pty endpoint did not terminate")
 	}
 }

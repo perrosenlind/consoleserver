@@ -18,7 +18,7 @@ Requirements covered: §8, §9, §10, §11 (server side), §15, §16, §17, §18
 |---|---|
 | Logical sessions (`contracts.Session`) of kind `serial`, `ssh`, `telnet`, `shell` (§8) | Physical serial FDs and PTYs (the host agent owns them, ADR-001) |
 | Client attachments (`contracts.Attachment`) and per-client cursors | Secrets. Credentials arrive in `OpenSessionRequest` (ADR-011) |
-| TX modes (§9) and exclusive ownership | Risk-rule *definitions* and approval storage. The app's `risk` service owns them; the broker evaluates a compiled snapshot pushed by the app |
+| TX modes (§9) and exclusive ownership; **TX approvals** it holds (persisted in the `approvals` table, §7) | Risk-rule *definitions*. The app's `risk` service owns them; the broker loads the compiled policy |
 | Configuration lock leases (§10) | Trigger *actions*. The trigger service consumes the broker stream as a normal non-interactive attachment |
 | Fan-out: the session ring and cursors (ADR-002) | Fingerprinting, highlighting, autocomplete (vendor service in the app) |
 | The TX pipeline: mode check, line assembly, risk gate, redaction of the log copy (§21, §43) | Workflow and macro execution (they are clients, doc 11) |
@@ -259,8 +259,8 @@ The **TX loop** dequeues one `TXRequest` at a time and runs these stages in orde
 | 4 | **Line split / line assembler** (ADR-019) | line-oriented sources: split payload on CR/LF into lines. Interactive sources: feed bytes to the per-(session, client) assembler; bytes before a terminator pass on immediately | produces *candidate lines* at each terminator |
 | 5 | **Risk gate** (§43, §44, §45) | each candidate line. Interactive: only the terminator is held. Line-oriented: the whole line is held | `allow` → continue; `block` → drop (line-oriented: whole request fails `risk_blocked`; interactive: terminator dropped, `line_kill` sent); `approval` → create an approval via the app (`approval_required`, `details.approval_id`) |
 | 6 | **Upstream write** | all | serial/shell: binary message on the agent stream (single writer); ssh: channel write; telnet: IAC-escaped write |
-| 7 | **TX echo into session ring** | all | `Frame{dir: tx, source, client, data}`; the agent's `AgentFrameTXEcho` confirms what reached the FD and carries the agent seq |
-| 8 | **Redaction of the log copy** (§21) | TX frames and RX secret-prompt spans going to log, export, event, approval context | redacted bytes in `.csl`; the live ring is unredacted (ADR-019 §4) |
+| 7 | **TX echo into session ring** | all | `Frame{dir: tx, source, client, data}` where `data` is the **redacted line-level view** (stage 8): one frame per completed line, nothing while a line is being typed |
+| 8 | **Redaction** (§21) | TX going to the ring, log, export, event, approval context | redacted bytes in `.csl` and in ring TX frames (ADR-019 §4 amendment); ring RX is unredacted |
 
 Notes:
 - **Risk evaluation.** It uses a compiled rule snapshot (`contracts.RiskRule` list) pushed by the app with a
@@ -276,10 +276,31 @@ Notes:
   The queue is per session, so to keep deterministic ordering the broker uses one sub-queue per
   `client_id`, and merges them round-robin in arrival order. A held entry stops its own sub-queue; other
   clients continue. The approval expires by default after 10 min (`approval.expired`, request fails).
+- **Approval persistence across broker restarts.** Approvals are written through to the DB document table
+  `approvals` (row name = approval id, `enabled` = pending, body `{"approval": contracts.Approval, "hold":
+  {session_id, source, client_id, data_hmac}}`; decided rows pruned beyond 1024). `data_hmac` is an
+  HMAC-SHA256 of the held bytes under a broker-local 32-byte key (`<state>/run/broker/approval-hold.key`,
+  0600, not in the DB or backups), so the table never holds the raw line or an unkeyed hash that would allow
+  offline guessing of a secret in it; with the key missing, restored holds simply need re-approval. On start the broker
+  reloads them: past-due pending ones expire; pending **interactive** holds (WEB/TCP/RFC2217) are dropped,
+  i.e. set `expired` with `decided_by: system:broker_restart` and an `approval.dropped` risk event (the
+  held keystroke line lived in the old broker's line assembler and must be re-entered); pending
+  **automation** approvals stay pending and waitable (`GET /broker/v1/approvals/{id}`), the client stays
+  held, and after approval its identical resend (same session, source, client id and bytes) is sent once
+  within the grant TTL (5 min) without a new approval. Serial sessions keep their ids across restarts, so
+  the hold still matches; SSH/Telnet sessions get new ids and their restored holds simply expire.
 - **Approved requests** are re-checked at stage 2 (the mode may have changed meanwhile) and then sent. They
   are **not** re-evaluated for risk.
 - **Redaction rules** (`contracts.RedactionRule`) apply to assembled lines and to line-oriented input. The
   secret-prompt detector (ADR-019 §3) marks the RX-prompt-to-terminator span.
+- **TX in the ring is redacted** (security fix, ADR-019 §4 amendment). The ring is what a newly attaching
+  client replays (`tail=1`, or a WEB attach at `from_seq=0`) and what every attachment receives live, so
+  the broker never puts raw TX keystrokes there. A second redactor instance (`policy.ViewRedactor`, same
+  rules, own per-session state, armed by the session's RX) turns TX into completed, redacted lines: a
+  password typed after `Password:` appears as `«redacted»`, `show ver` typed key by key appears as one
+  `show ver\r` frame. The pending partial line is flushed (redacted) into the ring on close. The log writer
+  keeps receiving raw TX and redacts it with its own redactor, so `.csl` content is unchanged. The device's
+  own RX echo is not altered (devices normally suppress echo at password prompts).
 
 ### 7.1 Ordering guarantee
 
@@ -353,9 +374,18 @@ There are two levels of `seq`:
 
 The agent ring is lost; the FD is closed and reopened by the new agent. The broker sees the stream close.
 The session goes `degraded`, the broker retries with exponential backoff (100 ms doubling to 5 s), reopens
-the port with the stored settings, and attaches at `from_seq=0`, the new live head. The broker records a ring
-`gap` event with `Count` unknown (`Data{"reason":"agent_restart"}`), because bytes received by the old agent
-but not yet streamed cannot be counted. Shell sessions are closed (the PTY died with the agent).
+the port with the stored settings, and attaches at `from_seq=0`, i.e. from the **tail of the new ring** (output
+the new agent read before the broker reconnected is delivered). The broker records exactly one ring `gap`
+event with `Count` unknown (`Data{"reason":"agent_restarted","count":"unknown"}`), because bytes received
+by the old agent but not yet streamed cannot be counted. Shell sessions are closed (the PTY died with the agent).
+
+**Ring epoch.** Every agent stream response carries `X-CSD-Ring-Epoch`, a random id per agent ring
+instance. The broker keeps its agent cursor as `{epoch, seq}` (also persisted, 02 §4). A seq is compared
+only within its epoch: if a stream reports a different epoch than the cursor's (agent restarted, possibly
+while the broker was down too, with the new ring already past the old seq), the broker resets the cursor,
+reconnects with `from_seq=0` and emits the single `agent_restarted` gap above. Without the epoch, a new
+ring whose head had passed the old cursor would have been resumed mid-ring, silently skipping its first
+frames.
 
 ### 9.3 App restart
 
@@ -424,8 +454,25 @@ configured. In the container profile the broker runs with host networking (ADR-0
 | Kind | Upstream | Open input | Specifics |
 |---|---|---|---|
 | ssh | `golang.org/x/crypto/ssh` client in-process | `OpenSessionRequest.Connection` + `Credentials` (ADR-011) | PTY request with `cols`/`rows`, `TERM=xterm-256color`. Auth order: key, then password, then keyboard-interactive (answered with the password). Host key: pinned keys in `Connection.HostKeys`; empty means TOFU, which returns the key in a session event for the app to store; a mismatch is `conflict`. Bind: `Connection.BindAddress` sets the dialer's local address (§29 "preferred network/interface binding where supported"). Keepalive 30 s. Reconnect policy for `persistent` sessions: backoff 1 s doubling to 60 s, credentials reused from memory |
-| telnet | in-process client | `Connection` | Negotiates NAWS (window size), TTYPE, SGA, ECHO. Strips IAC from RX before the ring and escapes 0xFF in TX. Optional `Credentials` drive a scripted login (expect `login:`/`Password:` from the vendor profile) |
+| telnet | in-process client | `Connection` | Negotiates NAWS (window size), TTYPE, SGA, ECHO. Strips IAC from RX before the ring and escapes 0xFF in TX. Optional `Credentials` drive a scripted login, see below |
 | shell | agent PTY (`POST /agent/v1/pty`, `contracts.PTYOpenRequest`, user `csd-shell`) | none | Resize forwarded to the agent. The PTY child exit closes the session. MCP may open shell sessions (§30) with the same pipeline |
+
+**Telnet scripted login.** When `OpenSessionRequest.credentials` carries a username or password, the telnet
+endpoint watches the tail of RX (bounded, 512 B): on a login prompt it sends the username (credentials, else the
+profile `username`) + CR, on a password prompt the password + CR, each **at most once**. A login/password prompt
+or a failure message after the password ends the script with stage `failed` (never retried, so a wrong
+password cannot lock an account by looping); the script also ends after `login_timeout` (default 30 s, stage
+`timeout` if nothing was sent yet). The script is also **disarmed by the user**: any session TX after the
+password was sent, or TX other than a bare CR/LF before it, ends it, so credentials are never typed into a
+prompt of another system reached from this session (nested telnet, `enable`). Credentials are written straight to the TCP connection: they never become
+TX frames, so they are not in the ring, the log or any event; the endpoint's copy of the password is zeroed
+after sending and on close. Progress is reported as `EvLogin` session events (`data.stage`:
+`username_sent`, `password_sent`, `failed`, `timeout`), without values. Prompt regexes (Go RE2, matched at the
+end of recent RX) come from the `telnet_profiles` body (`login_prompt`, `password_prompt`,
+`login_failure_prompt`, `login_timeout`) or `connection.options` with the same keys; defaults:
+`(?i)(login|user ?name|user)\s*:\s*$`, `(?i)pass(word|code|phrase)?\s*:\s*$`, and a failure pattern for
+"login incorrect", "authentication failed", "access denied", "% Login invalid". An invalid regex fails the
+open with `invalid_argument`.
 
 `Resize` applies to ssh (`window-change`), telnet (NAWS) and shell (agent TIOCSWINSZ). For serial it only
 updates `cols`/`rows` metadata. All four kinds share the ring, cursors, TX modes, risk gate, logging,
@@ -439,17 +486,24 @@ settings and lines.
 | Condition | Logging active? |
 |---|---|
 | `background_logging=true` on the adapter (persisted, default **false**) | always, while the session exists |
-| Session has ≥ 1 interactive attachment (WEB, TCP, RFC2217) | yes |
-| `SetLogging(true)` at runtime (REST/MCP/palette/trigger action "start console logging") | yes, until `SetLogging(false)` or session close; not persisted unless the adapter field is changed |
+| Mode `auto` (default) and the session has ≥ 1 interactive attachment (WEB, TCP, RFC2217) | yes |
+| Logging mode `on` (`PUT .../logging {"mode":"on"}` / legacy `enabled:true`; REST/MCP/palette/trigger action "start console logging") | yes, until the mode changes or the session closes; not persisted unless the adapter field is changed |
+| Logging mode `off` (`{"mode":"off"}` / legacy `enabled:false`) | **no**, even with interactive clients attached (the user stopped logging from the terminal), unless `background_logging=true` |
 | Only non-interactive attachments (MCP, REST, workflow) and no flag | no. The workflow/MCP may call `SetLogging(true)` explicitly |
 | Trigger with `pre_buffer_mode: guaranteed` | shadow log only (ADR-014), not user-visible logging |
 
+- **Reporting.** `Session.logging_mode` (`auto|on|off`) and `Session.logging_reason`
+  (`explicit|interactive|background|off`) explain the state; every change of the reason emits a
+  `logging_changed` ring event (02 §4).
 - **Paths.** `logs/<owner-key>/<YYYY-MM-DD>/<session-id>.csl` + `.idx`, with the owner key from ADR-015.
-  Segment rollover happens at UTC midnight, at 64 MiB per segment, and on broker restart.
-- **Records.** `ts_ns, dir, source, len, bytes` (ADR-004). Event frames are recorded as `dir=event` with a
+  A new file starts at UTC midnight; a broker restart on the same day reopens the day's file after
+  truncating a torn tail (doc 12 §4.2).
+- **Records.** CSL2 framed records (sync word, length, CRC32C; `ts_ns, seq, dir, source, client, bytes`),
+  doc 12 §4.2; CSL1 files from older brokers stay readable. Event frames are recorded as `dir=event` with a
   JSON payload: gap, overflow, lock, mode, bookmark, settings, clock_step (ADR-017).
-- **Writes.** Coalesced every 1 s or 64 KiB, whichever comes first (01 §11). `fsync` happens on segment
-  close only. Log writes run on the dedicated log goroutine; the ring never waits for it (§92).
+- **Writes.** Coalesced every 1 s or 64 KiB, whichever comes first (01 §11). `fsync` every
+  `broker.log_sync_interval` (default 5 s) while unsynced, and on close. Log writes run on the dedicated
+  log goroutine; the ring never waits for it (§92).
 - **Redaction.** Applied before write (stage 8). Raw unredacted bytes are never on disk.
 - **Bookmarks** (§18). `AddBookmark` stores the session seq and timestamp, emits a `bookmark` ring event (so
   it is also in the log), and the app persists the `bookmarks` row. Bookmarks act as export boundaries via
@@ -474,7 +528,7 @@ additive.
 | `PUT /broker/v1/policy/redaction` `{version, rules, secret_prompts}` | Redaction snapshot push |
 | `PUT /broker/v1/sessions/{id}/tx-mode` | gains `readonly_allow_sources` |
 | `POST /broker/v1/sessions/{id}/tx-acquire` / `DELETE` | `acquire_tx` for runs (ADR-018) with restore semantics |
-| `GET/PUT /broker/v1/sol/listeners` | Serial-over-IP listener config (§11) |
+| `GET /broker/v1/sol/listeners`, `POST /broker/v1/sol/reload` | Serial-over-IP listener state; reconcile after the app changed the `broker.serial_over_ip` setting (02 §4). The config itself is written by the app, so there is no `PUT` |
 | `POST /broker/v1/sessions/{id}/baud-detect` | Baud detection job (§7) |
 
 ---

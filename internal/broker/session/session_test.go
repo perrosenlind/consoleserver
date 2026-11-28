@@ -13,6 +13,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/broker/backend/fake"
 	"github.com/perrosenlind/consoleserver/internal/broker/store"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 const adapter = "FT000001"
@@ -64,21 +65,14 @@ func (e *env) open(t *testing.T) contracts.Session {
 
 func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if f() {
-			return
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatalf("timeout: %s", what)
+	testutil.Eventually(t, what, f)
 }
 
 // collect reads frames until pred is satisfied.
 func collect(t *testing.T, sub contracts.Subscription, pred func([]contracts.Frame) bool) []contracts.Frame {
 	t.Helper()
 	var got []contracts.Frame
-	timeout := time.After(3 * time.Second)
+	timeout := time.After(testutil.Timeout(t))
 	for !pred(got) {
 		select {
 		case f, ok := <-sub.Frames():
@@ -629,8 +623,8 @@ func TestBrokerRestartResumesFromPersistedCursor(t *testing.T) {
 	if info, _ := fb.Info(adapter); !info.Open {
 		t.Fatal("shutdown closed the serial port")
 	}
-	if c, ok, _ := st.GetAgentCursor(ctxb, adapter); !ok || c != 1 {
-		t.Fatalf("cursor %d %v", c, ok)
+	if c, ok, _ := st.GetAgentCursor(ctxb, adapter); !ok || c.Seq != 1 || c.Epoch != fb.Epoch() {
+		t.Fatalf("cursor %+v %v", c, ok)
 	}
 	if _, err := m1.OpenSession(ctxb, contracts.OpenSessionRequest{Kind: contracts.KindSerial, Target: adapter}); code(err) != contracts.ErrUnavailable {
 		t.Fatal("open after shutdown")
@@ -650,8 +644,8 @@ func TestBrokerRestartResumesFromPersistedCursor(t *testing.T) {
 		return rxText(fs) == "during"
 	})
 	m2.Sweep()
-	if c, _, _ := st.GetAgentCursor(ctxb, adapter); c != 2 {
-		t.Fatalf("cursor after sweep %d", c)
+	if c, _, _ := st.GetAgentCursor(ctxb, adapter); c.Seq != 2 {
+		t.Fatalf("cursor after sweep %+v", c)
 	}
 }
 
@@ -1013,7 +1007,7 @@ func TestAuditQueueNeverBlocks(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("audit blocked session operations")
 	}
 	if m.AuditDropped() == 0 {

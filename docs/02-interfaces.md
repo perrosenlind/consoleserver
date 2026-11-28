@@ -90,6 +90,7 @@ broker:
   agent_url: https://127.0.0.1:7443
   session_ring: 256KiB
   lock_ttl: 30s
+  # log_sync_interval: 5s          # fsync of session logs while written ("off" = only on close), doc 12 §4.2
   # optional:
   # known_hosts: <state_dir>/db/known_hosts   # SSH TOFU store (broker-writable)
   # max_sessions: 64
@@ -146,7 +147,7 @@ POST   /broker/v1/sessions/{id}/config-lock/force-takeover {"principal","ttl"}  
 PUT    /broker/v1/sessions/{id}/settings           {"settings","principal"}
 PUT    /broker/v1/sessions/{id}/lines              {"lines","principal"}
 POST   /broker/v1/sessions/{id}/break              {"duration","principal"}
-PUT    /broker/v1/sessions/{id}/logging            {"enabled","principal"}
+PUT    /broker/v1/sessions/{id}/logging            {"mode":"auto|on|off","principal"} (legacy {"enabled":bool} = on/off)
 POST   /broker/v1/sessions/{id}/bookmarks          {"comment","principal"}        -> Bookmark
 GET    /broker/v1/sessions/{id}/log?from=RFC3339&to=RFC3339&format=text|raw|csl   (streamed download;
                                                    from/to optional = whole session; Content-Type per format)
@@ -159,6 +160,8 @@ GET    /broker/v1/policy                           -> policy Summary
 GET    /broker/v1/approvals?state=&session_id=&source=&limit=                 -> Page<Approval>
 GET    /broker/v1/approvals/{approval_id}          -> Approval
 POST   /broker/v1/sessions/{id}/approvals/{approval_id}  {"decision":"approve|deny","decided_by"} -> Approval
+POST   /broker/v1/sol/reload                       -> SOLReload {listeners, started, stopped, unchanged, failed}
+GET    /broker/v1/sol/listeners                    -> {"listeners":[SOLListener]}
 GET    /broker/v1/health
 ```
 
@@ -172,10 +175,19 @@ settings of a serial session; the app fills both from
 `POST /broker/v1/policy/reload` after every risk/redaction/maintenance-window change (the broker re-reads
 the `risk_rules`, `redaction_rules` and `maintenance_windows` tables) and delivers approval decisions for
 held TX with `POST /broker/v1/sessions/{id}/approvals/{approval_id} {"decision"}` (404 tolerated).
+**Logging state.** `Session.logging` (bool, a log writer is active), `Session.logging_mode`
+(`auto` default | `on` | `off`, set via `PUT .../logging`) and `Session.logging_reason`
+(`explicit` | `interactive` | `background` | `off`) explaining the effective state, for the UI. Rules:
+adapter `background_logging` forces logging on (`background`); otherwise `on` → `explicit`, `off` → `off`
+(explicit off overrides the interactive rule until set to `on`/`auto` or the session closes); `auto` logs
+while an interactive client is attached (`interactive`). Each change of the effective reason emits a
+`logging_changed` session event (`contracts.EvLoggingChanged`, `data: {logging, reason, mode}`).
 
 Stream: server→client **binary** messages, each one `contracts.Frame` encoded **big endian** as:
 `u8 dir(1 rx,2 tx,3 event) | u64 seq | i64 ts_ns | u8 len(source) | source | u16 len(client) | client | u32 len | payload`
 where payload for events is JSON `SessionEvent`. Client→server: binary = TX bytes.
+**TX frames** (dir 2) carry the broker's redacted, line-level view of input (doc 10 §7): one frame per
+completed line (secrets as `«redacted»`), nothing while a line is being typed; never raw keystrokes.
 `from_seq` is exclusive (frames with seq > from_seq; 0 = live tail); when from_seq is older than the
 ring tail the stream starts with an `EvGap` event frame. Query `principal`/`remote` may also be sent.
 **Tail replay:** `tail=1` (or `from_seq=18446744073709551615`, `contracts.SeqFromTail` in-process)
@@ -188,7 +200,10 @@ host_keys (pinned), options.term) and `credentials` (`contracts.SessionCredentia
 private_key, passphrase) for SSH/Telnet (ADR-011). Credentials are held in broker memory only, zeroed on
 close, never persisted, logged (`slog.LogValuer` redacts them) or echoed. Without `connection`, the
 target is an `ssh_profiles`/`telnet_profiles` id or name (body: `host, port, username, bind_address,
-term, connect_timeout, host_keys`), else `[user@]host[:port]`.
+term, connect_timeout, host_keys`; telnet also `login_prompt, password_prompt, login_failure_prompt,
+login_timeout`), else `[user@]host[:port]`. Telnet sessions with credentials run a scripted login
+(doc 10 §12); `connection.options` may carry the same `login_*`/`password_prompt` keys. Progress is
+reported as session event `login` (`contracts.EvLogin`, `data.stage`), never with credential values.
 
 For serial sessions `Session.target` is always the adapter id (a request may name the adapter id,
 identity key or adapter name). `Session.head_seq` is the newest ring seq; `Session.log_key` is the log
@@ -196,15 +211,31 @@ owner directory (ADR-015: adapter id, `shell-local`, `<kind>-<profile-id>`,
 `adhoc-<kind>-<sha256(host:port)[:12]>`). After a broker restart, serial sessions that were open are
 restored **with the same id** and a continuing seq, resuming the agent stream from the persisted cursor.
 
+Serial-over-IP listeners come from the config file (`broker.serial_over_ip`) plus the DB setting
+`broker.serial_over_ip` (`[]{adapter, protocol raw|rfc2217, address host:port, max_clients, enabled,
+allow_any}`; a DB entry replaces a config entry with the same address). The app calls
+`POST /broker/v1/sol/reload` after `PUT /api/v1/adapters/{id}/serial-over-ip` (i.e. after writing that
+setting). The broker re-reads both sources and reconciles by address: listeners whose spec is unchanged
+keep running with their connected clients; removed ones are stopped (their clients disconnected);
+changed ones (adapter, protocol, max_clients, allow_any) are stopped and rebound; new ones are bound
+synchronously. Addresses that cannot be bound are reported in `failed` (and as `state: "failed"`,
+`error` in `listeners`) and retried on the next reload and by the broker's periodic reconcile.
+`SOLListener = {adapter, protocol, address, max_clients, state: listening|failed, error, clients}`.
+
 Policy (broker TX filter + log redaction) is loaded from the DB document tables `risk_rules` (body
 `contracts.RiskRule`; a row with a vendor default's id, e.g. `vendor.cisco.reload`, replaces it),
 `redaction_rules` (body `contracts.RedactionRule`) and `maintenance_windows` (body `risk.Window`), plus
 the built-in vendor profile defaults. The app calls `POST /broker/v1/policy/reload` after changing them.
 Until a policy loaded once, automation sources get `unavailable: policy not loaded`; WEB/TCP/RFC2217 pass.
 
-Persistence used by the broker: `sessions_meta` (record incl. `log_key`, `head_seq`, `tx_mode`; state
+Persistence used by the broker: `approvals` (document table, written only by the broker: row name =
+approval id, body `{"approval": Approval, "hold": {...}}`; reloaded on start, doc 10 §7), `sessions_meta` (record incl. `log_key`, `head_seq`, `tx_mode`; state
 `suspended` = open at a clean broker stop), `bookmarks`, `events` (ULID ids), settings
-`broker.agent_cursor/<port key>` (agent stream cursor) and `broker.serial_over_ip`.
+`broker.agent_cursor/<port key>` (agent stream cursor, JSON `{"epoch":"<X-CSD-Ring-Epoch>","seq":N}`; a bare
+number written by older brokers is read as a cursor with unknown epoch) and `broker.serial_over_ip`.
+A cursor seq is only valid within its ring epoch: when the agent stream reports a different
+`X-CSD-Ring-Epoch` (agent restarted), the broker resumes from the new ring's tail and records one
+`EvGap` with `data.reason = "agent_restarted"` and an unknown count (`data.count = "unknown"`).
 
 The broker also hosts adapters' runtime state: it consumes agent hotplug events and keeps the
 `adapters` table in sync (via the shared DB). **Only the broker writes adapter presence fields;

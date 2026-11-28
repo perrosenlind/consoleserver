@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 type resizeConn struct {
@@ -173,7 +174,7 @@ func TestSubscriptionCursorAndCtx(t *testing.T) {
 
 func waitUntil(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatal("timeout")

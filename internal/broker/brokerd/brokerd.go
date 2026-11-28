@@ -21,7 +21,6 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/broker/netterm"
 	"github.com/perrosenlind/consoleserver/internal/broker/policy"
 	"github.com/perrosenlind/consoleserver/internal/broker/session"
-	"github.com/perrosenlind/consoleserver/internal/broker/sol"
 	"github.com/perrosenlind/consoleserver/internal/broker/store"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 	"github.com/perrosenlind/consoleserver/internal/db"
@@ -39,6 +38,7 @@ type Hooks struct {
 	SyncWait       time.Duration // agent event long-poll wait (default 20s)
 	ListenRetry    time.Duration // retry for a not-yet-available address (default 60s)
 	NetDial        netterm.DialFunc
+	HealthTimeout  time.Duration // per health check (default 2s)
 }
 
 // Main runs csd-broker with args and returns the process exit code.
@@ -106,6 +106,7 @@ type reconciler struct {
 	db    *db.DB
 	log   *slog.Logger
 	extra func() []string // adapter targets that always need a session (SoIP)
+	sol   *solManager     // retries listeners that failed to bind
 }
 
 func (r *reconciler) apply(ctx context.Context, all []contracts.Adapter) {
@@ -125,6 +126,14 @@ func (r *reconciler) apply(ctx context.Context, all []contracts.Adapter) {
 }
 
 func (r *reconciler) tick(ctx context.Context) {
+	if r.sol != nil {
+		for _, l := range r.sol.Status() {
+			if l.State == "failed" { // e.g. bind address not configured yet at boot
+				r.sol.Reconcile(ctx)
+				break
+			}
+		}
+	}
 	if _, err := r.mgr.Restore(ctx); err != nil {
 		r.log.Warn("session restore failed", "err", err)
 	}
@@ -220,8 +229,12 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 	sink := &eventSink{ch: make(chan contracts.Event, 256), st: st, log: log}
 	wg.Go(func() { sink.run(bg) })
 
+	holdKey, err := policy.LoadOrCreateKey(filepath.Join(s.StateDir, "run", "broker", "approval-hold.key"))
+	if err != nil {
+		log.Warn("approval hold key unavailable; holds restored after a restart need re-approval", "err", err)
+	}
 	var mgr *session.Manager
-	pol := policy.New(policy.Config{DB: database, Vendors: reg, Events: sink, Logger: log,
+	pol := policy.New(policy.Config{DB: database, Vendors: reg, Events: sink, Logger: log, ApprovalHoldKey: holdKey,
 		Session: func(id string) (policy.SessionRef, bool) {
 			sess, err := mgr.GetSession(context.Background(), id)
 			return policy.SessionRef{Kind: sess.Kind, Target: sess.Target}, err == nil
@@ -236,6 +249,11 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 			}()
 		}})
 	defer pol.Close()
+	if n, err := pol.LoadApprovals(ctx); err != nil {
+		log.Warn("persisted approvals not restored", "err", err)
+	} else if n > 0 {
+		log.Info("pending approvals restored", "count", n)
+	}
 	if _, err := pol.Reload(ctx); err != nil {
 		log.Error("policy not loaded; automation input refused until POST /broker/v1/policy/reload succeeds", "err", err)
 	}
@@ -244,11 +262,11 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 	logDir := filepath.Join(s.StateDir, "logs")
 	mgr = session.New(session.Config{
 		Backend: agent, Store: st, Adapters: adapters.Resolver{DB: database},
-		NetDial: nd.Dial, NetLogKey: nd.LogKey, Filters: []session.TXFilter{pol},
+		NetDial: nd.Dial, NetLogKey: nd.LogKey, Filters: []session.TXFilter{pol}, TXView: pol.ViewRedactor(),
 		OnRX: pol.ObserveRX, OnClosed: pol.Forget,
 		RingBytes: s.RingBytes, LockTTL: s.LockTTL, MaxSessions: s.MaxSessions,
 		Logs: func(sid, key string, over func(uint64)) (session.LogSink, error) {
-			return logwriter.New(logwriter.Options{Dir: logDir, LogKey: key, SessionID: sid, OnOverflow: over, Redactor: pol.Redactor(), Logger: log})
+			return logwriter.New(logwriter.Options{Dir: logDir, LogKey: key, SessionID: sid, OnOverflow: over, Redactor: pol.Redactor(), SyncInterval: s.LogSync, Logger: log})
 		},
 		Logger: log,
 	})
@@ -272,37 +290,17 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		every = 15 * time.Second
 	}
 
-	// Serial-over-IP listeners.
-	specs := solSpecs(ctx, database, s.SOL, log)
-	solCtx, solCancel := context.WithCancel(bg)
-	var solWG sync.WaitGroup
-	for _, spec := range specs {
-		srv, err := sol.New(mgr, sol.Config{Protocol: sol.Protocol(spec.Protocol), Addr: spec.Address, MaxClients: spec.MaxClients,
-			LockTTL: s.LockTTL, Logger: log,
-			Session: func(ctx context.Context) (string, error) {
-				sess, err := mgr.EnsureSerial(ctx, spec.Adapter)
-				return sess.ID, err
-			}})
-		if err != nil {
-			log.Error("serial-over-IP listener not started", "adapter", spec.Adapter, "addr", spec.Address, "err", err)
-			continue
-		}
-		solWG.Go(func() {
-			if err := srv.ListenAndServe(solCtx); err != nil {
-				log.Error("serial-over-IP listener failed", "adapter", spec.Adapter, "addr", spec.Address, "err", err)
-			}
-		})
-		log.Info("serial-over-IP listener", "adapter", spec.Adapter, "protocol", spec.Protocol, "addr", spec.Address)
-	}
-	rec.extra = func() []string {
-		out := make([]string, 0, len(specs))
-		for _, sp := range specs {
-			out = append(out, sp.Adapter)
-		}
-		return out
-	}
+	// Serial-over-IP listeners (reconciled again by POST /broker/v1/sol/reload).
+	sols := newSOLManager(bg, mgr, database, s.SOL, s.LockTTL, log)
+	sols.Reconcile(ctx)
+	rec.extra = sols.Adapters
+	rec.sol = sols
 
-	health := obs.NewHealth("broker", 2*time.Second)
+	htimeout := hk.HealthTimeout
+	if htimeout <= 0 {
+		htimeout = 2 * time.Second
+	}
+	health := obs.NewHealth("broker", htimeout)
 	_ = health.Register("db", database.Ping)
 	_ = health.Register("agent", func(ctx context.Context) error {
 		if _, err := agent.Health(ctx); err != nil {
@@ -336,6 +334,7 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		Logs: &api.LogExporter{Dir: logDir, Lookup: mgr.SessionRecord},
 		Register: func(mux *http.ServeMux) {
 			pol.Register(mux)
+			sols.register(mux)
 			registerBaud(mux, baudHandler(mgr, database, s.LockTTL))
 		},
 		Health: func(ctx context.Context) contracts.Health { return health.Report(ctx) },
@@ -347,8 +346,7 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 	}
 	ln, err := obs.Listen(ctx, s.Listen, retry)
 	if err != nil {
-		solCancel()
-		solWG.Wait()
+		sols.StopAll()
 		shutdownMgr()
 		cancelBG()
 		wg.Wait()
@@ -364,7 +362,7 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		return c.Close()
 	})
 	log.Info("broker listening", "addr", addr, "agent", s.AgentURL, "tls", tm.server != nil, "config", s.Config.Path(),
-		"state_dir", s.StateDir, "serial_over_ip", len(specs))
+		"state_dir", s.StateDir, "serial_over_ip", sols.Count())
 
 	wg.Go(func() { hot.Run(bg) })
 	wg.Go(func() { pol.Run(bg) })
@@ -395,8 +393,7 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 
 	// Graceful shutdown: listeners, then sessions (flush logs, persist
 	// cursors and suspended sessions; serial ports stay open in the agent).
-	solCancel()
-	solWG.Wait()
+	sols.StopAll()
 	cancelBG()
 	wg.Wait()
 	shutdownMgr()

@@ -48,6 +48,9 @@ type Options struct {
 	Register func(mux *http.ServeMux)
 	// Health, when set, produces the /broker/v1/health report.
 	Health func(ctx context.Context) contracts.Health
+	// ShutdownGrace bounds the graceful HTTP shutdown before remaining
+	// connections are closed (default 5s).
+	ShutdownGrace time.Duration
 }
 
 // Server is the broker HTTP API.
@@ -120,9 +123,20 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsConf *tls.Config
 	case <-ctx.Done():
 	}
 	s.cancel()
-	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	grace := s.o.ShutdownGrace
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	err := hs.Shutdown(sctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// Connections still busy (or mid-handshake) after the grace period:
+		// close them. A slow client must not turn a clean stop (SIGTERM)
+		// into a failed exit.
+		s.log.Warn("graceful HTTP shutdown timed out; closing remaining connections")
+		err = hs.Close()
+	}
 	<-errc
 	return err
 }
@@ -341,15 +355,38 @@ func (s *Server) brk(w http.ResponseWriter, r *http.Request) {
 	reply(w, 0, nil, s.b.SendBreak(r.Context(), r.PathValue("id"), time.Duration(b.Duration), b.Principal))
 }
 
+// loggingModeSetter is implemented by brokers supporting the tri-state
+// logging mode (session.Manager).
+type loggingModeSetter interface {
+	SetLoggingMode(ctx context.Context, id string, mode contracts.LoggingMode, p contracts.Principal) error
+}
+
+// logging: PUT /sessions/{id}/logging {"mode":"auto|on|off"} or the legacy
+// {"enabled":bool} (true = on, false = off).
 func (s *Server) logging(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Enabled   bool                `json:"enabled"`
-		Principal contracts.Principal `json:"principal"`
+		Enabled   *bool                 `json:"enabled"`
+		Mode      contracts.LoggingMode `json:"mode"`
+		Principal contracts.Principal   `json:"principal"`
 	}
 	if !s.decode(w, r, &b) {
 		return
 	}
-	reply(w, 0, nil, s.b.SetLogging(r.Context(), r.PathValue("id"), b.Enabled, b.Principal))
+	id := r.PathValue("id")
+	if b.Mode != "" {
+		ms, ok := s.b.(loggingModeSetter)
+		if !ok {
+			reply(w, 0, nil, contracts.Errf(contracts.ErrInvalid, "logging mode not supported"))
+			return
+		}
+		reply(w, 0, nil, ms.SetLoggingMode(r.Context(), id, b.Mode, b.Principal))
+		return
+	}
+	if b.Enabled == nil {
+		reply(w, 0, nil, contracts.Errf(contracts.ErrInvalid, `"mode" (auto|on|off) or "enabled" required`))
+		return
+	}
+	reply(w, 0, nil, s.b.SetLogging(r.Context(), id, *b.Enabled, b.Principal))
 }
 
 func (s *Server) addBookmark(w http.ResponseWriter, r *http.Request) {
