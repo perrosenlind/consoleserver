@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/perrosenlind/consoleserver/internal/app/api/apitest"
 	"github.com/perrosenlind/consoleserver/internal/app/macro"
 	"github.com/perrosenlind/consoleserver/internal/app/mcp"
+	"github.com/perrosenlind/consoleserver/internal/app/risk"
 	"github.com/perrosenlind/consoleserver/internal/app/script"
 	"github.com/perrosenlind/consoleserver/internal/app/trigger"
 	"github.com/perrosenlind/consoleserver/internal/app/workflow"
@@ -177,5 +179,59 @@ func TestLiveFirstLogs(t *testing.T) {
 	}
 	if _, _, err := l.ResolveRange(ctx, sid, time.Time{}, time.Time{}, "missing", ""); err == nil {
 		t.Fatal("unknown bookmark")
+	}
+}
+
+func TestMirrorBrokerApprovals(t *testing.T) {
+	a, fb, _ := build(t)
+	src := &fakeBroker{FakeBroker: apitest.NewFakeBroker()} // separate from the app's own mirror
+	src.held = []contracts.Approval{{ID: "b-1", SessionID: "s1", Source: contracts.SourceWeb, Action: "send", RuleID: "r1",
+		State: contracts.ApprovalPending, ExpiresAt: time.Now().Add(time.Minute), Context: map[string]any{"line": "reload"}}}
+	st := a.Services.Risk.Approvals()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { mirrorBrokerApprovals(ctx, src, st, 5*time.Millisecond, quiet()); close(done) }()
+	var mirrored contracts.Approval
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		l, _ := st.List(context.Background(), risk.ListFilter{State: contracts.ApprovalPending})
+		n := 0
+		for _, ap := range l {
+			if ap.Context[ctxBrokerApproval] == "b-1" {
+				mirrored = ap
+				n++
+			}
+		}
+		if n > 1 {
+			t.Fatal("duplicated")
+		}
+		if n == 1 {
+			time.Sleep(30 * time.Millisecond) // several more ticks: still one
+			l, _ = st.List(context.Background(), risk.ListFilter{State: contracts.ApprovalPending})
+			cnt := 0
+			for _, ap := range l {
+				if ap.Context[ctxBrokerApproval] == "b-1" {
+					cnt++
+				}
+			}
+			if cnt != 1 {
+				t.Fatal("duplicated after ticks", cnt)
+			}
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if mirrored.ID == "" || brokerApprovalID(mirrored) != "b-1" || brokerApprovalID(contracts.Approval{ID: "x"}) != "x" {
+		t.Fatal(mirrored)
+	}
+	// deciding the mirror notifies the broker with the broker's id
+	mirrored.State = contracts.ApprovalApproved
+	if err := (approvalNotifier{b: fb, log: quiet()}).NotifyDecision(context.Background(), mirrored); err != nil {
+		t.Fatal(err)
+	}
+	if fb.decisions[len(fb.decisions)-1] != "s1/b-1=approved" {
+		t.Fatal(fb.decisions)
 	}
 }

@@ -47,7 +47,7 @@ func (n approvalNotifier) NotifyDecision(ctx context.Context, a contracts.Approv
 	if a.SessionID == "" {
 		return nil
 	}
-	err := n.b.DecideApproval(ctx, a.SessionID, a.ID, string(a.State))
+	err := n.b.DecideApproval(ctx, a.SessionID, brokerApprovalID(a), string(a.State))
 	var ce *contracts.Error
 	if err != nil && asErr(err, &ce) && ce.Code == contracts.ErrNotFound {
 		n.log.Debug("broker has no approval endpoint; decision stays in the approvals table", "approval", a.ID)

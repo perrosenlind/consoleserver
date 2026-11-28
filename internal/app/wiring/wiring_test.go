@@ -34,12 +34,19 @@ type fakeBroker struct {
 	reloads   int
 	decisions []string
 	decideErr error
+	held      []contracts.Approval
 	healthErr error
 }
 
 func (f *fakeBroker) Health(context.Context) (contracts.Health, error) {
 	return contracts.Health{Component: "broker", Status: "ok"}, f.healthErr
 }
+func (f *fakeBroker) ListApprovals(_ context.Context, _ contracts.ApprovalState) ([]contracts.Approval, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]contracts.Approval(nil), f.held...), nil
+}
+
 func (f *fakeBroker) ReloadPolicy(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

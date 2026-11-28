@@ -285,6 +285,9 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	a.onRun(func(ctx context.Context) { s.Risk.Run(ctx) })
 	a.onClose(func(context.Context) error { s.Risk.Close(); return nil })
 	approvals := s.Risk.Approvals()
+	if ba, ok := o.Broker.(BrokerApprovals); ok {
+		a.onRun(func(ctx context.Context) { mirrorBrokerApprovals(ctx, ba, approvals, 2*time.Second, log) })
+	}
 
 	// ---- devices ----------------------------------------------------------
 	devs := deviceResolver{devices: s.Stores.Devices, broker: o.Broker, adapter: s.Stores.Adapters}
