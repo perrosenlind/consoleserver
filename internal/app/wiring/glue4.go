@@ -257,3 +257,35 @@ func (s serviceHealth) ServiceHealth(ctx context.Context) []contracts.Health {
 	}
 	return out
 }
+
+// keyTriggersSeeded marks that the built-in triggers were persisted once.
+const keyTriggersSeeded = "triggers.defaults_seeded"
+
+// seedTriggers persists trigger.DefaultTriggers on first boot so they
+// survive restarts alongside custom triggers; afterwards the store is
+// authoritative (deleting a default sticks).
+func seedTriggers(ctx context.Context, d *db.DB, st trigger.Persister) error {
+	var done bool
+	if err := d.Settings().Get(ctx, keyTriggersSeeded, &done); err == nil && done {
+		return nil
+	} else if err != nil && !db.IsNotFound(err) {
+		return err
+	}
+	existing, err := st.LoadTriggers(ctx)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, t := range existing {
+		have[t.ID] = true
+	}
+	for _, t := range trigger.DefaultTriggers() {
+		if have[t.ID] {
+			continue
+		}
+		if err := st.SaveTrigger(ctx, t); err != nil {
+			return err
+		}
+	}
+	return d.Settings().Set(ctx, keyTriggersSeeded, true)
+}

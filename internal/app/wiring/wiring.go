@@ -377,7 +377,10 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	if o.Agent != nil {
 		adeps.Pcap = netapi.NewPcapStarter(o.Agent, log)
 	}
-	if s.Triggers, err = trigger.New(ctx, trigger.Config{Broker: o.Broker,
+	if err := seedTriggers(ctx, o.DB, s.Stores.Triggers); err != nil {
+		log.Warn("seeding default triggers", "err", err)
+	}
+	if s.Triggers, err = trigger.New(ctx, trigger.Config{Broker: o.Broker, NoDefaults: true,
 		Resolver: sessionResolver{adapters: s.Stores.Adapters, devices: s.Stores.Devices},
 		Actions:  trigger.StandardActions(adeps), Store: s.Stores.Triggers, Logger: log, ActionWorkers: 2}); err != nil {
 		return nil, fmt.Errorf("triggers: %w", err)

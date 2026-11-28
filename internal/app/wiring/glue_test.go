@@ -139,3 +139,22 @@ func TestServiceGlue(t *testing.T) {
 		t.Fatalf("macro TX not attributed to TRIGGER: %+v", txs)
 	}
 }
+
+func TestSeedTriggers(t *testing.T) {
+	a, _, d := build(t)
+	ctx := context.Background()
+	ts, err := a.Services.Stores.Triggers.LoadTriggers(ctx)
+	if err != nil || len(ts) != len(trigger.DefaultTriggers()) {
+		t.Fatalf("seeded %d err %v", len(ts), err)
+	}
+	// deleting a default sticks: seeding does not run again
+	if err := a.Services.Stores.Triggers.DeleteTrigger(ctx, ts[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedTriggers(ctx, d, a.Services.Stores.Triggers); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := a.Services.Stores.Triggers.LoadTriggers(ctx); len(again) != len(ts)-1 {
+		t.Fatal(len(again))
+	}
+}
