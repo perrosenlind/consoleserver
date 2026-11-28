@@ -177,7 +177,7 @@ CSL2 (current)
 File header:  magic [4]byte "CSL2"
 Record (repeated):
   sync       u32      0xC5D1A7E2                       resynchronisation marker
-  body_len   u32      length of body (22 .. 16 MiB)
+  body_len   u32      length of body (24 .. 16 MiB)
   crc32c     u32      Castagnoli CRC-32 over body
   body:
     ts_ns    i64      contracts.Frame.TS (unix ns UTC)

@@ -104,6 +104,20 @@ func newLoginState(l *TelnetLogin, now time.Time) *loginState {
 	return st
 }
 
+// userDriving reports whether session TX p means the user has taken over:
+// anything after the password was sent, or more than a wake-up CR/LF before.
+func (st *loginState) userDriving(p []byte) bool {
+	if st.passSent {
+		return true
+	}
+	for _, b := range p {
+		if b != '\r' && b != '\n' {
+			return true
+		}
+	}
+	return false
+}
+
 func (st *loginState) zero() {
 	for i := range st.pass {
 		st.pass[i] = 0

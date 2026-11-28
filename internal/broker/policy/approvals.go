@@ -2,12 +2,15 @@ package policy
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -31,7 +34,9 @@ import (
 //     broker's line assembler and cannot be resumed;
 //   - pending approvals of automation sources stay pending and waitable
 //     (GET /broker/v1/approvals/{id}, Wait). Their held request is
-//     remembered as a hash ("hold"), so the client stays held until the
+//     remembered as an HMAC-SHA256 under a broker-local key ("hold"; never
+//     a plain hash, which would allow offline guessing of secrets in the
+//     held line), so the client stays held until the
 //     decision and, once approved, the identical resend is let through
 //     once (within risk.DefaultGrantTTL) without a new approval.
 //
@@ -45,10 +50,10 @@ const (
 
 // heldRequest identifies the request an automation approval holds.
 type heldRequest struct {
-	SessionID  string           `json:"session_id"`
-	Source     contracts.Source `json:"source"`
-	ClientID   string           `json:"client_id"`
-	DataSHA256 string           `json:"data_sha256"`
+	SessionID string           `json:"session_id"`
+	Source    contracts.Source `json:"source"`
+	ClientID  string           `json:"client_id"`
+	DataMAC   string           `json:"data_hmac"` // HMAC-SHA256(hold key, request bytes)
 }
 
 // approvalDoc is the persisted row body.
@@ -81,6 +86,7 @@ type ApprovalStore struct {
 	clock      func() time.Time
 	events     risk.EventSink
 	log        *slog.Logger
+	holdKey    []byte
 
 	wmu sync.Mutex // serializes DB writes (each writes the entry's latest state)
 
@@ -106,6 +112,10 @@ type ApprovalStoreConfig struct {
 	Clock      func() time.Time
 	Events     risk.EventSink
 	Logger     *slog.Logger
+	// HoldKey keys the HMAC of held requests (persist it outside the DB to
+	// keep holds across restarts). nil: a random per-process key, so
+	// restored holds never match and must be re-approved (fail safe).
+	HoldKey []byte
 }
 
 // NewApprovalStore returns an empty store; call Load to restore.
@@ -128,8 +138,12 @@ func NewApprovalStore(c ApprovalStoreConfig) *ApprovalStore {
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
+	if len(c.HoldKey) == 0 {
+		c.HoldKey = make([]byte, 32)
+		_, _ = rand.Read(c.HoldKey)
+	}
 	s := &ApprovalStore{ttl: c.TTL, grantTTL: c.GrantTTL, maxPending: c.MaxPending, maxHistory: c.MaxHistory,
-		clock: c.Clock, events: c.Events, log: c.Logger,
+		clock: c.Clock, events: c.Events, log: c.Logger, holdKey: append([]byte(nil), c.HoldKey...),
 		byID: map[string]*apEntry{}, subs: map[uint64]func(contracts.Approval){}, grants: map[string]restoredGrant{}}
 	if c.DB != nil {
 		s.repo = c.DB.MustDocs(db.TableApprovals)
@@ -597,20 +611,49 @@ func (s *ApprovalStore) emit(a contracts.Approval, typ, sev string, extra map[st
 
 // --- restored holds ------------------------------------------------------
 
-func dataHash(b []byte) string {
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
+// LoadOrCreateKey reads a 32-byte key file, creating it (0600, parent 0700)
+// with random content when missing. A malformed file is an error.
+func LoadOrCreateKey(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if len(b) != 32 {
+			return nil, fmt.Errorf("%s: want 32 bytes, got %d", path, len(b))
+		}
+		return b, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	b = make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return nil, err
+	}
+	return b, os.Rename(tmp, path)
+}
+
+func (s *ApprovalStore) dataMAC(b []byte) string {
+	m := hmac.New(sha256.New, s.holdKey)
+	m.Write(b)
+	return hex.EncodeToString(m.Sum(nil))
 }
 
 func holdKey(h heldRequest) string {
 	b, _ := json.Marshal(h)
-	return dataHash(b)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // recordHold remembers which request an automation approval holds, so the
 // hold survives a broker restart.
 func (s *ApprovalStore) recordHold(id, sessionID string, req contracts.TXRequest) {
-	h := &heldRequest{SessionID: sessionID, Source: req.Principal.Source, ClientID: req.Principal.ClientID, DataSHA256: dataHash(req.Data)}
+	h := &heldRequest{SessionID: sessionID, Source: req.Principal.Source, ClientID: req.Principal.ClientID, DataMAC: s.dataMAC(req.Data)}
 	s.mu.Lock()
 	e, ok := s.byID[id]
 	if ok && e.hold == nil {
@@ -627,7 +670,7 @@ func (s *ApprovalStore) recordHold(id, sessionID string, req contracts.TXRequest
 // refuses the request; an approved identical request is let through once.
 // ok=false: not concerned, continue with the normal filter.
 func (s *ApprovalStore) checkRestored(sessionID string, req contracts.TXRequest) (approvalID string, allow, ok bool) {
-	h := heldRequest{SessionID: sessionID, Source: req.Principal.Source, ClientID: req.Principal.ClientID, DataSHA256: dataHash(req.Data)}
+	h := heldRequest{SessionID: sessionID, Source: req.Principal.Source, ClientID: req.Principal.ClientID, DataMAC: s.dataMAC(req.Data)}
 	key := holdKey(h)
 	now := s.clock()
 	s.mu.Lock()

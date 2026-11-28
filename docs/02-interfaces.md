@@ -127,6 +127,8 @@ broker default. Errors use the same `{"error": contracts.Error}` envelope as the
 Stream: server→client **binary** messages, each one `contracts.Frame` encoded **big endian** as:
 `u8 dir(1 rx,2 tx,3 event) | u64 seq | i64 ts_ns | u8 len(source) | source | u16 len(client) | client | u32 len | payload`
 where payload for events is JSON `SessionEvent`. Client→server: binary = TX bytes.
+**TX frames** (dir 2) carry the broker's redacted, line-level view of input (doc 10 §7): one frame per
+completed line (secrets as `«redacted»`), nothing while a line is being typed; never raw keystrokes.
 `from_seq` is exclusive (frames with seq > from_seq; 0 = live tail); when from_seq is older than the
 ring tail the stream starts with an `EvGap` event frame. Query `principal`/`remote` may also be sent.
 **Tail replay:** `tail=1` (or `from_seq=18446744073709551615`, `contracts.SeqFromTail` in-process)

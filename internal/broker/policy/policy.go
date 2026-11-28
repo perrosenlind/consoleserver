@@ -72,6 +72,9 @@ type Config struct {
 	Events risk.EventSink
 	Logger *slog.Logger
 	Now    func() time.Time
+	// ApprovalHoldKey keys the HMAC of persisted held requests (see
+	// ApprovalStoreConfig.HoldKey); keep it outside the DB.
+	ApprovalHoldKey []byte
 }
 
 // Summary describes a loaded policy.
@@ -115,7 +118,7 @@ func New(cfg Config) *Policy {
 	}
 	p := &Policy{cfg: cfg, log: cfg.Logger.With("component", "broker.policy"), targets: map[string]cachedTarget{}}
 	p.engine, _ = risk.NewEngine(risk.Policy{}, cfg.Now)
-	p.approvals = NewApprovalStore(ApprovalStoreConfig{DB: cfg.DB, Clock: cfg.Now, Events: cfg.Events, Logger: p.log})
+	p.approvals = NewApprovalStore(ApprovalStoreConfig{DB: cfg.DB, Clock: cfg.Now, Events: cfg.Events, Logger: p.log, HoldKey: cfg.ApprovalHoldKey})
 	p.redactor = redact.NewRedactor(redact.Config{Resolve: p.redactTarget})
 	p.view = redact.NewRedactor(redact.Config{Resolve: p.redactTarget})
 	p.filter = risk.NewTXFilter(risk.FilterConfig{

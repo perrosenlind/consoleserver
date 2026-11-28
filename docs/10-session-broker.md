@@ -18,7 +18,7 @@ Requirements covered: §8, §9, §10, §11 (server side), §15, §16, §17, §18
 |---|---|
 | Logical sessions (`contracts.Session`) of kind `serial`, `ssh`, `telnet`, `shell` (§8) | Physical serial FDs and PTYs (the host agent owns them, ADR-001) |
 | Client attachments (`contracts.Attachment`) and per-client cursors | Secrets. Credentials arrive in `OpenSessionRequest` (ADR-011) |
-| TX modes (§9) and exclusive ownership | Risk-rule *definitions* and approval storage. The app's `risk` service owns them; the broker evaluates a compiled snapshot pushed by the app |
+| TX modes (§9) and exclusive ownership; **TX approvals** it holds (persisted in the `approvals` table, §7) | Risk-rule *definitions*. The app's `risk` service owns them; the broker loads the compiled policy |
 | Configuration lock leases (§10) | Trigger *actions*. The trigger service consumes the broker stream as a normal non-interactive attachment |
 | Fan-out: the session ring and cursors (ADR-002) | Fingerprinting, highlighting, autocomplete (vendor service in the app) |
 | The TX pipeline: mode check, line assembly, risk gate, redaction of the log copy (§21, §43) | Workflow and macro execution (they are clients, doc 11) |
@@ -278,7 +278,10 @@ Notes:
   clients continue. The approval expires by default after 10 min (`approval.expired`, request fails).
 - **Approval persistence across broker restarts.** Approvals are written through to the DB document table
   `approvals` (row name = approval id, `enabled` = pending, body `{"approval": contracts.Approval, "hold":
-  {session_id, source, client_id, data_sha256}}`; decided rows pruned beyond 1024). On start the broker
+  {session_id, source, client_id, data_hmac}}`; decided rows pruned beyond 1024). `data_hmac` is an
+  HMAC-SHA256 of the held bytes under a broker-local 32-byte key (`<state>/run/broker/approval-hold.key`,
+  0600, not in the DB or backups), so the table never holds the raw line or an unkeyed hash that would allow
+  offline guessing of a secret in it; with the key missing, restored holds simply need re-approval. On start the broker
   reloads them: past-due pending ones expire; pending **interactive** holds (WEB/TCP/RFC2217) are dropped,
   i.e. set `expired` with `decided_by: system:broker_restart` and an `approval.dropped` risk event (the
   held keystroke line lived in the old broker's line assembler and must be re-entered); pending
@@ -459,7 +462,9 @@ endpoint watches the tail of RX (bounded, 512 B): on a login prompt it sends the
 profile `username`) + CR, on a password prompt the password + CR, each **at most once**. A login/password prompt
 or a failure message after the password ends the script with stage `failed` (never retried, so a wrong
 password cannot lock an account by looping); the script also ends after `login_timeout` (default 30 s, stage
-`timeout` if nothing was sent yet). Credentials are written straight to the TCP connection: they never become
+`timeout` if nothing was sent yet). The script is also **disarmed by the user**: any session TX after the
+password was sent, or TX other than a bare CR/LF before it, ends it, so credentials are never typed into a
+prompt of another system reached from this session (nested telnet, `enable`). Credentials are written straight to the TCP connection: they never become
 TX frames, so they are not in the ring, the log or any event; the endpoint's copy of the password is zeroed
 after sending and on close. Progress is reported as `EvLogin` session events (`data.stage`:
 `username_sent`, `password_sent`, `failed`, `timeout`), without values. Prompt regexes (Go RE2, matched at the

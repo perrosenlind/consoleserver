@@ -39,7 +39,7 @@ not settle the rest of the broker's state:
 3. **Agent restart.**
    - The agent ring is lost, and agent per-port `seq` may restart from 1. Each agent stream begins with
      the agent's `instance_id` (a random value per agent process start). When the broker sees a new
-     `instance_id`, it knows the agent seq space was reset. It re-attaches at the new live head and records
+     `instance_id`, it knows the agent seq space was reset. It re-attaches from the tail of the new ring (output the new agent already read is delivered) and records
      one session `gap` event with `Data{reason: agent_restarted}`. The count is unknown, as described in
      doc 10 §9.2. *(Implemented: the per-stream `instance_id` is the agent's `X-CSD-Ring-Epoch` header; the
      broker cursor is `{epoch, seq}`.)*

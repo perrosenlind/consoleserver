@@ -229,8 +229,12 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 	sink := &eventSink{ch: make(chan contracts.Event, 256), st: st, log: log}
 	wg.Go(func() { sink.run(bg) })
 
+	holdKey, err := policy.LoadOrCreateKey(filepath.Join(s.StateDir, "run", "broker", "approval-hold.key"))
+	if err != nil {
+		log.Warn("approval hold key unavailable; holds restored after a restart need re-approval", "err", err)
+	}
 	var mgr *session.Manager
-	pol := policy.New(policy.Config{DB: database, Vendors: reg, Events: sink, Logger: log,
+	pol := policy.New(policy.Config{DB: database, Vendors: reg, Events: sink, Logger: log, ApprovalHoldKey: holdKey,
 		Session: func(id string) (policy.SessionRef, bool) {
 			sess, err := mgr.GetSession(context.Background(), id)
 			return policy.SessionRef{Kind: sess.Kind, Target: sess.Target}, err == nil

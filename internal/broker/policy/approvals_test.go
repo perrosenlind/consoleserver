@@ -2,7 +2,12 @@ package policy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,13 +38,15 @@ func (r *recSink) has(typ, id string) bool {
 
 func newPolicy(t *testing.T, d *db.DB, sink risk.EventSink) *Policy {
 	t.Helper()
-	p := New(Config{DB: d, Logger: quiet(), Events: sink})
+	p := New(Config{DB: d, Logger: quiet(), Events: sink, ApprovalHoldKey: testHoldKey})
 	t.Cleanup(p.Close)
 	if _, err := p.Reload(ctxb); err != nil {
 		t.Fatal(err)
 	}
 	return p
 }
+
+var testHoldKey = []byte("0123456789abcdef0123456789abcdef")
 
 func serialInfo() session.SessionInfo {
 	return session.SessionInfo{ID: "s1", Kind: contracts.KindSerial, Target: "a1", AdapterID: "a1", TXMode: contracts.TXShared}
@@ -291,12 +298,12 @@ func TestApprovalStorePersistFailure(t *testing.T) {
 func TestRestoredGrantExpires(t *testing.T) {
 	d := openDB(t)
 	c := &clk{t: time.Now()}
-	s := NewApprovalStore(ApprovalStoreConfig{DB: d, Clock: c.now, Logger: quiet()})
+	s := NewApprovalStore(ApprovalStoreConfig{DB: d, Clock: c.now, Logger: quiet(), HoldKey: testHoldKey})
 	a, _ := s.Create(ctxb, contracts.Approval{Source: contracts.SourceMCP})
 	req := contracts.TXRequest{Data: []byte("debug all\r"), Principal: mcp("m")}
 	s.recordHold(a.ID, "s1", req)
 	s.recordHold("unknown", "s1", req)
-	s2 := NewApprovalStore(ApprovalStoreConfig{DB: d, Clock: c.now, Logger: quiet()})
+	s2 := NewApprovalStore(ApprovalStoreConfig{DB: d, Clock: c.now, Logger: quiet(), HoldKey: testHoldKey})
 	if _, err := s2.Load(ctxb); err != nil {
 		t.Fatal(err)
 	}
@@ -307,5 +314,63 @@ func TestRestoredGrantExpires(t *testing.T) {
 	c.add(risk.DefaultGrantTTL + time.Second)
 	if _, _, ok := s2.checkRestored("s1", req); ok {
 		t.Fatal("expired grant must not allow")
+	}
+}
+
+// Regression: persisted holds must not let the DB reveal (or allow offline
+// guessing of) secrets in the held line: no raw bytes and no unkeyed hash.
+func TestPersistedHoldRevealsNoSecret(t *testing.T) {
+	d := openDB(t)
+	doc(t, d, db.TableRiskRules, "approve users", contracts.RiskRule{Pattern: `^\s*username`, Scope: "global", Action: contracts.RiskApproval}, true)
+	p := newPolicy(t, d, nil)
+	line := "username admin secret Hunter2-CANARY\r"
+	if dd := checkTX(t, p, line, mcp("m1")); dd.Action != session.NeedsApproval {
+		t.Fatalf("%+v", dd)
+	}
+	sum := sha256.Sum256([]byte(line))
+	page, _ := d.MustDocs(db.TableApprovals).List(ctxb, db.DocListOptions{})
+	if len(page.Items) != 1 {
+		t.Fatal(len(page.Items))
+	}
+	body := string(page.Items[0].Body)
+	if strings.Contains(body, "Hunter2-CANARY") || strings.Contains(body, hex.EncodeToString(sum[:])) || !strings.Contains(body, "data_hmac") {
+		t.Fatalf("approval row leaks the held line: %s", body)
+	}
+	// Without the key (lost/new key after restart) the hold never matches:
+	// the identical resend needs a new approval (fail safe).
+	s2 := NewApprovalStore(ApprovalStoreConfig{DB: d, Logger: quiet()})
+	if _, err := s2.Load(ctxb); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := s2.checkRestored("s1", contracts.TXRequest{Data: []byte(line), Principal: mcp("m1")}); !ok {
+		t.Fatal("pending hold still applies by client")
+	}
+	id := page.Items[0].Name
+	_, _ = s2.Approve(ctxb, id, "ops")
+	if _, allow, _ := s2.checkRestored("s1", contracts.TXRequest{Data: []byte(line), Principal: mcp("m1")}); allow {
+		t.Fatal("a different key must not match the grant")
+	}
+}
+
+func TestLoadOrCreateKey(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "run", "broker", "k.key")
+	k1, err := LoadOrCreateKey(p)
+	if err != nil || len(k1) != 32 {
+		t.Fatal(k1, err)
+	}
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+		t.Fatal(st.Mode())
+	}
+	k2, err := LoadOrCreateKey(p)
+	if err != nil || string(k1) != string(k2) {
+		t.Fatal("key not stable")
+	}
+	_ = os.WriteFile(p, []byte("short"), 0o600)
+	if _, err := LoadOrCreateKey(p); err == nil {
+		t.Fatal("malformed key accepted")
+	}
+	if _, err := LoadOrCreateKey(filepath.Join(p, "sub")); err == nil {
+		t.Fatal("unreadable path")
 	}
 }

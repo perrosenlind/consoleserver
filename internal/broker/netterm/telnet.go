@@ -351,7 +351,7 @@ func (t *Telnet) runLogin(data []byte, sink backend.Sink) error {
 	}
 	t.mu.Unlock()
 	if len(send) > 0 {
-		err := t.Write(context.Background(), send)
+		err := t.writeData(send)
 		for i := range send {
 			send[i] = 0
 		}
@@ -374,7 +374,23 @@ func (t *Telnet) isClosed() bool {
 
 // Write sends TX bytes, IAC-escaped; a CR not followed by LF becomes CR NUL
 // unless BINARY was negotiated for our side.
+//
+// Session TX disarms a pending scripted login once the user drives the
+// session (any TX after the password was sent, or TX other than bare
+// CR/LF before it), so credentials are never typed into a prompt of a
+// system the user reached from this one (e.g. a nested telnet).
 func (t *Telnet) Write(_ context.Context, p []byte) error {
+	t.mu.Lock()
+	if st := t.login; st != nil && st.userDriving(p) {
+		st.finish()
+		t.login = nil
+	}
+	t.mu.Unlock()
+	return t.writeData(p)
+}
+
+// writeData IAC-escapes and writes p (also used for login credentials).
+func (t *Telnet) writeData(p []byte) error {
 	t.mu.Lock()
 	binaryOut := t.us[optBinary]
 	t.mu.Unlock()
