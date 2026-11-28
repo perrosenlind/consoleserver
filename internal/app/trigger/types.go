@@ -110,7 +110,7 @@ type Stats struct {
 	Fired      uint64    `json:"fired"`
 	Suppressed uint64    `json:"suppressed"`
 	ActionErrs uint64    `json:"action_errors"`
-	LastFired  time.Time `json:"last_fired,omitempty"`
+	LastFired  time.Time `json:"last_fired,omitzero"`
 }
 
 // TriggerView is a trigger with its stats (API representation).

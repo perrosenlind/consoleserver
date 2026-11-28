@@ -42,6 +42,22 @@ type PortStream interface {
 	Close() error
 }
 
+// EpochStream is optionally implemented by a PortStream that knows the
+// agent ring epoch (the agent's X-CSD-Ring-Epoch stream header): a random id
+// per agent ring instance. A different epoch than the one a cursor was taken
+// in means the agent restarted and its seqs were reset.
+type EpochStream interface {
+	Epoch() string
+}
+
+// StreamEpoch returns the stream's ring epoch, or "" when unknown.
+func StreamEpoch(st PortStream) string {
+	if e, ok := st.(EpochStream); ok {
+		return e.Epoch()
+	}
+	return ""
+}
+
 // Sink receives upstream output for a session. Implementations must not block
 // for long (the session appends into its ring).
 type Sink interface {

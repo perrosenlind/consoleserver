@@ -151,12 +151,17 @@ export class TerminalPlusApi {
     return this.api.get<HighlightRuleSet>(`/vendors/${enc(vendor)}/highlight`, { signal }).then((r) => ({ vendor: r?.vendor ?? vendor, rules: r?.rules ?? [] }));
   }
 
+  /** GET /cli/search → Page<SearchResult> (a bare array is accepted too). */
   cliSearch(q: { q: string; vendor?: string; platform?: string; limit?: number }, signal?: AbortSignal): Promise<CliSearchHit[]> {
-    return this.api.get<CliSearchHit[] | null>('/cli/search', { query: q, signal }).then((r) => r ?? []);
+    return this.api.get<CliSearchHit[] | { items?: CliSearchHit[] } | null>('/cli/search', { query: q, signal }).then(pageItems);
   }
 
-  cliComplete(q: { vendor?: string; platform?: string; line: string }, signal?: AbortSignal): Promise<CliCompletion[]> {
-    return this.api.get<CliCompletion[] | null>('/cli/complete', { query: q, signal }).then((r) => r ?? []);
+  /** POST /cli/complete {line, vendor?, platform?, session_id?, cursor?} → Page<Suggestion>. */
+  cliComplete(q: { vendor?: string; platform?: string; line: string; session_id?: string; cursor?: number }, signal?: AbortSignal): Promise<CliCompletion[]> {
+    const body: Record<string, unknown> = { line: q.line };
+    for (const k of ['vendor', 'platform', 'session_id'] as const) if (q[k]) body[k] = q[k];
+    if (typeof q.cursor === 'number') body.cursor = q.cursor;
+    return this.api.post<CliCompletion[] | { items?: CliCompletion[] } | null>('/cli/complete', body, { signal }).then(pageItems);
   }
 
   sessionVendor(sessionId: string, signal?: AbortSignal): Promise<SessionVendor> {
@@ -177,13 +182,20 @@ export class TerminalPlusApi {
       .then((r) => ({ frames: r?.frames ?? [], next_ms: r?.next_ms, done: !!r?.done }));
   }
 
+  /** Download URL; downloads cannot set headers, so the client attribution travels as query parameters. */
   exportUrl(sessionId: string, q: ExportQuery): string {
-    return this.api.url(`/sessions/${enc(sessionId)}/log`, { ...q });
+    return this.api.url(`/sessions/${enc(sessionId)}/log`, { ...q, client: 'web', client_id: this.api.clientId });
   }
 
   listBookmarks(sessionId: string): Promise<Bookmark[]> {
     return this.api.listAll<Bookmark>(`/sessions/${enc(sessionId)}/bookmarks`);
   }
+}
+
+function pageItems<T>(r: T[] | { items?: T[] } | null | undefined): T[] {
+  if (!r) return [];
+  if (Array.isArray(r)) return r;
+  return Array.isArray(r.items) ? r.items : [];
 }
 
 const RISK_ORDER: Record<string, number> = { none: 0, info: 1, low: 2, medium: 3, high: 4, critical: 5, destructive: 5 };

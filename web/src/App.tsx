@@ -61,7 +61,7 @@ function Sidebar() {
         <span>csd</span>
         <span class="muted small">{systemInfo.value?.hostname ?? ''}</span>
       </div>
-      {sections.map(([sec, title]) => (
+      {sections.filter(([sec]) => VIEWS.some((v) => v.section === sec)).map(([sec, title]) => (
         <div class="nav-sec">
           <div class="nav-title">{title}</div>
           {VIEWS.filter((v) => v.section === sec).map((v) => (
@@ -152,12 +152,10 @@ function MainView() {
       return <EventsView />;
     case 'usb':
       return <UsbView />;
-    case 'health':
-      return <HealthView />;
     default: {
       const v = viewById(id);
       // key: an alias with props (approvals → policy, approvals tab) remounts the page.
-      if (v?.feature) return <FeatureView key={id} view={v} props={VIEW_PROPS[id]} fallback={v.id === 'settings' ? <SettingsView /> : undefined} />;
+      if (v?.feature) return <FeatureView key={id} view={v} props={VIEW_PROPS[id]} fallback={v.id === 'settings' ? <SettingsView /> : id === 'health' ? <HealthView /> : undefined} />;
       return v ? <Placeholder view={v} /> : <Placeholder view={{ id, label: id, icon: 'info', section: 'later' }} />;
     }
   }

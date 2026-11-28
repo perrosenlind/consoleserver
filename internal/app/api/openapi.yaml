@@ -735,6 +735,9 @@ components:
         cols: { type: integer }
         rows: { type: integer }
         head_seq: { type: integer, description: Newest seq in the session ring }
+        settings:
+          allOf: [{ $ref: "#/components/schemas/SerialSettings" }]
+          description: Live serial settings of a serial session (absent when unknown)
         lines:
           type: object
           description: Current modem lines of a serial session (absent when unknown)

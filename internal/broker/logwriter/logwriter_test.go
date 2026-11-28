@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 var base = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
@@ -250,7 +251,7 @@ func TestOverflowNeverBlocks(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("Offer blocked on a stalled writer")
 	}
 	if w.Dropped() == 0 || overflowCalls.Load() != 1 || lastDropped.Load() != 1 {
@@ -294,7 +295,7 @@ func TestOpenFailureAndFlushTicker(t *testing.T) {
 	w.Offer(rxf(0, "lost")) // open fails, record skipped
 	w.Offer(rxf(time.Second, "kept"))
 	// ticker flush makes data visible without Close.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	for {
 		var n int
 		Read(dir, "adp1", "s1", time.Time{}, time.Time{}, func(Record) error { n++; return nil })
@@ -437,10 +438,11 @@ func TestBadEventPayloadAndDirs(t *testing.T) {
 	dir := t.TempDir()
 	p := Path(dir, "k", "s", base)
 	os.MkdirAll(filepath.Dir(p), 0o750)
-	rec := encodeRecord(nil, contracts.Frame{TS: ts(0), Dir: contracts.DirEvent})
+	// CSL1 (no CRC): an invalid JSON event payload still yields a record.
+	rec := encodeRecordV1(nil, contracts.Frame{TS: ts(0), Dir: contracts.DirEvent})
 	// Replace JSON payload "{...}" with invalid bytes of same length.
 	rec[len(rec)-1] = '!'
-	os.WriteFile(p, append([]byte(Magic), rec...), 0o640)
+	os.WriteFile(p, append([]byte(MagicV1), rec...), 0o640)
 	os.MkdirAll(filepath.Join(dir, "k", "not-a-date"), 0o750)
 	os.WriteFile(filepath.Join(dir, "k", "file"), nil, 0o640)
 	recs := readAll(t, dir, "k", "s", time.Time{}, time.Time{})
@@ -451,9 +453,13 @@ func TestBadEventPayloadAndDirs(t *testing.T) {
 		t.Fatal("dirByte default")
 	}
 	long := strings.Repeat("s", 300)
-	r := encodeRecord(nil, contracts.Frame{Dir: contracts.DirTX, Source: contracts.Source(long), Client: strings.Repeat("c", 70000)})
+	r := encodeRecordV1(nil, contracts.Frame{Dir: contracts.DirTX, Source: contracts.Source(long), Client: strings.Repeat("c", 70000)})
 	if len(r) != 10+255+2+0xFFFF+4 {
 		t.Fatalf("truncation %d", len(r))
+	}
+	r = encodeRecord(nil, contracts.Frame{Dir: contracts.DirTX, Source: contracts.Source(long), Client: strings.Repeat("c", 70000)})
+	if len(r) != v2HeaderLen+8+8+1+1+255+2+0xFFFF+4 {
+		t.Fatalf("v2 truncation %d", len(r))
 	}
 }
 

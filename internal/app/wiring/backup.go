@@ -50,7 +50,14 @@ type docSection struct {
 	table string
 	repo  *db.DocRepo
 	d     *db.DB
+	// after runs once a non-dry-run import of this section succeeded
+	// (policy tables: rebuild the engine and reload the broker).
+	after func(ctx context.Context)
 }
+
+// policyTables are reloaded live after a restore; other sections take
+// effect at the next start.
+var policyTables = map[string]bool{db.TableRiskRules: true, db.TableRedactionRules: true, db.TableMaintenanceWindows: true}
 
 // derived reports rows the app materializes itself (vendor/plugin risk
 // rules): they are neither exported nor imported.
@@ -172,8 +179,10 @@ func (s docSection) Import(ctx context.Context, data json.RawMessage, mode backu
 		}
 	}
 	if mode != backup.ModeReplace {
+		s.done(ctx)
 		return nil
 	}
+	defer s.done(ctx)
 	docs, err := s.all(ctx)
 	if err != nil {
 		return err
@@ -186,6 +195,12 @@ func (s docSection) Import(ctx context.Context, data json.RawMessage, mode backu
 		}
 	}
 	return nil
+}
+
+func (s docSection) done(ctx context.Context) {
+	if s.after != nil {
+		s.after(ctx)
+	}
 }
 
 // upsert writes a row with a preserved id. Update first, so the db layer's
@@ -291,15 +306,20 @@ func (bestEffortTx) Begin(ctx context.Context) (context.Context, backup.Tx, erro
 func (bestEffortTx) Commit() error   { return nil }
 func (bestEffortTx) Rollback() error { return nil }
 
-// newBackupRegistry registers the DB-backed sections.
-func newBackupRegistry(d *db.DB) (*backup.Registry, error) {
+// newBackupRegistry registers the DB-backed sections. policyChanged (may
+// be nil) runs after a restore touched a policy table.
+func newBackupRegistry(d *db.DB, policyChanged func(ctx context.Context)) (*backup.Registry, error) {
 	reg := backup.NewRegistry()
 	for name, table := range docSectionTables {
 		repo, err := d.Docs(table)
 		if err != nil {
 			return nil, err
 		}
-		if err := reg.Register(docSection{name: name, table: table, repo: repo, d: d}); err != nil {
+		sec := docSection{name: name, table: table, repo: repo, d: d}
+		if policyTables[table] {
+			sec.after = policyChanged
+		}
+		if err := reg.Register(sec); err != nil {
 			return nil, err
 		}
 	}

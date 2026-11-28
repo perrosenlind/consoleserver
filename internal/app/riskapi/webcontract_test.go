@@ -44,10 +44,14 @@ func TestRiskRuleViewShape(t *testing.T) {
 	if e.do("GET", "/api/v1/risk-rules/"+act.ID, nil, &got); got.Pattern != `action:config\.apply` {
 		t.Fatalf("get %+v", got)
 	}
-	// stored row keeps the bare pattern
+	// the stored row decodes as an action rule the way the broker reads
+	// it (contracts.RiskRule + risk.RuleFromContract, no kind field)
 	d, _ := e.s.rules.Get(context.Background(), act.ID)
-	var rr risk.Rule
-	if err := json.Unmarshal(d.Body, &rr); err != nil || rr.Pattern != `config\.apply` || rr.Kind != risk.MatchAction {
+	var cr contracts.RiskRule
+	if err := json.Unmarshal(d.Body, &cr); err != nil {
+		t.Fatal(err)
+	}
+	if rr := risk.RuleFromContract(cr); rr.Pattern != `config\.apply` || rr.Kind != risk.MatchAction {
 		t.Fatalf("row %s", d.Body)
 	}
 	// PATCH name only keeps the action kind

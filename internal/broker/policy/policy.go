@@ -72,6 +72,9 @@ type Config struct {
 	Events risk.EventSink
 	Logger *slog.Logger
 	Now    func() time.Time
+	// ApprovalHoldKey keys the HMAC of persisted held requests (see
+	// ApprovalStoreConfig.HoldKey); keep it outside the DB.
+	ApprovalHoldKey []byte
 }
 
 // Summary describes a loaded policy.
@@ -94,9 +97,10 @@ type Policy struct {
 	cfg       Config
 	log       *slog.Logger
 	engine    *risk.Engine
-	approvals *risk.MemStore
+	approvals *ApprovalStore
 	filter    *risk.TXFilter
-	redactor  *redact.Redactor
+	redactor  *redact.Redactor // log copy (used by the log writers)
+	view      *redact.Redactor // ring copy: replay and live fan-out (separate state)
 	loaded    atomic.Bool
 
 	mu      sync.Mutex
@@ -114,8 +118,9 @@ func New(cfg Config) *Policy {
 	}
 	p := &Policy{cfg: cfg, log: cfg.Logger.With("component", "broker.policy"), targets: map[string]cachedTarget{}}
 	p.engine, _ = risk.NewEngine(risk.Policy{}, cfg.Now)
-	p.approvals = risk.NewMemStore(risk.MemConfig{Clock: cfg.Now, Events: cfg.Events})
+	p.approvals = NewApprovalStore(ApprovalStoreConfig{DB: cfg.DB, Clock: cfg.Now, Events: cfg.Events, Logger: p.log, HoldKey: cfg.ApprovalHoldKey})
 	p.redactor = redact.NewRedactor(redact.Config{Resolve: p.redactTarget})
+	p.view = redact.NewRedactor(redact.Config{Resolve: p.redactTarget})
 	p.filter = risk.NewTXFilter(risk.FilterConfig{
 		Engine: p.engine, Store: p.approvals, Resolve: p.resolveRisk, Events: cfg.Events,
 		RedactCommand: func(cmd string, t risk.Target) string {
@@ -129,12 +134,22 @@ func New(cfg Config) *Policy {
 // Close releases the filter subscription.
 func (p *Policy) Close() { p.filter.Close() }
 
+// LoadApprovals restores persisted approvals after a broker restart (see
+// approvals.go). Call once at start, before serving.
+func (p *Policy) LoadApprovals(ctx context.Context) (int, error) { return p.approvals.Load(ctx) }
+
 // Approvals returns the approval queue.
 func (p *Policy) Approvals() risk.Store { return p.approvals }
 
 // Redactor returns the log redactor (logwriter.Redactor with ObserveRX and
 // Flush).
 func (p *Policy) Redactor() *redact.Redactor { return p.redactor }
+
+// ViewRedactor returns the redactor for the session ring copy of TX
+// (session.Config.TXView). It uses the same rules as Redactor but keeps its
+// own per-session line state, because the log writer feeds Redactor with
+// the same bytes.
+func (p *Policy) ViewRedactor() *redact.Redactor { return p.view }
 
 // Summary returns the last loaded policy summary.
 func (p *Policy) Summary() Summary {
@@ -156,6 +171,7 @@ func (p *Policy) ObserveRX(sessionID string, data []byte) { p.filter.ObserveRX(s
 func (p *Policy) Forget(sessionID string) {
 	p.filter.Forget(sessionID)
 	p.redactor.Forget(sessionID)
+	p.view.Forget(sessionID)
 	p.mu.Lock()
 	delete(p.targets, sessionID)
 	p.mu.Unlock()
@@ -236,6 +252,7 @@ func (p *Policy) Reload(ctx context.Context) (Summary, error) {
 		return p.Summary(), err
 	}
 	p.redactor.SetRules(rs)
+	p.view.SetRules(rs)
 
 	p.mu.Lock()
 	p.summary = Summary{Version: p.summary.Version + 1, LoadedAt: p.cfg.Now(), RiskRules: len(good), RedactionRules: rs.Len(),
@@ -375,11 +392,27 @@ func (p *Policy) Check(ctx context.Context, si session.SessionInfo, req contract
 		e := contracts.Errf(contracts.ErrUnavailable, "policy not loaded")
 		return session.Decision{Action: session.Block, Reason: e.Message, RuleID: "builtin.policy-not-loaded", Err: e}, nil
 	}
+	interactive := risk.DefaultInteractive(req.Principal.Source)
+	if !interactive {
+		// Holds of approvals restored after a broker restart (the filter
+		// only knows approvals created by this process).
+		if id, allow, ok := p.approvals.checkRestored(si.ID, req); ok {
+			if allow {
+				return session.Decision{Action: session.Allow, ApprovalID: id, Reason: "approved (" + id + ")"}, nil
+			}
+			rd := risk.Decision{Verdict: risk.Block, ApprovalID: id, Reason: "approval " + id + " pending for this client"}
+			ce, _ := rd.Err().(*contracts.Error)
+			return session.Decision{Action: session.Block, ApprovalID: id, Reason: rd.Reason, Err: ce}, nil
+		}
+	}
 	target := si.Target
 	if si.Kind == contracts.KindSerial && si.AdapterID != "" {
 		target = si.AdapterID
 	}
 	d, err := p.filter.Check(ctx, contracts.Session{ID: si.ID, Kind: si.Kind, Target: target, TXMode: si.TXMode, TXOwner: si.TXOwner}, req)
+	if d.Verdict == risk.NeedsApproval && d.ApprovalID != "" && !interactive {
+		p.approvals.recordHold(d.ApprovalID, si.ID, req)
+	}
 	var ce *contracts.Error
 	if err != nil && !errors.As(err, &ce) {
 		return session.Decision{}, err

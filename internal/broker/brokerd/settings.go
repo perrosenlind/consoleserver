@@ -68,7 +68,11 @@ type Ext struct {
 	KnownHosts   string    `yaml:"known_hosts"`
 	MaxSessions  int       `yaml:"max_sessions"`
 	SerialOverIP []SOLSpec `yaml:"serial_over_ip"`
-	TLS          struct {
+	// LogSyncInterval is how often session logs are fsynced while being
+	// written ("5s" default; "off" = only on segment close). Shorter loses
+	// less on power failure but wears the SD card more.
+	LogSyncInterval string `yaml:"log_sync_interval"`
+	TLS             struct {
 		Cert string `yaml:"cert"`
 		Key  string `yaml:"key"`
 		CA   string `yaml:"ca"`
@@ -82,6 +86,7 @@ type Settings struct {
 	StateDir, Listen, AgentURL, LogLevel, KnownHosts string
 	RingBytes, MaxSessions                           int
 	LockTTL                                          time.Duration
+	LogSync                                          time.Duration // 0 default, <0 only on close
 	SOL                                              []SOLSpec
 	InsecureDev                                      bool
 	TLSCert, TLSKey, TLSCA                           string
@@ -198,6 +203,17 @@ func Parse(args []string, stderr io.Writer) (*Settings, error) {
 		s.MaxSessions = maxSessions
 	}
 	s.SOL = append(s.SOL, sols...)
+	switch v := strings.TrimSpace(ext.LogSyncInterval); v {
+	case "":
+	case "off":
+		s.LogSync = -1
+	default:
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("broker.log_sync_interval: invalid duration %q", v)
+		}
+		s.LogSync = d
+	}
 	if s.KnownHosts == "" {
 		// <state>/db is writable by the broker user (the state root is not).
 		s.KnownHosts = filepath.Join(s.StateDir, "db", "known_hosts")

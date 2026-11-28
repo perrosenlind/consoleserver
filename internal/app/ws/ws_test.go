@@ -360,23 +360,40 @@ func TestSlowClientDropsWithGap(t *testing.T) {
 	})
 	mu.Lock()
 	defer mu.Unlock()
+	// If the writer goroutine frees a queue slot mid-stream, the bridge
+	// legitimately reports drops in more than one gap event; account for all.
 	var gap *ServerMsg
-	var delivered uint64
+	var delivered, lost uint64
+	seen := map[uint64]bool{}
 	for i := range written {
 		if written[i].T == "ev" {
 			gap = &written[i]
+			if gap.Ev != nil {
+				lost += gap.Ev.Count
+			}
 		} else {
 			delivered++
+			seen[written[i].Seq] = true
+		}
+	}
+	// The gap reports the seq of the last dropped frame. Which frame that is
+	// depends on when the writer goroutine first takes from the queue (it may
+	// free a slot just before frame n arrives), so derive it from what was
+	// actually delivered instead of assuming frame n was dropped.
+	var lastDropped uint64
+	for s := uint64(1); s <= n; s++ {
+		if !seen[s] {
+			lastDropped = s
 		}
 	}
 	if gap == nil || gap.Ev.Type != contracts.EvGap || gap.Ev.Message != "websocket client too slow" {
 		t.Fatalf("no gap event in %d messages", len(written))
 	}
-	if delivered+gap.Ev.Count != n+1 {
-		t.Fatalf("delivered %d + lost %d != %d", delivered, gap.Ev.Count, n+1)
+	if delivered+lost != n+1 {
+		t.Fatalf("delivered %d + lost %d != %d", delivered, lost, n+1)
 	}
-	if gap.Seq != n {
-		t.Fatalf("gap seq %d", gap.Seq)
+	if lastDropped == 0 || gap.Seq != lastDropped {
+		t.Fatalf("gap seq %d, last dropped frame %d", gap.Seq, lastDropped)
 	}
 }
 

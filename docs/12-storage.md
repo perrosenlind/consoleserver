@@ -150,7 +150,7 @@ Rules:
 
 | Measure | Detail |
 |---|---|
-| Log write coalescing | The log writer flushes every 1 s or 64 KiB, whichever comes first (`DefaultFlushInterval`, `DefaultFlushBytes`). **There is no `fsync`**: data is flushed to the OS page cache only, so a power cut can lose the last seconds (the reader tolerates a torn tail, §4.2). |
+| Log write coalescing | Flush every 1 s or 64 KiB, whichever comes first (01 §11). One `write(2)` per flush per segment. `fsync` at segment close and every `broker.log_sync_interval` (default 5 s) while unsynced data exists (§4.2). |
 | Segment preallocation | None. Append-only, so there is no rewrite amplification. `.idx` entries are appended. |
 | SQLite | `journal_mode=WAL` and `synchronous=NORMAL` (`internal/db`). The other designed pragmas (`wal_autocheckpoint`, `journal_size_limit`, `cache_size`) are not set. No per-frame or per-packet rows. |
 | Mount options | `noatime` for usb/ssd mounts by the agent. For the local root filesystem the installer does nothing. |
@@ -167,49 +167,82 @@ document described a richer format (file header, `seq`, CRC, size rotation); tha
 
 ### 4.1 File naming and rotation
 
-`logs/<log-key>/<YYYY-MM-DD>/<session-id>.csl`, with a sparse `<session-id>.idx` next to it, where:
-- `<log-key>` is `Session.log_key` (ADR-015): an adapter ULID, `ssh-<profile-id>`, `telnet-<profile-id>`,
-  `shell-local`, or `adhoc-<kind>-<hash12>`. `/`, `\` and NUL in the key or session id are replaced by `_`;
-- the date is the **UTC** date of the record's timestamp;
-- there is **one file per session per UTC day**. A new file starts at UTC midnight (the writer rolls to the next
-  day's file when a record's day differs). There is no size-based rotation and no `.<n>` suffix, and a broker
-  restart does **not** start a new file;
-- files are opened with `O_APPEND|O_CREATE`, mode `0640`, directories `0750`. If the day file already exists (for
-  example after a broker restart), the writer **appends** to it and does not write a second magic.
+`logs/<owner-key>/<YYYY-MM-DD>/<session-id>.csl` (+ `<session-id>.idx`), where:
+- `<owner-key>` follows ADR-015: an adapter ULID, `ssh-<profile-id>`, `telnet-<profile-id>`, `shell-local`,
+  or `adhoc-<kind>-<hash12>`;
+- the date is the UTC date of the records in the file; a new file starts at UTC midnight.
 
-`rotate_size` in the retention policy is a configuration value only; the writer does not read it.
+A broker restart on the same UTC day reopens the day's file for the session **after repairing its tail**
+(§4.2): it never appends after a torn record. (Size-based rotation `<session-id>.<n>.csl` is not
+implemented in v1; readers list exactly one file per session and day.)
 
-### 4.2 `.csl` layout (big endian)
+### 4.2 Segment layout (big endian)
+
+Two versions exist; readers accept both, the writer creates **CSL2** files.
 
 ```
-File:   magic "CSL1" (4 bytes), then records until EOF. There is no header struct, version, flags or session id.
-
+CSL2 (current)
+File header:  magic [4]byte "CSL2"
 Record (repeated):
-  ts_ns     i64     unix nanoseconds UTC (contracts.Frame.TS; 0 is replaced by the write time)
-  dir       u8      1 rx, 2 tx, 3 event (anything else is written as 3)
-  src_len   u8      length of source (source is truncated to 255 bytes)
-  source    [src_len]byte    contracts.Source ("WEB", "MCP", ...; empty for rx)
-  cid_len   u16     length of client id (truncated to 65535)
-  client    [cid_len]byte    client id (TX)
-  data_len  u32
-  data      [data_len]byte   rx/tx bytes (TX after redaction) or the JSON SessionEvent (dir 3)
+  sync       u32      0xC5D1A7E2                       resynchronisation marker
+  body_len   u32      length of body (24 .. 16 MiB)
+  crc32c     u32      Castagnoli CRC-32 over body
+  body:
+    ts_ns    i64      contracts.Frame.TS (unix ns UTC)
+    seq      u64      contracts.Frame.Seq (broker session seq; 0 when the frame has none)
+    dir      u8       1 rx, 2 tx, 3 event   (same codes as the broker stream, 02 §4)
+    src_len  u8   + source [src_len]byte   contracts.Source ("WEB","MCP",...; empty for rx)
+    cid_len  u16  + client [cid_len]byte   client id (TX only)
+    data_len u32  + data   [data_len]byte  raw bytes (rx; tx after redaction) or JSON SessionEvent (event)
+
+CSL1 (legacy, written by brokers before 2026-11-28)
+File header:  magic [4]byte "CSL1"
+Record:       ts_ns i64 | dir u8 | src_len u8 + source | cid_len u16 + client | data_len u32 + data
 ```
 
-There is **no `rec_len`, no `seq` and no CRC**. Fixed prefix is 10 bytes (`ts_ns`, `dir`, `src_len`); the sum of the
-variable fields makes the record. `contracts.Frame.Seq` is not stored.
+ADR-004 states the record as `ts_ns, dir, source, len, bytes`. CSL2 is a strict superset that adds `seq`
+(which `contracts.Frame` already carries) and the framing/integrity fields `sync`, `body_len`, `crc32c`.
 
-The `.idx` file:
+Readers (`logwriter.Read`, `logwriter.DecodeCSL`, `cslseek`):
+- **Truncated tail.** A torn write after power loss leaves a partial last record. Readers stop cleanly at the
+  last complete record (no error, no gap).
+- **Corruption inside a CSL2 file.** A record whose sync word, length or CRC does not check out is skipped:
+  the reader scans forward byte by byte for the next sync word whose record verifies, and reports the
+  skipped range as a synthetic `dir=3` record `SessionEvent{type:"gap", data:{reason:"log_corrupt", bytes:N}}`
+  stamped with the next good record's time, so records after the damage are not lost and the loss is
+  explicit (§88 (2), §92). CSL1 has no framing; a corrupt CSL1 record ends the file for readers.
+- **Gaps** in the live stream appear as `dir=3` records with `SessionEvent{type:"gap", count}`, and writer
+  overflow as `SessionEvent{type:"log_overflow", count}`.
+- **Redaction** (§21, ADR-019) is applied before bytes reach the file. Unredacted TX is never on disk.
+
+Writer (`internal/broker/logwriter`):
+- **Reopen repair.** Before appending to an existing file it decodes the tail (from the last index entry
+  that lies inside the file, falling back to the header) and truncates the file to the end of the last good
+  record; index entries at or past that end, and a partial trailing index entry, are dropped. A file whose
+  4-byte header is torn or unknown is renamed to `<file>.corrupt-<unix-ns>` and a fresh CSL2 file starts.
+  An existing CSL1 file of the same day is appended to in CSL1 (one format per file); the next day's file is
+  CSL2.
+- **Durability.** Writes are coalesced (flush every 1 s or 64 KiB). The `.csl` is `fsync`ed every
+  `broker.log_sync_interval` (default `5s`) while it holds unsynced data, and always on close (day rollover,
+  logging stopped, session closed, broker shutdown). `off` syncs only on close. Trade-off: each sync is an
+  SD-card flush, so a shorter interval loses less output on power failure but costs write amplification;
+  5 s bounds the loss to the last few seconds while keeping at most one flush per active session per 5 s.
+- **Exports** (`format=csl`) are always CSL2, whatever the source files were.
+
+### 4.3 Index (`.idx`)
+
+A sparse index for seek, replay (§19), range export (§17) and search pruning. No header; a sequence of
+16-byte big-endian entries:
 
 ```
-No header. Entries of 16 bytes, big endian:
-  ts_ns   i64
-  offset  u64     byte offset in the .csl of the start of a record
+Entry: ts_ns i64 | offset u64   (byte offset of a record start in the .csl; in CSL2 the record's sync word)
 ```
 
-An entry is written for the first record of every opened file (offset 4 for a new file, the current size when
-appending to an existing one) and then whenever the record time has advanced by at least the index interval
-(default 5 s) since the previous entry. There is no "every 1 MiB" rule. The `.idx` is derived data: readers fall
-back to offset 4 (start of records) when it is missing. It is not rebuilt automatically.
+An entry is written for the first record of each opened file and whenever the record time has advanced
+`IndexInterval` (default 5 s) past the previous entry. The `.idx` is derived data: readers fall back to
+scanning from the header when it is missing, and offsets are only used as seek hints (a CSL2 reader
+resynchronises if an offset does not point at a record start). The writer trims entries past a repaired tail
+(§4.2).
 
 Writer behaviour:
 - `Offer` is a non-blocking send into a bounded queue (default 4096 frames). When it is full the frame is dropped

@@ -31,6 +31,18 @@ type ProfileBody struct {
 	Term           string             `json:"term,omitempty"`
 	ConnectTimeout contracts.Duration `json:"connect_timeout,omitempty"`
 	HostKeys       []string           `json:"host_keys,omitempty"` // pinned authorized_keys lines
+	// Telnet scripted login (used when the open request carries
+	// credentials); regexes, "" = netterm defaults.
+	LoginPrompt    string             `json:"login_prompt,omitempty"`
+	PasswordPrompt string             `json:"password_prompt,omitempty"`
+	LoginFailure   string             `json:"login_failure_prompt,omitempty"`
+	LoginTimeout   contracts.Duration `json:"login_timeout,omitempty"`
+}
+
+// telnetLogin holds the scripted-login prompt settings of a target.
+type telnetLogin struct {
+	login, password, failure string
+	timeout                  time.Duration
 }
 
 // resolved is a dial target.
@@ -38,6 +50,7 @@ type resolved struct {
 	profile   netterm.Profile
 	profileID string   // "" = ad-hoc target
 	pinned    []string // pinned host keys
+	login     telnetLogin
 }
 
 // netDialer opens SSH/Telnet endpoints for sessions. Profiles come from
@@ -65,6 +78,14 @@ func (d *netDialer) resolve(ctx context.Context, req contracts.OpenSessionReques
 		}
 		r.profile = netterm.Profile{Host: c.Host, Port: c.Port, LocalAddr: c.BindAddress, Term: c.Options["term"]}
 		r.pinned = c.HostKeys
+		r.login = telnetLogin{login: c.Options["login_prompt"], password: c.Options["password_prompt"], failure: c.Options["login_failure_prompt"]}
+		if v := c.Options["login_timeout"]; v != "" {
+			to, err := time.ParseDuration(v)
+			if err != nil || to < 0 {
+				return r, contracts.Errf(contracts.ErrInvalid, "connection.options.login_timeout: invalid duration")
+			}
+			r.login.timeout = to
+		}
 		if req.Credentials != nil {
 			r.profile.Username = req.Credentials.Username
 		}
@@ -86,6 +107,7 @@ func (d *netDialer) resolve(ctx context.Context, req contracts.OpenSessionReques
 		r.profile = netterm.Profile{Host: b.Host, Port: b.Port, Username: b.Username, LocalAddr: b.BindAddress, Term: b.Term,
 			ConnectTimeout: time.Duration(b.ConnectTimeout)}
 		r.profileID, r.pinned = doc.ID, b.HostKeys
+		r.login = telnetLogin{login: b.LoginPrompt, password: b.PasswordPrompt, failure: b.LoginFailure, timeout: time.Duration(b.LoginTimeout)}
 		return r, nil
 	}
 	p, err := netterm.ParseTarget(req.Kind, req.Target)
@@ -122,7 +144,19 @@ func (d *netDialer) Dial(ctx context.Context, req contracts.OpenSessionRequest) 
 		return nil, err
 	}
 	if req.Kind == contracts.KindTelnet {
-		return netterm.DialTelnet(ctx, netterm.TelnetOptions{Profile: r.profile, Cols: req.Cols, Rows: req.Rows, Logger: d.log, Dial: d.dial})
+		o := netterm.TelnetOptions{Profile: r.profile, Cols: req.Cols, Rows: req.Rows, Logger: d.log, Dial: d.dial}
+		if c := req.Credentials; c != nil && (c.Username != "" || len(c.Password) > 0) {
+			lp, pp, fp, err := netterm.CompileLoginPrompts(r.login.login, r.login.password, r.login.failure)
+			if err != nil {
+				return nil, err
+			}
+			user := c.Username
+			if user == "" {
+				user = r.profile.Username
+			}
+			o.Login = &netterm.TelnetLogin{Username: user, Password: c.Password, LoginPrompt: lp, PasswordPrompt: pp, FailurePrompt: fp, Timeout: r.login.timeout}
+		}
+		return netterm.DialTelnet(ctx, o)
 	}
 	hk := d.hostKeys
 	if len(r.pinned) > 0 {

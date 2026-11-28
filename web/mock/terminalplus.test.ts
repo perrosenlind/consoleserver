@@ -19,8 +19,8 @@ describe('terminal-plus mock', () => {
     expect(search('bgp neighbors', 'cisco', 'ios').map((h) => h.command.id)).toEqual(['ios-bgp']);
     expect(complete('fortinet', 'get sys')).toEqual([{ text: 'system', start: 4, complete: true }]);
     expect(complete('fortinet', 'diagnose sniffer packet ')[0]).toMatchObject({ text: '<interface>', param: true });
-    expect(m.handle('GET', '/cli/search', q('q=bgp&vendor=fortinet&limit=1'))?.body).toHaveLength(1);
-    expect(m.handle('GET', '/cli/complete', q('line=ex'))?.body).toHaveLength(1);
+    expect((m.handle('GET', '/cli/search', q('q=bgp&vendor=fortinet&limit=1'))?.body as { items: unknown[] }).items).toHaveLength(1);
+    expect((m.handle('POST', '/cli/complete', q(), { line: 'ex' })?.body as { items: unknown[] }).items).toHaveLength(1);
     expect(m.handle('GET', '/sessions/s1/vendor', q())?.body).toMatchObject({ vendor: 'fortinet' });
   });
 

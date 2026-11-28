@@ -195,7 +195,7 @@ func decodeFrom(ctx context.Context, path string, off int64, fn func(logwriter.R
 	}
 	defer f.Close()
 	var magic [4]byte
-	if _, err := io.ReadFull(f, magic[:]); err != nil || string(magic[:]) != logwriter.Magic {
+	if _, err := io.ReadFull(f, magic[:]); err != nil || !logwriter.ValidMagic(magic[:]) {
 		return nil // empty or foreign file: nothing to read
 	}
 	st, err := f.Stat()
@@ -205,9 +205,10 @@ func decodeFrom(ctx context.Context, path string, off int64, fn func(logwriter.R
 	if off < int64(len(logwriter.Magic)) || off > st.Size() {
 		off = int64(len(logwriter.Magic))
 	}
-	// Re-prefix the magic so DecodeCSL accepts a mid-file section. The
-	// section is open-ended so records appended while reading are seen.
-	r := io.MultiReader(strings.NewReader(logwriter.Magic), io.NewSectionReader(f, off, 1<<62))
+	// Re-prefix the file's own magic (CSL1 or CSL2) so DecodeCSL accepts a
+	// mid-file section. The section is open-ended so records appended
+	// while reading are seen.
+	r := io.MultiReader(strings.NewReader(string(magic[:])), io.NewSectionReader(f, off, 1<<62))
 	n := 0
 	return logwriter.DecodeCSL(r, func(rec logwriter.Record) error {
 		n++

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 func TestParseTarget(t *testing.T) {
@@ -272,7 +273,7 @@ func TestTelnetSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("Run did not return")
 	}
 	tn.Close(ctx)
@@ -305,7 +306,7 @@ func TestTelnetCancelAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("Run did not return on cancel")
 	}
 	if _, err := DialTelnet(context.Background(), TelnetOptions{}); err == nil {

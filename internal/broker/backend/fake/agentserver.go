@@ -9,6 +9,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/perrosenlind/consoleserver/internal/broker/backend"
 	"github.com/perrosenlind/consoleserver/internal/broker/wire"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
@@ -84,6 +85,9 @@ func NewAgentHandler(b *Backend) http.Handler {
 			return
 		}
 		defer st.Close()
+		if ep := backend.StreamEpoch(st); ep != "" {
+			w.Header().Set(wire.RingEpochHeader, ep)
+		}
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
 			return

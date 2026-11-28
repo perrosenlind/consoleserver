@@ -21,8 +21,7 @@ import (
 type approvalWaiter struct{ st risk.Store }
 
 func (a approvalWaiter) WaitApproval(ctx context.Context, id string) (contracts.ApprovalState, error) {
-	ap, err := a.st.Wait(ctx, id)
-	return ap.State, err
+	return waitApproval(ctx, a.st, id)
 }
 
 // approvalQueue adapts risk.Store to mcptools.ApprovalQueue.

@@ -1,11 +1,17 @@
 // Package logwriter implements the per-session log consumer of ADR-004.
 //
 // Layout: <dir>/<log-key>/<YYYY-MM-DD>/<session-id>.csl plus a sparse
-// <session-id>.idx alongside. The .csl file starts with the magic "CSL1" and
-// then holds length-prefixed big-endian records:
+// <session-id>.idx alongside. New files are CSL2: the magic "CSL2" then
+// framed records with a sync word, length and CRC32C so readers can
+// resynchronise after damage (see format.go and docs/12-storage.md §4.2).
+// Files written by older brokers (CSL1) are still read and, when reopened
+// on the same UTC day, appended to in CSL1.
 //
-//	i64 ts_ns | u8 dir (1 rx, 2 tx, 3 event) | u8 len + source |
-//	u16 len + client | u32 len + bytes   (event bytes: JSON SessionEvent)
+// Reopening an existing file for append (broker restart on the same day)
+// first validates its tail: a torn last record (power loss mid-write) is
+// truncated away, and index entries past the new end are dropped, so new
+// records never follow garbage. The writer fsyncs the .csl every
+// SyncInterval while it has unsynced data and on close.
 //
 // The .idx file is a sequence of 16-byte entries (i64 ts_ns, u64 offset)
 // written for the first record of each opened file and then whenever the
@@ -20,7 +26,6 @@ package logwriter
 import (
 	"bufio"
 	"encoding/binary"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -33,15 +38,15 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
-// Magic is the .csl file header.
-const Magic = "CSL1"
-
 // Defaults.
 const (
 	DefaultIndexInterval = 5 * time.Second
 	DefaultFlushInterval = time.Second
 	DefaultFlushBytes    = 64 << 10
 	DefaultBuffer        = 4096
+	// DefaultSyncInterval bounds data loss on power failure. Every sync is
+	// an SD-card flush: shorter intervals lose less but wear more.
+	DefaultSyncInterval = 5 * time.Second
 )
 
 const idxEntryLen = 16
@@ -84,17 +89,23 @@ type Options struct {
 	FlushInterval time.Duration
 	FlushBytes    int
 	Buffer        int
-	Redactor      Redactor
+	// SyncInterval: fsync the .csl at most this often while data is
+	// unsynced (0: DefaultSyncInterval; negative: only on close).
+	SyncInterval time.Duration
+	Redactor     Redactor
 	// OnOverflow is called from Offer (the producer's goroutine) on the
 	// transition into overflow, with the cumulative dropped count. It must
 	// not block.
 	OnOverflow func(dropped uint64)
 	// OpenFile opens path for appending, creating it and parent directories
 	// as needed. Default: os.OpenFile(O_APPEND|O_CREATE|O_WRONLY, 0640),
-	// directories 0750.
+	// directories 0750. A File implementing Sync() error is fsynced.
 	OpenFile func(path string) (File, error)
-	Now      func() time.Time
-	Logger   *slog.Logger
+	// Repair validates and truncates the tail of an existing .csl/.idx
+	// pair before it is reopened (default RepairTail; tests may stub it).
+	Repair func(cslPath string) (version string, err error)
+	Now    func() time.Time
+	Logger *slog.Logger
 }
 
 type osFile struct{ *os.File }
@@ -145,7 +156,12 @@ type Writer struct {
 	lastIdx int64
 	needIdx bool
 	scratch []byte
+	version string    // format of the open file (MagicV1 or MagicV2)
+	dirty   bool      // unsynced data written
+	synced  time.Time // last fsync
 }
+
+type syncer interface{ Sync() error }
 
 // New starts a Writer. Files are opened lazily on the first record.
 func New(o Options) (*Writer, error) {
@@ -169,6 +185,12 @@ func New(o Options) (*Writer, error) {
 	}
 	if o.OpenFile == nil {
 		o.OpenFile = OpenOSFile
+	}
+	if o.Repair == nil {
+		o.Repair = RepairTail
+	}
+	if o.SyncInterval == 0 {
+		o.SyncInterval = DefaultSyncInterval
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -262,8 +284,28 @@ func (w *Writer) run() {
 			if err := w.flushFiles(); err != nil {
 				w.log.Warn("log flush failed", "err", err)
 			}
+			w.maybeSync(false)
 		}
 	}
+}
+
+// maybeSync fsyncs the .csl if it has unsynced data and SyncInterval passed
+// (or force).
+func (w *Writer) maybeSync(force bool) {
+	if w.csl == nil || !w.dirty {
+		return
+	}
+	if !force && (w.o.SyncInterval < 0 || time.Since(w.synced) < w.o.SyncInterval) {
+		return
+	}
+	if s, ok := w.csl.(syncer); ok {
+		if err := s.Sync(); err != nil {
+			w.log.Warn("log fsync failed", "err", err)
+			return
+		}
+	}
+	w.dirty = false
+	w.synced = time.Now()
 }
 
 func (w *Writer) handle(f contracts.Frame) {
@@ -304,43 +346,6 @@ func (w *Writer) flushRedactor() {
 	}
 }
 
-func dirByte(d contracts.Direction) byte {
-	switch d {
-	case contracts.DirRX:
-		return 1
-	case contracts.DirTX:
-		return 2
-	}
-	return 3
-}
-
-func encodeRecord(dst []byte, f contracts.Frame) []byte {
-	payload := f.Data
-	if f.Dir == contracts.DirEvent {
-		ev := f.Event
-		if ev == nil {
-			ev = &contracts.SessionEvent{}
-		}
-		payload, _ = json.Marshal(ev)
-	}
-	src := string(f.Source)
-	if len(src) > 0xFF {
-		src = src[:0xFF]
-	}
-	cl := f.Client
-	if len(cl) > 0xFFFF {
-		cl = cl[:0xFFFF]
-	}
-	dst = binary.BigEndian.AppendUint64(dst, uint64(f.TS))
-	dst = append(dst, dirByte(f.Dir))
-	dst = append(dst, byte(len(src)))
-	dst = append(dst, src...)
-	dst = binary.BigEndian.AppendUint16(dst, uint16(len(cl)))
-	dst = append(dst, cl...)
-	dst = binary.BigEndian.AppendUint32(dst, uint32(len(payload)))
-	return append(dst, payload...)
-}
-
 func (w *Writer) write(f contracts.Frame) {
 	if f.TS == 0 {
 		f.TS = w.o.Now().UnixNano()
@@ -360,9 +365,14 @@ func (w *Writer) write(f contracts.Frame) {
 		w.lastIdx = f.TS
 		w.needIdx = false
 	}
-	w.scratch = encodeRecord(w.scratch[:0], f)
+	if w.version == MagicV1 {
+		w.scratch = encodeRecordV1(w.scratch[:0], f)
+	} else {
+		w.scratch = encodeRecord(w.scratch[:0], f)
+	}
 	n, err := w.cbuf.Write(w.scratch)
 	w.offset += int64(n)
+	w.dirty = true
 	if err != nil {
 		w.log.Error("log write failed", "err", err)
 	}
@@ -379,6 +389,10 @@ func (w *Writer) roll(day string) error {
 	}
 	t, _ := time.Parse(time.DateOnly, day)
 	p := Path(w.o.Dir, w.o.LogKey, w.o.SessionID, t)
+	version, err := w.o.Repair(p)
+	if err != nil {
+		w.log.Warn("log tail check failed; appending anyway", "path", p, "err", err)
+	}
 	csl, err := w.o.OpenFile(p)
 	if err != nil {
 		return err
@@ -398,10 +412,15 @@ func (w *Writer) roll(day string) error {
 	w.cbuf = bufio.NewWriterSize(csl, w.o.FlushBytes+4096)
 	w.ibuf = bufio.NewWriterSize(idx, 4096)
 	w.offset = size
+	w.version = version
+	if size == 0 || (version != MagicV1 && version != MagicV2) {
+		w.version = MagicV2
+	}
 	if size == 0 {
 		w.cbuf.WriteString(Magic)
 		w.offset = int64(len(Magic))
 	}
+	w.synced = time.Now()
 	w.day = day
 	w.needIdx = true
 	return nil
@@ -423,6 +442,7 @@ func (w *Writer) closeFiles() error {
 		return nil
 	}
 	err := w.flushFiles()
+	w.maybeSync(true)
 	if e := w.csl.Close(); err == nil {
 		err = e
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/perrosenlind/consoleserver/internal/broker/telnet"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 const (
@@ -23,7 +24,7 @@ const (
 
 func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	for time.Now().Before(deadline) {
 		if f() {
 			return
@@ -56,7 +57,7 @@ func startServer(t *testing.T, b Broker, c Config) (*Server, string, context.Can
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testutil.Timeout(t)):
 			t.Error("server did not stop")
 		}
 	})
@@ -77,7 +78,7 @@ func dial(t *testing.T, addr string) net.Conn {
 func readUntil(t *testing.T, c net.Conn, acc *[]byte, want []byte) {
 	t.Helper()
 	buf := make([]byte, 1024)
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	for !bytes.Contains(*acc, want) {
 		c.SetReadDeadline(deadline)
 		n, err := c.Read(buf)
@@ -132,7 +133,7 @@ func TestListenAndServe(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	c.SetReadDeadline(time.Now().Add(testutil.Timeout(t)))
 	if _, err := c.Read(make([]byte, 1)); err == nil {
 		t.Fatal("client conn not closed on shutdown")
 	}
@@ -194,7 +195,7 @@ func TestRawFanOutAndTX(t *testing.T) {
 
 	// Session closed event closes the TCP conns.
 	b.emit(contracts.Frame{Dir: contracts.DirEvent, Event: &contracts.SessionEvent{Type: contracts.EvClosed}})
-	c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	c2.SetReadDeadline(time.Now().Add(testutil.Timeout(t)))
 	if _, err := io.ReadAll(c2); err != nil {
 		t.Fatalf("expected EOF, got %v", err)
 	}
@@ -207,7 +208,7 @@ func TestMaxClients(t *testing.T) {
 	dial(t, addr)
 	eventually(t, "first", func() bool { return srv.Clients() == 1 })
 	c2 := dial(t, addr)
-	c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	c2.SetReadDeadline(time.Now().Add(testutil.Timeout(t)))
 	got, _ := io.ReadAll(c2)
 	if !strings.Contains(string(got), "too many clients") {
 		t.Fatalf("got %q", got)
@@ -221,7 +222,7 @@ func TestMaxClients(t *testing.T) {
 	dial(t, addr2)
 	eventually(t, "first rfc", func() bool { return srv2.Clients() == 1 })
 	c3 := dial(t, addr2)
-	c3.SetReadDeadline(time.Now().Add(2 * time.Second))
+	c3.SetReadDeadline(time.Now().Add(testutil.Timeout(t)))
 	if got, _ := io.ReadAll(c3); len(got) != 0 {
 		t.Fatalf("rfc refused conn got %v", got)
 	}
@@ -231,7 +232,7 @@ func TestSessionAndAttachErrors(t *testing.T) {
 	b := newFake()
 	srv, addr, _, _ := startServer(t, b, Config{Session: func(context.Context) (string, error) { return "", errors.New("no adapter") }})
 	c := dial(t, addr)
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	c.SetReadDeadline(time.Now().Add(testutil.Timeout(t)))
 	if _, err := io.ReadAll(c); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +242,7 @@ func TestSessionAndAttachErrors(t *testing.T) {
 	b2.attachEr = contracts.Errf(contracts.ErrResourceLimit, "too many")
 	_, addr2, _, _ := startServer(t, b2, Config{})
 	c2 := dial(t, addr2)
-	c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	c2.SetReadDeadline(time.Now().Add(testutil.Timeout(t)))
 	if _, err := io.ReadAll(c2); err != nil {
 		t.Fatal(err)
 	}

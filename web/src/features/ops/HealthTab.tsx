@@ -6,6 +6,8 @@ import { useState } from 'preact/hooks';
 import { toast } from '../../state/toasts';
 import { Icon } from '../../ui/Icon';
 import { formatBytes, relativeTime, usbId } from '../../util/format';
+import { SystemInfoCard } from '../../views/HealthView';
+import { validateServerThresholds, type DashboardExtra, type ServerThresholds, type UsbSummary } from './healthWire';
 import { DEFAULT_THRESHOLDS, ops, type HealthDashboard, type Level, type MemInfo, type Point, type PowerFlags, type StorageUse, type Thresholds } from './api';
 import { Empty, LoadError, attemptOk, Meter, Sparkline, Status, TONE_LABEL, When, levelTone, pointTime, sampleRows, toneFor, useLoad, type Tone } from './ui';
 
@@ -49,14 +51,14 @@ export function powerState(p: PowerFlags, k: (typeof POWER_FLAGS)[number]['key']
 const SEV_ORDER: Record<string, number> = { critical: 0, error: 1, warning: 2, notice: 3, info: 4 };
 
 export function HealthTab() {
-  const d = useLoad(() => ops.dashboard(), HEALTH_POLL_MS);
+  const d = useLoad<HealthDashboard & DashboardExtra>(() => ops.dashboard(), HEALTH_POLL_MS);
   const [editing, setEditing] = useState(false);
   const dash = d.data;
   const th = dash?.thresholds ?? DEFAULT_THRESHOLDS;
   return (
     <div>
       <div class="ops-toolbar">
-        <span class="muted small">{dash?.snapshot.ts ? <>Sampled <When v={dash.snapshot.ts} /></> : d.loading ? 'Loading…' : ''}</span>
+        <span class="muted small">{dash?.snapshot?.ts ? <>Sampled <When v={dash.snapshot.ts} /></> : d.loading && !dash ? 'Loading…' : ''}</span>
         <span class="spacer" />
         <button class="btn btn-sm" onClick={() => setEditing(!editing)} aria-expanded={editing}>
           <Icon name="sliders" /> Thresholds
@@ -66,7 +68,17 @@ export function HealthTab() {
         </button>
       </div>
       <LoadError err={d.err} what="the health dashboard" />
-      {editing && (
+      {editing && dash?.server_thresholds && (
+        <ServerThresholdsEditor
+          value={dash.server_thresholds}
+          onSaved={() => {
+            setEditing(false);
+            void d.reload();
+          }}
+          onCancel={() => setEditing(false)}
+        />
+      )}
+      {editing && !dash?.server_thresholds && (
         <ThresholdsEditor
           value={th}
           onSaved={(t) => {
@@ -81,7 +93,7 @@ export function HealthTab() {
   );
 }
 
-function Dashboard({ dash, th }: { dash: HealthDashboard; th: Thresholds }) {
+function Dashboard({ dash, th }: { dash: HealthDashboard & DashboardExtra; th: Thresholds }) {
   const s = dash.snapshot;
   const cpu = cpuPercent(s.cpu);
   const mem = memPercent(s.mem);
@@ -89,6 +101,8 @@ function Dashboard({ dash, th }: { dash: HealthDashboard; th: Thresholds }) {
   const conds = [...(dash.conditions ?? [])].sort((a, b) => (SEV_ORDER[a.severity] ?? 9) - (SEV_ORDER[b.severity] ?? 9));
   return (
     <>
+      <SystemInfoCard />
+      {dash.agent_error && <div class="callout callout-warn">Host agent: {dash.agent_error}</div>}
       <section class="card" aria-labelledby="ops-cond-h">
         <h2 id="ops-cond-h">Active conditions</h2>
         {conds.length === 0 ? (
@@ -247,7 +261,9 @@ function Dashboard({ dash, th }: { dash: HealthDashboard; th: Thresholds }) {
           <h2 id="ops-usb-h" class="ops-pad">
             USB devices
           </h2>
-          {(s.usb ?? []).length === 0 ? (
+          {dash.usb_summary ? (
+            <UsbSummaryView u={dash.usb_summary} />
+          ) : (s.usb ?? []).length === 0 ? (
             <Empty>No USB devices.</Empty>
           ) : (
             <table class="table compact">
@@ -393,6 +409,101 @@ export function ThresholdsEditor({ value, onSaved, onCancel }: { value: Threshol
                   {r.unit}
                 </td>
               ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {err && <div class="field-error">{err}</div>}
+      <div class="dlg-actions">
+        <button type="button" class="btn" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="submit" class="btn btn-primary" disabled={!!err || busy}>
+          Save thresholds
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function UsbSummaryView({ u }: { u: UsbSummary }) {
+  return (
+    <div class="ops-pad">
+      <p>
+        <b>{u.devices}</b> device{u.devices === 1 ? '' : 's'} · <b>{u.hubs}</b> hub{u.hubs === 1 ? '' : 's'} · <b>{u.adapters}</b> serial adapter{u.adapters === 1 ? '' : 's'}
+      </p>
+      {u.error && <Status tone="err">{u.error}</Status>}
+      {u.unstable.length > 0 && (
+        <p>
+          <Status tone="warn">unstable</Status> <span class="mono small">{u.unstable.join(', ')}</span>
+        </p>
+      )}
+      {u.flapping.length > 0 && (
+        <p>
+          <Status tone="warn">flapping</Status> <span class="mono small">{u.flapping.join(', ')}</span>
+        </p>
+      )}
+      {u.unstable.length === 0 && u.flapping.length === 0 && !u.error && <Status tone="ok">USB stable</Status>}
+      <p class="muted small">Details: Inventory → USB Topology.</p>
+    </div>
+  );
+}
+
+const SERVER_ROWS: { key: keyof ServerThresholds; label: string; unit: string }[] = [
+  { key: 'cpu_warn_pct', label: 'CPU warning (0 = off)', unit: '%' },
+  { key: 'mem_avail_warn_mib', label: 'Memory available — warning below', unit: 'MiB' },
+  { key: 'mem_avail_crit_mib', label: 'Memory available — critical below', unit: 'MiB' },
+  { key: 'temp_warn_c', label: 'Temperature warning', unit: '°C' },
+  { key: 'temp_crit_c', label: 'Temperature critical', unit: '°C' },
+  { key: 'disk_warn_pct', label: 'Storage used warning', unit: '%' },
+  { key: 'disk_crit_pct', label: 'Storage used critical', unit: '%' },
+];
+
+/** Editor for internal/app/health.Thresholds; unknown fields are sent back unchanged. */
+export function ServerThresholdsEditor({ value, onSaved, onCancel }: { value: ServerThresholds; onSaved: (t: ServerThresholds) => void; onCancel: () => void }) {
+  const [t, setT] = useState<ServerThresholds>(JSON.parse(JSON.stringify(value)) as ServerThresholds);
+  const [busy, setBusy] = useState(false);
+  const err = validateServerThresholds(t);
+  return (
+    <form
+      class="card card-attn"
+      aria-label="Health thresholds"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (err) return;
+        setBusy(true);
+        let r: ServerThresholds | undefined;
+        const ok = await attemptOk(async () => {
+          r = await ops.putServerThresholds(t);
+        }, 'Save thresholds');
+        setBusy(false);
+        if (ok) {
+          toast('Thresholds saved', 'success');
+          onSaved(r ?? t);
+        }
+      }}
+    >
+      <h2>Health thresholds</h2>
+      <p class="muted small">Crossing a threshold raises a health condition, an event and any configured webhook/ntfy notifications.</p>
+      <table class="table compact ops-th-table">
+        <tbody>
+          {SERVER_ROWS.map((r) => (
+            <tr key={r.key}>
+              <td>{r.label}</td>
+              <td>
+                <input
+                  type="number"
+                  min={0}
+                  step="1"
+                  aria-label={r.label}
+                  value={Number.isFinite(t[r.key] as number) ? (t[r.key] as number) : ''}
+                  onInput={(e) => {
+                    const v = (e.currentTarget as HTMLInputElement).value;
+                    setT({ ...t, [r.key]: v === '' ? NaN : Number(v) });
+                  }}
+                />{' '}
+                {r.unit}
+              </td>
             </tr>
           ))}
         </tbody>

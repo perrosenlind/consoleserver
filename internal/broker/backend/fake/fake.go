@@ -42,6 +42,8 @@ type Backend struct {
 	ptyN  int
 	opens int
 	now   func() int64
+	gen   int  // agent "process" generation; Restart increments it
+	noEp  bool // streams report no epoch (legacy agent)
 }
 
 var _ backend.PortBackend = (*Backend)(nil)
@@ -158,10 +160,34 @@ func (b *Backend) dropAllLocked() {
 	}
 }
 
-// Restart simulates an agent restart: all ports are closed and rings reset.
+// Epoch returns the current fake ring epoch (changes on Restart).
+func (b *Backend) Epoch() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.epochLocked()
+}
+
+func (b *Backend) epochLocked() string {
+	if b.noEp {
+		return ""
+	}
+	return fmt.Sprintf("fake-epoch-%d", b.gen)
+}
+
+// SetNoEpoch makes streams report no ring epoch (an agent predating
+// X-CSD-Ring-Epoch).
+func (b *Backend) SetNoEpoch(v bool) {
+	b.mu.Lock()
+	b.noEp = v
+	b.mu.Unlock()
+}
+
+// Restart simulates an agent restart: all ports are closed, rings reset and
+// the ring epoch changes.
 func (b *Backend) Restart() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.gen++
 	b.dropAllLocked()
 	for k, p := range b.ports {
 		if len(k) > 4 && k[:4] == "pty:" {
@@ -372,7 +398,12 @@ func (b *Backend) Stream(_ context.Context, key string, fromSeq uint64) (backend
 	if !p.Info.Open {
 		return nil, contracts.Errf(contracts.ErrNotFound, "port not open: "+key)
 	}
-	s := &stream{b: b, key: key, ch: make(chan wire.AgentFrame, StreamBuffer+MaxFrames), dead: make(chan struct{})}
+	s := &stream{b: b, key: key, ch: make(chan wire.AgentFrame, StreamBuffer+MaxFrames), dead: make(chan struct{}), epoch: b.epochLocked()}
+	if fromSeq > p.seq && len(p.frames) > 0 {
+		// Like the real agent: a cursor beyond the head (previous ring
+		// epoch) starts at the tail.
+		fromSeq = p.frames[0].Seq - 1
+	}
 	if len(p.frames) > 0 && fromSeq+1 < p.frames[0].Seq {
 		s.ch <- wire.AgentFrame{Type: contracts.AgentFrameGap, Seq: 0, TS: b.now(), Lost: p.frames[0].Seq - fromSeq - 1}
 	}
@@ -386,12 +417,16 @@ func (b *Backend) Stream(_ context.Context, key string, fromSeq uint64) (backend
 }
 
 type stream struct {
-	b    *Backend
-	key  string
-	ch   chan wire.AgentFrame
-	dead chan struct{}
-	once sync.Once
+	b     *Backend
+	key   string
+	ch    chan wire.AgentFrame
+	dead  chan struct{}
+	once  sync.Once
+	epoch string
 }
+
+// Epoch implements backend.EpochStream.
+func (s *stream) Epoch() string { return s.epoch }
 
 func (s *stream) kill() { s.once.Do(func() { close(s.dead) }) }
 

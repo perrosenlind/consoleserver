@@ -121,18 +121,24 @@ type PortStater interface {
 	PortState(ctx context.Context, id string) (contracts.SerialSettings, contracts.ModemLines, error)
 }
 
-// withLines fills Session.Lines for serial sessions from the broker's port
-// state when the broker did not include it. Failures leave it unset.
+// withLines fills Session.Lines and Session.Settings (live port state) for
+// serial sessions from the broker's port state when the broker did not
+// include them. Failures leave them unset.
 func (a *API) withLines(ctx context.Context, s contracts.Session) contracts.Session {
-	if s.Lines != nil || s.Kind != contracts.KindSerial {
+	if (s.Lines != nil && s.Settings != nil) || s.Kind != contracts.KindSerial {
 		return s
 	}
 	ps, ok := a.d.Broker.(PortStater)
 	if !ok {
 		return s
 	}
-	if _, l, err := ps.PortState(ctx, s.ID); err == nil {
-		s.Lines = &l
+	if st, l, err := ps.PortState(ctx, s.ID); err == nil {
+		if s.Lines == nil {
+			s.Lines = &l
+		}
+		if s.Settings == nil && st.Baud > 0 {
+			s.Settings = &st
+		}
 	}
 	return s
 }

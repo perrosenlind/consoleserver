@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/risk"
+	"github.com/perrosenlind/consoleserver/internal/app/workflow"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
@@ -99,4 +100,57 @@ func brokerApprovalID(a contracts.Approval) string {
 		return id
 	}
 	return a.ID
+}
+
+// mirrorPoll is how often waitApproval looks for the mirror of a
+// broker-held approval.
+var mirrorPoll = 250 * time.Millisecond
+
+// waitApproval waits for an approval by id. The id may be an app approval
+// or, when the broker held a TX (approval_required from Send), the
+// broker's own id: then the app-side mirror (mirrorBrokerApprovals) is
+// located by its broker_approval_id and waited on. Bounded by ctx.
+func waitApproval(ctx context.Context, st risk.Store, id string) (contracts.ApprovalState, error) {
+	if _, err := st.Get(ctx, id); err == nil {
+		a, err := st.Wait(ctx, id)
+		return a.State, err
+	}
+	t := time.NewTicker(mirrorPoll)
+	defer t.Stop()
+	for {
+		l, err := st.List(ctx, risk.ListFilter{})
+		if err == nil {
+			for _, a := range l {
+				if bid, _ := a.Context[ctxBrokerApproval].(string); bid == id {
+					if a.State != contracts.ApprovalPending {
+						return a.State, nil
+					}
+					w, err := st.Wait(ctx, a.ID)
+					return w.State, err
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// brokerAwareGate is the workflow ApprovalGate: approval nodes file app
+// approvals; TX approvals held by the broker resolve through the mirror.
+type brokerAwareGate struct {
+	inner interface {
+		RequestApproval(ctx context.Context, req workflow.ApprovalRequest) (string, error)
+	}
+	st risk.Store
+}
+
+func (g brokerAwareGate) RequestApproval(ctx context.Context, req workflow.ApprovalRequest) (string, error) {
+	return g.inner.RequestApproval(ctx, req)
+}
+
+func (g brokerAwareGate) WaitApproval(ctx context.Context, id string) (contracts.ApprovalState, error) {
+	return waitApproval(ctx, g.st, id)
 }

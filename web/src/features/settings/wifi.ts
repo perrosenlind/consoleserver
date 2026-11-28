@@ -1,11 +1,35 @@
-// Wireless (roaming client networks, scan, AP profiles, fallback AP) — wire
-// types, calls and pure logic. Backend: /api/v1/network/wifi/*,
-// /api/v1/services/wifiap, /api/v1/network/transactions/{id}/confirm|revert.
+// Wireless (roaming client networks, scan, AP profiles, fallback AP) — view
+// models, calls and pure logic. Backend (agent wificlient/wifiap proxied by
+// csd-app): /api/v1/network/wifi/*, /api/v1/services/wifiap/profiles/*,
+// /api/v1/network/transactions/{id}/confirm|revert. Wire shapes and the
+// request field lists live in wifiWire.ts.
 // Passphrases are WRITE-ONLY: sent once (stored in the vault server-side) or
 // referenced by vault secret id; never read back (only has_passphrase).
 
 import { api } from '../../state/services';
-import { del, enc, get, list, post, put } from '../policy/lib/http';
+import { enc, get, list, post, put } from '../policy/lib/http';
+import {
+  apFromWire,
+  apToWire,
+  chunks,
+  durationSeconds,
+  FALLBACK_LIMITS,
+  profileFromWire,
+  profileToWire,
+  radioFromWire,
+  roamingFromWire,
+  roamingToWire,
+  scanFromWire,
+  signalsByUuid,
+  statusFromWire,
+  type BulkItem,
+  type FallbackConfig,
+  type ProfileExport,
+  type RoamingSecret,
+  type RoamingStatus,
+} from './wifiWire';
+
+export type { BulkItem, FallbackConfig, RoamingStatus, RoamingSecret } from './wifiWire';
 
 export type WifiSecurity = 'none' | 'wpa2-psk' | 'wpa3-sae' | 'wpa2-enterprise' | 'wpa3-enterprise';
 export const EDITABLE_SECURITY: WifiSecurity[] = ['none', 'wpa2-psk', 'wpa3-sae'];
@@ -31,6 +55,7 @@ export interface WifiInterface {
   capabilities?: { sta?: boolean; ap?: boolean; ap_sta_concurrent?: boolean; bands?: string[] };
   mode?: string;
   state?: string;
+  management?: boolean;
 }
 
 export interface Ipv4Config {
@@ -41,7 +66,9 @@ export interface Ipv4Config {
 }
 
 export interface WifiProfile {
+  /** NetworkManager connection UUID. */
   id: string;
+  name?: string;
   ssid: string;
   hidden: boolean;
   security: WifiSecurity | string;
@@ -54,11 +81,16 @@ export interface WifiProfile {
   active: boolean;
   signal?: number;
   is_management: boolean;
+  /** wire: `managed` — false for netplan / other NetworkManager connections (read-only until adopted). */
   csd_managed: boolean;
+  /** True when the profile is not bound to a device ("" on the wire: any Wi-Fi device). */
+  any_interface?: boolean;
+  storage?: string;
 }
 
 /** Write body: one-time `passphrase` (vault-stored by the server) or `passphrase_ref`. */
 export interface WifiProfileInput {
+  name?: string;
   ssid: string;
   hidden: boolean;
   security: WifiSecurity | string;
@@ -78,6 +110,7 @@ export interface ScanResult {
   frequency?: number;
   security: string;
   interface?: string;
+  known_profile?: string;
 }
 
 export interface WifiStatus {
@@ -99,35 +132,40 @@ export interface Transaction {
 }
 
 export interface ApProfile {
+  /** wifiap profile id (also shown as its name). */
   id: string;
   name: string;
   interface: string;
   ssid: string;
   security: WifiSecurity | string;
-  has_passphrase: boolean;
+  /** Unknown (undefined) for listed profiles: the passphrase lives in the vault only. */
+  has_passphrase?: boolean;
   passphrase_ref?: string;
   channel?: number;
   band?: string;
   hidden?: boolean;
   country?: string;
-  address_cidr?: string;
+  persistent?: boolean;
   active: boolean;
+  state?: string;
 }
-export type ApProfileInput = Omit<ApProfile, 'id' | 'active' | 'has_passphrase'> & { passphrase?: string };
+export interface ApProfileInput {
+  /** Display name; a new profile's id is derived from it. */
+  name: string;
+  interface: string;
+  ssid: string;
+  security: WifiSecurity | string;
+  channel?: number;
+  hidden?: boolean;
+  /** ISO 3166-1 alpha-2 regulatory domain (required by the agent). */
+  country?: string;
+  persistent?: boolean;
+  passphrase?: string;
+  passphrase_ref?: string;
+}
 
-export interface RoamingConfig {
-  fallback: {
-    enabled: boolean;
-    ap_profile_id?: string;
-    timeout_s: number;
-    retry_interval_s: number;
-    /** Opt-in: also bind the web UI/API listener on the fallback AP address (default false). */
-    serve_ui?: boolean;
-  };
-  /** Same flag at the top level of the roaming body; the UI writes both. */
-  serve_ui?: boolean;
-  status?: { state?: 'client' | 'fallback_ap' | 'searching'; last_seen?: Record<string, string>; candidate?: string };
-}
+/** Back-compat alias for the roaming view (GET /network/wifi/roaming). */
+export type RoamingConfig = RoamingStatus;
 
 export type WriteResult<T> = T | { transaction: Transaction } | undefined;
 
@@ -137,36 +175,64 @@ export function txnOf<T>(r: WriteResult<T>): Transaction | null {
 }
 
 const W = '/network/wifi';
+const AP = '/services/wifiap/profiles';
+
+export interface BulkOutcome {
+  items: BulkItem[];
+  created: number;
+  errors: { index: number; name: string; error: string }[];
+}
 
 export const wifiApi = {
-  interfaces: () => list<WifiInterface>(`${W}/interfaces`),
-  status: () => get<WifiStatus>(`${W}/status`),
-  scan: (iface?: string) => list<ScanResult>(`${W}/scan`, { interface: iface }),
-  profiles: () => list<WifiProfile>(`${W}/profiles`),
-  create: (p: WifiProfileInput) => post<WriteResult<WifiProfile>>(`${W}/profiles`, p),
-  update: (id: string, p: WifiProfileInput) => put<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}`, p),
+  interfaces: async () => (await list<unknown>(`${W}/interfaces`)).map(radioFromWire),
+  status: async () => statusFromWire(await get<unknown>(`${W}/status`)),
+  scan: async (iface?: string) => (await list<unknown>(`${W}/scan`, { interface: iface })).map(scanFromWire),
+  /** Profiles with the live signal of the active ones (from /status). */
+  profiles: async () => {
+    const [ps, st] = await Promise.all([list<unknown>(`${W}/profiles`), get<unknown>(`${W}/status`).catch(() => null)]);
+    const sig = signalsByUuid(st);
+    return ps.map((p) => profileFromWire(p, sig));
+  },
+  create: (p: WifiProfileInput) => post<WriteResult<WifiProfile>>(`${W}/profiles`, profileToWire(p)),
+  update: (id: string, p: WifiProfileInput) => put<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}`, profileToWire(p)),
   remove: (id: string) => api().del<WriteResult<void>>(`${W}/profiles/${enc(id)}`),
   connect: (id: string) => post<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}/connect`, {}),
   disconnect: (id: string) => post<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}/disconnect`, {}),
   /** Take over a connection csd does not manage yet (netplan / other NetworkManager profile). Ids are NM UUIDs. */
   adopt: (id: string) => post<WriteResult<WifiProfile>>(`${W}/profiles/${enc(id)}/adopt`, {}),
-  order: (ids: string[]) => put<WriteResult<{ ids: string[] }>>(`${W}/profiles/order`, { ids }),
-  bulk: (profiles: WifiProfileInput[]) => post<{ created?: number; profiles?: WifiProfile[]; errors?: { index: number; error: string }[] }>(`${W}/profiles/bulk`, { profiles }),
-  roaming: () => get<RoamingConfig>(`${W}/roaming`),
-  putRoaming: (r: RoamingConfig) => {
-    const serve_ui = roamingServeUi(r);
-    return put<RoamingConfig>(`${W}/roaming`, { fallback: { ...r.fallback, serve_ui }, serve_ui });
+  /** Every csd-managed profile exactly once, most preferred first (see orderIds). Returns the reordered profiles. */
+  order: (ids: string[]) => put<WriteResult<unknown>>(`${W}/profiles/order`, { ids }),
+  /** Bulk create in batches of ≤ 32 (the agent limit); per-item results. */
+  bulk: async (profiles: WifiProfileInput[]): Promise<BulkOutcome> => {
+    const out: BulkOutcome = { items: [], created: 0, errors: [] };
+    let base = 0;
+    for (const batch of chunks(profiles)) {
+      const r = await post<{ items?: BulkItem[] } | BulkItem[]>(`${W}/profiles/bulk`, { profiles: batch.map(profileToWire) });
+      const items = Array.isArray(r) ? r : (r?.items ?? []);
+      items.forEach((it, i) => {
+        out.items.push(it);
+        if (it.error) out.errors.push({ index: base + i, name: it.name, error: it.error.message ?? it.error.code ?? 'failed' });
+        else out.created++;
+      });
+      base += batch.length;
+    }
+    return out;
   },
+  /** csd-managed profiles as importable requests (no passphrases). */
+  exportProfiles: () => get<ProfileExport>(`${W}/profiles/export`),
+  roaming: async () => roamingFromWire(await get<unknown>(`${W}/roaming`)),
+  putRoaming: async (f: FallbackConfig, secret?: RoamingSecret) => roamingFromWire(await put<unknown>(`${W}/roaming`, roamingToWire(f, secret))),
   confirmTxn: (id: string) => post<void>(`/network/transactions/${enc(id)}/confirm`, {}),
   revertTxn: (id: string) => post<void>(`/network/transactions/${enc(id)}/revert`, {}),
-  /** ASSUMED: lists pending transactions so another origin/tab can confirm. */
+  /** Pending interface and Wi-Fi transactions (kind "iface" | "wifi"). */
   pendingTxns: () => list<Transaction>('/network/transactions', { state: 'pending' }),
-  apProfiles: () => list<ApProfile>('/services/wifiap'),
-  createAp: (p: ApProfileInput) => post<WriteResult<ApProfile>>('/services/wifiap', p),
-  updateAp: (id: string, p: ApProfileInput) => put<WriteResult<ApProfile>>(`/services/wifiap/${enc(id)}`, p),
-  deleteAp: (id: string) => del(`/services/wifiap/${enc(id)}`),
-  activateAp: (id: string) => post<WriteResult<ApProfile>>(`/services/wifiap/${enc(id)}/activate`, {}),
-  deactivateAp: (id: string) => post<WriteResult<ApProfile>>(`/services/wifiap/${enc(id)}/deactivate`, {}),
+  apProfiles: async () => (await list<unknown>(AP)).map(apFromWire),
+  /** Create = PUT with a new client-chosen id (see apIdFor). */
+  createAp: async (id: string, p: ApProfileInput) => put<WriteResult<ApProfile>>(`${AP}/${enc(id)}`, apToWire(id, p)),
+  updateAp: (id: string, p: ApProfileInput) => put<WriteResult<ApProfile>>(`${AP}/${enc(id)}`, apToWire(id, p)),
+  deleteAp: (id: string) => api().del<void>(`${AP}/${enc(id)}`),
+  activateAp: (id: string) => post<WriteResult<ApProfile>>(`${AP}/${enc(id)}/activate`, {}),
+  deactivateAp: (id: string) => post<WriteResult<ApProfile>>(`${AP}/${enc(id)}/deactivate`, {}),
 };
 
 export const DEFAULT_TXN_SECONDS = 90;
@@ -239,7 +305,7 @@ export function validateProfile(p: WifiProfileInput, existing: WifiProfile | und
   if (!ssid.trim()) return 'SSID is required';
   if (new TextEncoder().encode(ssid).length > 32) return 'SSID is at most 32 bytes';
   if (all.some((o) => o.id !== existing?.id && o.ssid === ssid && o.interface === p.interface)) return `“${ssid}” is already saved for ${p.interface || 'this interface'}`;
-  if (!p.interface) return 'Choose an interface';
+  if (!p.interface && !existing?.any_interface) return 'Choose an interface';
   if (isEnterprise(p.security) && !existing) return 'Enterprise networks cannot be added here';
   if (needsPassphrase(p.security)) {
     const has = !!p.passphrase || !!p.passphrase_ref || (!!existing?.has_passphrase && existing.security === p.security);
@@ -259,28 +325,39 @@ export function validateAp(p: ApProfileInput, existing?: ApProfile): string | nu
   if (!p.name.trim()) return 'Name is required';
   if (!p.ssid.trim() || new TextEncoder().encode(p.ssid).length > 32) return 'SSID is required (≤ 32 bytes)';
   if (!p.interface) return 'Choose a radio';
-  if (needsPassphrase(p.security)) {
-    const has = !!p.passphrase || !!p.passphrase_ref || !!existing?.has_passphrase;
-    if (!has) return 'A passphrase is required';
-    if (p.passphrase && (p.passphrase.length < 8 || p.passphrase.length > 63)) return 'Passphrase must be 8–63 characters';
-  }
-  if (p.address_cidr && !/^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(p.address_cidr)) return 'AP address must be IPv4/prefix';
+  if (!['wpa2-psk', 'wpa3-sae', 'wpa2-wpa3'].includes(String(p.security))) return 'An access point must use WPA2 or WPA3';
+  if (!/^[A-Z]{2}$/.test((p.country ?? '').toUpperCase())) return 'Country is required (two letters, e.g. SE)';
+  // has_passphrase is unknown for listed profiles (vault only): only a brand-new profile must bring one.
+  if (!existing && !p.passphrase && !p.passphrase_ref) return 'A passphrase is required';
+  if (p.passphrase && (p.passphrase.length < 8 || p.passphrase.length > 63)) return 'Passphrase must be 8–63 characters';
   return null;
 }
 
-/** serve_ui from either place in the roaming body; false unless explicitly true. */
-export function roamingServeUi(r: Pick<RoamingConfig, 'fallback' | 'serve_ui'>): boolean {
-  return r.fallback?.serve_ui === true || (r.fallback?.serve_ui === undefined && r.serve_ui === true);
+/** serve_ui from the roaming view (config.fallback or top level); false unless explicitly true. */
+export function roamingServeUi(r: Pick<RoamingStatus, 'config' | 'serve_ui'>): boolean {
+  const f = r.config?.fallback?.serve_ui;
+  return f === true || (f === undefined && r.serve_ui === true);
 }
 
-export function validateRoaming(r: RoamingConfig, aps: ApProfile[]): string | null {
-  const f = r.fallback;
+const IPV4_HOST = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/;
+
+export function validateRoaming(f: FallbackConfig, aps: ApProfile[]): string | null {
   if (!f.enabled) return null;
-  const ap = aps.find((a) => a.id === f.ap_profile_id);
+  if (!f.interface) return 'Choose the client radio the fallback AP replaces';
+  const ap = aps.find((a) => a.id === f.ap_profile);
   if (!ap) return 'Choose the access point profile to start';
-  if (!needsPassphrase(ap.security) || !ap.has_passphrase) return 'The fallback AP must be secured with a passphrase';
-  if (!Number.isInteger(f.timeout_s) || f.timeout_s < 30 || f.timeout_s > 3600) return 'Timeout must be 30–3600 s';
-  if (!Number.isInteger(f.retry_interval_s) || f.retry_interval_s < 30 || f.retry_interval_s > 86400) return 'Retry interval must be 30–86400 s';
+  if (!['wpa2-psk', 'wpa3-sae', 'wpa2-wpa3'].includes(String(ap.security))) return 'The fallback AP must be secured with a passphrase';
+  const m = IPV4_HOST.exec(f.address ?? '');
+  if (!m || m.slice(1, 5).some((o) => Number(o) > 255) || Number(m[5]) < 8 || Number(m[5]) > 30) return 'AP address must be an IPv4 host address with prefix /8–/30, e.g. 192.0.2.1/24';
+  for (const [k, label] of [
+    ['after', 'Start after'],
+    ['retry_interval', 'Retry interval'],
+    ['client_window', 'Client window'],
+  ] as const) {
+    const v = durationSeconds(f[k] ?? `${FALLBACK_LIMITS[k].def}s`);
+    const { lo, hi } = FALLBACK_LIMITS[k];
+    if (!Number.isFinite(v) || v < lo || v > hi) return `${label} must be ${lo}–${hi} s`;
+  }
   return null;
 }
 
@@ -375,5 +452,5 @@ export function exportProfiles(ps: WifiProfile[]): string {
 }
 
 export function toInput(p: WifiProfile): WifiProfileInput {
-  return { ssid: p.ssid, hidden: p.hidden, security: p.security, autoconnect: p.autoconnect, priority: p.priority, interface: p.interface, ipv4: { ...p.ipv4, dns: p.ipv4.dns ? [...p.ipv4.dns] : undefined }, passphrase_ref: p.passphrase_ref };
+  return { ...(p.name && p.name !== p.ssid ? { name: p.name } : {}), ssid: p.ssid, hidden: p.hidden, security: p.security, autoconnect: p.autoconnect, priority: p.priority, interface: p.any_interface ? '' : p.interface, ipv4: { ...p.ipv4, dns: p.ipv4.dns ? [...p.ipv4.dns] : undefined }, passphrase_ref: p.passphrase_ref };
 }

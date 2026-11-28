@@ -196,10 +196,20 @@ func (c *Client) Stream(ctx context.Context, key string, fromSeq uint64) (backen
 		return nil, contracts.Errf(contracts.ErrUnavailable, "agent stream: "+err.Error())
 	}
 	conn.SetReadLimit(wire.MaxPayload + wire.AgentHeaderLen)
-	return &stream{c: conn}, nil
+	st := &stream{c: conn}
+	if resp != nil {
+		st.epoch = resp.Header.Get(wire.RingEpochHeader)
+	}
+	return st, nil
 }
 
-type stream struct{ c *websocket.Conn }
+type stream struct {
+	c     *websocket.Conn
+	epoch string
+}
+
+// Epoch implements backend.EpochStream (the agent's X-CSD-Ring-Epoch).
+func (s *stream) Epoch() string { return s.epoch }
 
 func (s *stream) Recv(ctx context.Context) (wire.AgentFrame, error) {
 	for {

@@ -34,24 +34,33 @@ const (
 
 // Session is a broker-owned terminal session (§8).
 type Session struct {
-	ID         string       `json:"id"`
-	Kind       SessionKind  `json:"kind"`
-	Target     string       `json:"target"` // adapter id, ssh/telnet profile id, or "local"
-	Title      string       `json:"title"`
-	State      SessionState `json:"state"`
-	TXMode     TXMode       `json:"tx_mode"`
-	TXOwner    string       `json:"tx_owner,omitempty"` // client id when exclusive
-	Logging    bool         `json:"logging"`
-	Clients    []Attachment `json:"clients"`
-	ConfigLock *Lease       `json:"config_lock,omitempty"`
-	CreatedAt  time.Time    `json:"created_at"`
-	Cols       int          `json:"cols,omitempty"`
-	Rows       int          `json:"rows,omitempty"`
-	HeadSeq    uint64       `json:"head_seq,omitempty"` // newest seq in the session ring (resume cursor)
-	LogKey     string       `json:"log_key,omitempty"`  // log owner directory under logs/ (ADR-015)
+	ID      string       `json:"id"`
+	Kind    SessionKind  `json:"kind"`
+	Target  string       `json:"target"` // adapter id, ssh/telnet profile id, or "local"
+	Title   string       `json:"title"`
+	State   SessionState `json:"state"`
+	TXMode  TXMode       `json:"tx_mode"`
+	TXOwner string       `json:"tx_owner,omitempty"` // client id when exclusive
+	Logging bool         `json:"logging"`
+	// LoggingMode is the per-session logging setting: auto (default; on
+	// while an interactive client is attached), on, or off (explicit).
+	LoggingMode LoggingMode `json:"logging_mode,omitempty"`
+	// LoggingReason explains the effective state: explicit | interactive
+	// | background | off.
+	LoggingReason string       `json:"logging_reason,omitempty"`
+	Clients       []Attachment `json:"clients"`
+	ConfigLock    *Lease       `json:"config_lock,omitempty"`
+	CreatedAt     time.Time    `json:"created_at"`
+	Cols          int          `json:"cols,omitempty"`
+	Rows          int          `json:"rows,omitempty"`
+	HeadSeq       uint64       `json:"head_seq,omitempty"` // newest seq in the session ring (resume cursor)
+	LogKey        string       `json:"log_key,omitempty"`  // log owner directory under logs/ (ADR-015)
 	// Lines is the current DTR/RTS (and read-only input) state of a serial
 	// session when known; nil for non-serial sessions or unknown state.
 	Lines *ModemLines `json:"lines,omitempty"`
+	// Settings is the live serial configuration of a serial session when
+	// known (may differ from the adapter's stored defaults after Apply).
+	Settings *SerialSettings `json:"settings,omitempty"`
 }
 
 type Attachment struct {
@@ -108,6 +117,30 @@ const (
 	EvDeviceBack  SessionEventType = "device_back"
 	EvBookmark    SessionEventType = "bookmark"
 	EvClosed      SessionEventType = "closed"
+	// EvLoggingChanged reports a change of the effective logging state
+	// (Data: logging bool, reason, mode).
+	EvLoggingChanged SessionEventType = "logging_changed"
+	// EvLogin reports scripted-login progress of a network session
+	// (Data["stage"]: username_sent, password_sent, failed, timeout). It
+	// never carries credential values.
+	EvLogin SessionEventType = "login"
+)
+
+// LoggingMode is a session's logging setting.
+type LoggingMode string
+
+const (
+	LoggingAuto LoggingMode = "auto"
+	LoggingOn   LoggingMode = "on"
+	LoggingOff  LoggingMode = "off"
+)
+
+// Logging reasons (Session.LoggingReason).
+const (
+	LogReasonExplicit    = "explicit"
+	LogReasonInteractive = "interactive"
+	LogReasonBackground  = "background"
+	LogReasonOff         = "off"
 )
 
 type SessionEvent struct {
