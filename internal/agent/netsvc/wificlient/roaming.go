@@ -167,19 +167,20 @@ func (m *Manager) recordSeenLocked(v snapshotView, res []ScanResult) {
 	m.roam.lastScan = now
 	saved := map[string]bool{}
 	for _, p := range v.profiles {
-		saved[p.SSID] = true
+		saved[p.rawSSID()] = true
 	}
 	for _, r := range res {
-		if r.SSID == "" || !saved[r.SSID] {
+		key := r.rawSSID()
+		if key == "" || !saved[key] {
 			continue
 		}
-		if _, ok := m.roam.seen[r.SSID]; !ok && len(m.roam.seen) >= maxSeen {
+		if _, ok := m.roam.seen[key]; !ok && len(m.roam.seen) >= maxSeen {
 			continue
 		}
-		if cur, ok := m.roam.seen[r.SSID]; ok && cur.at.Equal(now) && cur.signal >= r.Signal {
+		if cur, ok := m.roam.seen[key]; ok && cur.at.Equal(now) && cur.signal >= r.Signal {
 			continue
 		}
-		m.roam.seen[r.SSID] = seenInfo{at: now, signal: r.Signal}
+		m.roam.seen[key] = seenInfo{at: now, signal: r.Signal}
 	}
 	for s := range m.roam.seen {
 		if !saved[s] {
@@ -342,7 +343,7 @@ func (m *Manager) roamingStatusLocked(ctx context.Context) RoamingStatus {
 		}
 		c := Candidate{ID: p.ID, Name: p.Name, SSID: p.SSID, Priority: p.AutoconnectPriority, Managed: p.Managed,
 			Autoconnect: p.Autoconnect, Hidden: p.Hidden, Active: p.Active}
-		if s, ok := m.roam.seen[p.SSID]; ok {
+		if s, ok := m.roam.seen[p.rawSSID()]; ok {
 			t := s.at
 			c.LastSeen, c.Signal = &t, s.signal
 			c.InRange = !m.roam.lastScan.IsZero() && s.at.Equal(m.roam.lastScan)

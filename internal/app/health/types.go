@@ -30,6 +30,8 @@ type Throttle struct {
 	FreqCappedOccurred    bool   `json:"freq_capped_occurred"`
 	ThrottledOccurred     bool   `json:"throttled_occurred"`
 	SoftTempLimitOccurred bool   `json:"soft_temp_limit_occurred"`
+	Source                string `json:"source,omitempty"`
+	Partial               bool   `json:"partial,omitempty"`
 }
 
 // Temp is one thermal zone reading.

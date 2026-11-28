@@ -258,3 +258,80 @@ func TestRun(t *testing.T) {
 		t.Fatal("no sample")
 	}
 }
+
+func hwmonHost(t *testing.T, alarm string) (proc, sys string) {
+	proc, sys = fakeHost(t)
+	os.Remove(filepath.Join(sys, "devices/platform/soc/soc:firmware/get_throttled"))
+	write(t, sys, "class/hwmon/hwmon0/name", "cpu_thermal\n")
+	write(t, sys, "class/hwmon/hwmon1/name", "rpi_volt\n")
+	if alarm != "" {
+		write(t, sys, "class/hwmon/hwmon1/in0_lcrit_alarm", alarm)
+	}
+	return
+}
+
+func TestThrottleHwmonFallback(t *testing.T) {
+	proc, sys := hwmonHost(t, "0\n")
+	// vcgencmd unusable (e.g. /dev/vcio denied) -> hwmon is used.
+	c := &Collector{ProcRoot: proc, SysRoot: sys, Interfaces: fakeIfs,
+		Vcgencmd: func() (string, error) { return "", errors.New("vcio denied") }}
+	s := c.Collect()
+	th := s.Throttle
+	if th == nil || th.Source != "hwmon" || !th.Partial || th.UnderVoltage || th.UnderVoltageOccurred || th.Raw != 0 {
+		t.Fatalf("clear: %+v %v", th, s.CollectErrors)
+	}
+	if len(s.CollectErrors) != 0 || s.Conditions["undervoltage"] {
+		t.Fatalf("%v %v", s.CollectErrors, s.Conditions)
+	}
+	write(t, sys, "class/hwmon/hwmon1/in0_lcrit_alarm", "1\n")
+	s = c.Collect()
+	if th = s.Throttle; !th.UnderVoltage || !th.UnderVoltageOccurred || th.Raw != 1<<16|1 || !s.Conditions["undervoltage"] {
+		t.Fatalf("active: %+v", th)
+	}
+	write(t, sys, "class/hwmon/hwmon1/in0_lcrit_alarm", "0\n")
+	if th = c.Collect().Throttle; th.UnderVoltage || !th.UnderVoltageOccurred || th.Raw != 1<<16 {
+		t.Fatalf("occurred must stick: %+v", th)
+	}
+}
+
+func TestThrottleHwmonWithoutVcgencmd(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no vcgencmd
+	proc, sys := hwmonHost(t, "1\n")
+	c := &Collector{ProcRoot: proc, SysRoot: sys, Interfaces: fakeIfs}
+	if th := c.Collect().Throttle; th == nil || th.Source != "hwmon" || !th.UnderVoltage {
+		t.Fatalf("%+v", th)
+	}
+	// No rpi_volt device at all: not an error, no throttle.
+	proc, sys = fakeHost(t)
+	os.Remove(filepath.Join(sys, "devices/platform/soc/soc:firmware/get_throttled"))
+	c = &Collector{ProcRoot: proc, SysRoot: sys, Interfaces: fakeIfs}
+	if s := c.Collect(); s.Throttle != nil || len(s.CollectErrors) != 0 {
+		t.Fatalf("%+v %v", s.Throttle, s.CollectErrors)
+	}
+}
+
+func TestThrottleHwmonBadFiles(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	proc, sys := hwmonHost(t, "")
+	c := &Collector{ProcRoot: proc, SysRoot: sys, Interfaces: fakeIfs}
+	if s := c.Collect(); s.Throttle != nil || len(s.CollectErrors) != 1 {
+		t.Fatalf("missing alarm: %v", s.CollectErrors)
+	}
+	write(t, sys, "class/hwmon/hwmon1/in0_lcrit_alarm", "x\n")
+	if s := c.Collect(); s.Throttle != nil || len(s.CollectErrors) != 1 {
+		t.Fatalf("bad alarm: %v", s.CollectErrors)
+	}
+}
+
+func TestThrottleSourceReported(t *testing.T) {
+	proc, sys := fakeHost(t)
+	c := &Collector{ProcRoot: proc, SysRoot: sys, Interfaces: fakeIfs}
+	if th := c.Collect().Throttle; th.Source != "sysfs" || th.Partial {
+		t.Fatalf("%+v", th)
+	}
+	os.Remove(filepath.Join(sys, "devices/platform/soc/soc:firmware/get_throttled"))
+	c.Vcgencmd = func() (string, error) { return "0x0", nil }
+	if th := c.Collect().Throttle; th.Source != "vcgencmd" {
+		t.Fatalf("%+v", th)
+	}
+}

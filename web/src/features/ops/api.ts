@@ -179,6 +179,10 @@ export interface ServiceState {
 }
 export interface PowerFlags {
   available?: boolean;
+  /** Where the flags came from: sysfs, vcgencmd or hwmon. */
+  source?: string;
+  /** Only under-voltage is known (hwmon rpi_volt); other flags are unknown, not clear. */
+  partial?: boolean;
   undervoltage: boolean;
   throttled: boolean;
   freq_capped: boolean;
@@ -449,6 +453,17 @@ export interface UpdateStatus {
   job?: UpdateJob | null;
   staged?: { bundle_id: string; version?: string } | null;
 }
+/** Extra fields of the server's status document (internal/app/update Status). */
+interface UpdateStatusWire {
+  version?: string;
+  install?: { current?: string; previous?: string };
+}
+/** Fills current/previous from the agent's install state (or the running version) when the flat fields are absent. */
+export function normalizeUpdateStatus(s: UpdateStatus & UpdateStatusWire): UpdateStatus {
+  const current_version = s.current_version || s.install?.current || s.version || '';
+  const previous_version = s.previous_version || s.install?.previous || undefined;
+  return { ...s, current_version, previous_version, rollback_available: s.rollback_available ?? !!previous_version };
+}
 export interface UpdateHistoryEntry {
   id: string;
   at: string;
@@ -614,7 +629,7 @@ export const ops = {
   inspectBundle: (id: string) => api().post<InspectResult>(`/system/updates/${enc(id)}/inspect`, {}),
   applyBundle: (id: string) => api().post<UpdateJob>(`/system/updates/${enc(id)}/apply`, { confirm: true }),
   discardBundle: (id: string) => api().del(`/system/updates/${enc(id)}`),
-  updateStatus: () => api().get<UpdateStatus>('/system/updates/status'),
+  updateStatus: async () => normalizeUpdateStatus(await api().get<UpdateStatus & UpdateStatusWire>('/system/updates/status')),
   updateJob: (id: string) => api().get<UpdateJob>(`/system/updates/jobs/${enc(id)}`),
   updateHistory: async () => items(await api().get<Page<UpdateHistoryEntry>>('/system/updates/history')),
   rollback: (reason: string) => api().post<UpdateJob>('/system/updates/rollback', { reason, confirm: true }),

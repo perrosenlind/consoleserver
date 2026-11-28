@@ -10,6 +10,9 @@ import { durationError, fmtRtt, isIP } from './util';
 
 export const MAX_EVENTS = 2000;
 
+/** Interface value meaning "let the routing table choose"; the backend requires an explicit value. */
+export const ANY_IFACE = 'auto';
+
 export interface RunState {
   running: boolean;
   events: ToolEvent[];
@@ -97,7 +100,7 @@ function Num({ label, value, onInput, placeholder, w }: { label: string; value: 
 export function PingTool() {
   const { st, start, stop } = useToolRun();
   const [host, setHost] = useState('');
-  const [iface, setIface] = useState('');
+  const [iface, setIface] = useState(ANY_IFACE);
   const [count, setCount] = useState('4');
   const [interval, setInterval_] = useState('1s');
   const [size, setSize] = useState('56');
@@ -116,12 +119,12 @@ export function PingTool() {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (ok) void start('ping', { host: host.trim(), ...(iface ? { iface } : {}), count: c, interval: interval.trim() || undefined, size: sz, ...(v6 ? { ipv6: true } : {}) });
+        if (ok) void start('ping', { host: host.trim(), iface: iface || ANY_IFACE, count: c, interval: interval.trim() || undefined, size: sz, ...(v6 ? { ipv6: true } : {}) });
       }}
     >
       <div class="net-toolform">
         <Num label="Host" value={host} onInput={setHost} placeholder="192.0.2.1 or host.example" w="220px" />
-        <IfaceSelect value={iface} onChange={setIface} anyLabel="Any (routing table)" filter={(i) => i.kind !== 'loopback'} />
+        <IfaceSelect value={iface} onChange={setIface} anyLabel="Any (routing table)" anyValue={ANY_IFACE} filter={(i) => i.kind !== 'loopback'} />
         <Num label="Count" value={count} onInput={setCount} w="70px" />
         <Num label="Interval" value={interval} onInput={setInterval_} w="80px" />
         <Num label="Size" value={size} onInput={setSize} w="70px" />
@@ -158,7 +161,7 @@ export function PingTool() {
 export function TracerouteTool() {
   const { st, start, stop } = useToolRun();
   const [host, setHost] = useState('');
-  const [iface, setIface] = useState('');
+  const [iface, setIface] = useState(ANY_IFACE);
   const [hops, setHops] = useState('30');
   const [wait, setWait] = useState('2s');
   const [v6, setV6] = useState(false);
@@ -170,12 +173,12 @@ export function TracerouteTool() {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (ok) void start('traceroute', { host: host.trim(), ...(iface ? { iface } : {}), max_hops: h, wait: wait.trim() || undefined, ...(v6 ? { ipv6: true } : {}) });
+        if (ok) void start('traceroute', { host: host.trim(), iface: iface || ANY_IFACE, max_hops: h, wait: wait.trim() || undefined, ...(v6 ? { ipv6: true } : {}) });
       }}
     >
       <div class="net-toolform">
         <Num label="Host" value={host} onInput={setHost} placeholder="198.51.100.20" w="220px" />
-        <IfaceSelect value={iface} onChange={setIface} anyLabel="Any (routing table)" filter={(i) => i.kind !== 'loopback'} />
+        <IfaceSelect value={iface} onChange={setIface} anyLabel="Any (routing table)" anyValue={ANY_IFACE} filter={(i) => i.kind !== 'loopback'} />
         <Num label="Max hops" value={hops} onInput={setHops} w="80px" />
         <Num label="Wait" value={wait} onInput={setWait} w="70px" />
         <label class="check">
@@ -218,7 +221,7 @@ export function DnsTool() {
   const [type, setType] = useState('A');
   const [server, setServer] = useState('');
   const [transport, setTransport] = useState<'udp' | 'tcp'>('udp');
-  const [iface, setIface] = useState('');
+  const [iface, setIface] = useState(ANY_IFACE);
   const errs = [server.trim() && !/^[^\s]+$/.test(server) ? 'Server: an address, optionally with :port' : null];
   const ok = !!name.trim() && errs.every((x) => !x);
   const sum = st.summary as DnsSummary | undefined;
@@ -227,7 +230,7 @@ export function DnsTool() {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (ok) void start('dns', { name: name.trim(), type, ...(server.trim() ? { server: server.trim() } : {}), transport, ...(iface ? { iface } : {}) });
+        if (ok) void start('dns', { name: name.trim(), type, ...(server.trim() ? { server: server.trim() } : {}), transport, iface: iface || ANY_IFACE });
       }}
     >
       <div class="net-toolform">
@@ -248,7 +251,7 @@ export function DnsTool() {
             <option value="tcp">TCP</option>
           </select>
         </label>
-        <IfaceSelect value={iface} onChange={setIface} anyLabel="Any" filter={(i) => i.kind !== 'loopback'} />
+        <IfaceSelect value={iface} onChange={setIface} anyLabel="Any" anyValue={ANY_IFACE} filter={(i) => i.kind !== 'loopback'} />
         <RunBar running={st.running} onStop={stop} disabled={!ok} label="Lookup" />
       </div>
       <Errors list={errs} />
@@ -295,7 +298,7 @@ export function TcpTool() {
   const { st, start, stop } = useToolRun();
   const [host, setHost] = useState('');
   const [port, setPort] = useState('443');
-  const [iface, setIface] = useState('');
+  const [iface, setIface] = useState(ANY_IFACE);
   const [timeout, setTimeout_] = useState('5s');
   const [v6, setV6] = useState(false);
   const p = Number(port);
@@ -306,13 +309,13 @@ export function TcpTool() {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (ok) void start('tcp-test', { host: host.trim(), port: p, ...(iface ? { iface } : {}), timeout: timeout.trim() || undefined, ...(v6 ? { ipv6: true } : {}) });
+        if (ok) void start('tcp-test', { host: host.trim(), port: p, iface: iface || ANY_IFACE, timeout: timeout.trim() || undefined, ...(v6 ? { ipv6: true } : {}) });
       }}
     >
       <div class="net-toolform">
         <Num label="Host" value={host} onInput={setHost} placeholder="192.0.2.10" w="220px" />
         <Num label="Port" value={port} onInput={setPort} w="80px" />
-        <IfaceSelect value={iface} onChange={setIface} anyLabel="Any (routing table)" filter={(i) => i.kind !== 'loopback'} />
+        <IfaceSelect value={iface} onChange={setIface} anyLabel="Any (routing table)" anyValue={ANY_IFACE} filter={(i) => i.kind !== 'loopback'} />
         <Num label="Timeout" value={timeout} onInput={setTimeout_} w="70px" />
         <label class="check">
           <input type="checkbox" checked={v6} onChange={(e) => setV6(e.currentTarget.checked)} aria-label="IPv6" /> IPv6

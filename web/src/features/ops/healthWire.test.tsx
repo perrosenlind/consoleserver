@@ -71,6 +71,11 @@ describe('normalizeDashboard (internal/app/health Dashboard)', () => {
     expect(d.thresholds!.temp_c).toEqual({ warning: 70, critical: 80 });
   });
 
+  it('passes through the power source and partial flag', () => {
+    const d = normalizeDashboard({ agent: { cpu_percent: 1, throttle: { raw: 65537, under_voltage: true, under_voltage_occurred: true, source: 'hwmon', partial: true } } });
+    expect(d.snapshot.power).toMatchObject({ available: true, source: 'hwmon', partial: true, undervoltage: true, undervoltage_occurred: true, throttled: false });
+  });
+
   it('tolerates a missing agent, inactive conditions and unknown shapes; passes the view model through', () => {
     const d = normalizeDashboard({ ts: '2026-11-28T10:00:00Z', agent_error: 'agent unreachable', conditions: [{ name: 'x', active: false }, { name: 'y', severity: 'critical' }], series: { points: [{ ts: 't', cpu_pct: 'bad' }] } });
     expect(d.snapshot).toMatchObject({ ts: '2026-11-28T10:00:00Z', temp_c: null, storage: [], interfaces: [], services: [], power: null });

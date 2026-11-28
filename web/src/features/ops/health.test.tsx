@@ -153,6 +153,17 @@ describe('HealthTab', () => {
     await screen.findByText(/agent down/);
   });
 
+  it('shows only under-voltage when the power source is partial (hwmon)', async () => {
+    const power = { available: true, partial: true, source: 'hwmon', undervoltage: false, throttled: false, freq_capped: false, soft_temp_limit: false, undervoltage_occurred: true, throttled_occurred: false, freq_capped_occurred: false, soft_temp_limit_occurred: false };
+    be.on('GET', '/health/dashboard', () => dashboard({ conditions: [], snapshot: { cpu: 5, mem: 10, temp_c: null, storage: [], interfaces: [], usb: [], services: [], power } }));
+    render(<HealthTab />);
+    await screen.findByText('Under-voltage');
+    expect(screen.queryByText(/not available on this platform/)).toBeNull();
+    expect(screen.getByText('occurred since boot')).toBeTruthy();
+    expect(screen.queryByText('Throttled')).toBeNull();
+    expect(screen.getByTestId('power-partial').textContent).toMatch(/source: hwmon/);
+  });
+
   it('edits thresholds', async () => {
     be.on('GET', '/health/dashboard', () => dashboard());
     be.on('PUT', '/health/thresholds', (b) => b);
