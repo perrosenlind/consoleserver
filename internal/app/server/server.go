@@ -100,8 +100,16 @@ type Config struct {
 	StateDir        string        // self-signed certs go to <StateDir>/app/tls
 	ShutdownTimeout time.Duration // default 10s
 	Logger          *slog.Logger
-	// Providers overrides TLS providers per listener address (tests, ACME later).
+	// Providers overrides TLS providers per listener address (tests, ACME).
 	Providers map[string]TLSProvider
+	// BindRetry keeps retrying binds that fail because the address is not
+	// (yet) configured on an interface (EADDRNOTAVAIL), e.g. when csd-app
+	// starts before the management interface has its address. Default 30s;
+	// negative disables. On Linux IP_FREEBIND is also set.
+	BindRetry time.Duration
+	// OnStarted is called by Run once every listener is bound (systemd
+	// READY=1).
+	OnStarted func()
 }
 
 // Server serves one handler on all configured listeners.
@@ -157,6 +165,9 @@ func New(cfg Config, handler http.Handler) (*Server, error) {
 	if cfg.Providers == nil {
 		cfg.Providers = map[string]TLSProvider{}
 	}
+	if cfg.BindRetry == 0 {
+		cfg.BindRetry = 30 * time.Second
+	}
 	s := &Server{cfg: cfg, handler: handler, log: cfg.Logger.With("component", "server"), newConns: map[net.Conn]struct{}{}}
 	var selfSigned *SelfSigned
 	for _, l := range cfg.Listeners {
@@ -191,6 +202,8 @@ func New(cfg Config, handler http.Handler) (*Server, error) {
 				return nil, fmt.Errorf("listener %s: %w", l.Address, err)
 			}
 			cfg.Providers[l.Address] = u
+		case TLSACME:
+			return nil, fmt.Errorf("listener %s: tls=acme needs an ACME certificate provider (not configured)", l.Address)
 		}
 	}
 	return s, nil
@@ -205,7 +218,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	var lns []net.Listener
 	for _, l := range s.cfg.Listeners {
-		ln, err := net.Listen("tcp", l.Address)
+		ln, err := s.bind(ctx, l.Address)
 		if err != nil {
 			for _, o := range lns {
 				o.Close()
@@ -220,7 +233,7 @@ func (s *Server) Start(ctx context.Context) error {
 	for i, ln := range lns {
 		l := s.cfg.Listeners[i]
 		srv := &http.Server{
-			Handler:           s.handler,
+			Handler:           serviceFilter(l.Service, s.handler),
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    64 << 10,
@@ -289,6 +302,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 func (s *Server) Run(ctx context.Context) error {
 	if err := s.Start(ctx); err != nil {
 		return err
+	}
+	if s.cfg.OnStarted != nil {
+		s.cfg.OnStarted()
 	}
 	var runErr error
 	select {
