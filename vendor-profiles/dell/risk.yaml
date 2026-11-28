@@ -1,0 +1,66 @@
+# Default risk rules (scope vendor:dell). match/nomatch are self-tests run at load.
+risk:
+  - id: delete-startup
+    name: Delete startup configuration
+    pattern: '^\s*(delete\s+(startup-configuration|config://startup|flash://startup-config)|erase\s+startup-config)\b'
+    action: block
+    match: [delete startup-configuration, erase startup-config, 'delete flash://startup-config']
+    nomatch: [show startup-configuration, show running-configuration | grep delete]
+  - id: factory-defaults
+    name: Restore factory defaults
+    pattern: '^\s*restore\s+factory-defaults\b'
+    action: block
+    platforms: [os9]
+    match: [restore factory-defaults stack-unit all clear-all]
+    nomatch: [show restore-status]
+  - id: reload
+    name: Reload / reboot
+    pattern: '^\s*(reload|reboot)(\s+(stack-unit|soft|fast-boot|no-confirm)\b.*)?\s*$'
+    action: approval
+    match: [reload, reload stack-unit 1, reboot]
+    nomatch: [show reload-type, show running-config | grep reload]
+  - id: format
+    name: Format a filesystem
+    pattern: '^\s*format\s+(flash|usbflash|sd)\S*:'
+    action: block
+    platforms: [os9]
+    match: ['format flash:']
+    nomatch: ['dir flash:']
+  - id: delete-image
+    name: Delete files or images
+    pattern: '^\s*(delete\s+(image://|flash://|config://|home://)|image\s+(remove|delete))'
+    action: approval
+    match: ['delete image://OS10.bin', 'delete flash://old.bin', image remove OS10-10.5.4]
+    nomatch: [show image status, dir image]
+  - id: shutdown
+    name: Shut down an interface
+    pattern: '^\s*shutdown\s*$'
+    action: approval
+    match: [shutdown]
+    nomatch: [no shutdown]
+redaction:
+  - id: username-password
+    name: Local user password
+    pattern: '\busername\s+\S+\s+(?:secret|password)\s+(?:\d\s+)?(\S+)'
+    match: [username admin password lab-pass role sysadmin, username ops secret 5 $1$abc$def]
+    nomatch: [username admin role sysadmin]
+  - id: enable-password
+    name: Enable password / secret
+    pattern: '\benable\s+(?:secret|password)\s+(?:level\s+\d+\s+)?(?:\d\s+)?(\S+)'
+    match: [enable password lab-pass, enable secret 5 $1$abc$def]
+    nomatch: [enable]
+  - id: snmp-community
+    name: SNMP community
+    pattern: '\bsnmp-server\s+community\s+(\S+)'
+    match: [snmp-server community lab-community ro]
+    nomatch: [snmp-server location lab]
+  - id: aaa-key
+    name: TACACS+/RADIUS keys
+    pattern: '\b(?:tacacs-server|radius-server)\s+host\s+\S+.*?\bkey\s+(?:\d\s+)?(\S+)'
+    match: [radius-server host 192.0.2.11 key lab-radius, tacacs-server host 192.0.2.10 key 9 abcdef0123]
+    nomatch: [radius-server retransmit 3]
+  - id: bgp-password
+    name: BGP neighbor password
+    pattern: '^\s*(?:neighbor\s+\S+\s+)?password\s+(?:\d\s+)?(\S+)'
+    match: [neighbor 192.0.2.1 password lab-bgp, '  password 9 abcdef']
+    nomatch: [show password-attributes]

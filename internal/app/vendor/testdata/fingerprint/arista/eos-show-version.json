@@ -1,0 +1,2 @@
+{"vendor": "arista", "platform": "eos", "min_confidence": 0.9,
+ "fields": {"hostname": "SW-LAB-A", "model": "DCS-7050SX3-48YC8-R", "serial": "JPE00000001", "version": "4.30.4M"}}

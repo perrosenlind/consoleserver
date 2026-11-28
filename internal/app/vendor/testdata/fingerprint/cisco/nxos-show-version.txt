@@ -1,0 +1,36 @@
+N9K-LAB-A# show version
+Cisco Nexus Operating System (NX-OS) Software
+TAC support: http://www.cisco.com/tac
+Documents: http://www.cisco.com/en/US/products/ps9372/tsd_products_support_series_home.html
+Copyright (c) 2002-2022, Cisco Systems, Inc. All rights reserved.
+The copyrights to certain works contained herein are owned by
+other third parties and are used and distributed under license.
+
+Software
+  BIOS: version 05.45
+ NXOS: version 9.3(10)
+  BIOS compile time:  07/05/2021
+  NXOS image file is: bootflash:///nxos.9.3.10.bin
+  NXOS compile time:  6/24/2022 13:00:00 [06/24/2022 22:30:00]
+
+
+Hardware
+  cisco Nexus9000 C93180YC-EX chassis
+  Intel(R) Xeon(R) CPU  @ 1.80GHz with 24569356 kB of memory.
+  Processor Board ID FDO00000A01
+
+  Device name: N9K-LAB-A
+  bootflash:   53298520 kB
+Kernel uptime is 10 day(s), 3 hour(s), 4 minute(s), 5 second(s)
+
+Last reset at 123456 usecs after Mon Mar 18 10:00:00 2024
+  Reason: Reset Requested by CLI command reload
+  System version: 9.3(10)
+  Service:
+
+plugin
+  Core Plugin, Ethernet Plugin
+
+Active Package(s):
+
+N9K-LAB-A#

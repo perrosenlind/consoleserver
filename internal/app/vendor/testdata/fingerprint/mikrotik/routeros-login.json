@@ -1,0 +1,2 @@
+{"vendor": "mikrotik", "platform": "routeros", "min_confidence": 0.95,
+ "fields": {"hostname": "MikroTik-LAB", "model": "RB5009UG+S+", "serial": "HE00000A001", "version": "7.12.1"}}

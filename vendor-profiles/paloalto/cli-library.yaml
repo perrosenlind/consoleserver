@@ -1,0 +1,79 @@
+synonyms:
+  packet capture: [packet-diag, debug dataplane packet]
+  ha status: [high-availability state]
+  save config: [commit]
+  policy lookup: [security-policy-match, test policy]
+commands:
+  # --- status / inventory ---
+  - {template: 'show system info', description: 'Hostname, model, serial number, PAN-OS and content versions', tags: [version, system info, serial number, hostname], keywords: [firmware, uptime, inventory]}
+  - {template: 'show system resources', description: 'CPU, memory and process usage (top)', tags: [cpu, memory, processes, top]}
+  - {template: 'show running resource-monitor', description: 'Dataplane CPU and packet buffer utilization', tags: [dataplane cpu, cpu, performance]}
+  - {template: 'show system environmentals', description: 'Temperatures, fans and power supplies', tags: [environment, temperature, fans, power]}
+  - {template: 'show system disk-space', description: 'Disk usage', tags: [storage, disk]}
+  - {template: 'show clock', description: 'System date and time', tags: [time, clock]}
+  - {template: 'show ntp', description: 'NTP server status', tags: [ntp, time sync]}
+  - {template: 'show jobs all', description: 'Commit, download and install jobs', tags: [jobs, commit status]}
+  - {template: 'show jobs id {job_id}', description: 'Details of one job', tags: [jobs, commit status]}
+  - {template: 'request license info', description: 'Installed licenses', tags: [license]}
+  - {template: 'request system software check', description: 'Check available PAN-OS versions', tags: [software, firmware upgrade]}
+  # --- interfaces ---
+  - {template: 'show interface all', description: 'Interface state, zones and addresses', tags: [interface status, interfaces, ip address]}
+  - {template: 'show interface {interface}', description: 'Interface details and counters', tags: [interface counters, interface errors]}
+  - {template: 'show counter interface {interface}', description: 'Hardware interface counters and errors', tags: [interface errors, interface counters], keywords: [crc, drops]}
+  - {template: 'show counter global filter severity drop', description: 'Global dataplane drop counters', tags: [drops, drop counters, packet drops]}
+  - {template: 'show lldp neighbors all', description: 'LLDP neighbors', tags: [lldp neighbors, neighbors]}
+  - {template: 'show arp all', description: 'ARP table', tags: [arp, arp table]}
+  - {template: 'show mac all', description: 'MAC table (layer 2 interfaces)', tags: [mac table, mac address]}
+  # --- routing ---
+  - {template: 'show routing route', description: 'Routing table (RIB)', tags: [routing table, routes]}
+  - {template: 'show routing fib', description: 'Forwarding table (FIB)', tags: [fib, routing table]}
+  - {template: 'test routing fib-lookup virtual-router {vr} ip {ip}', description: 'FIB route lookup for an address', tags: [route lookup, routing table]}
+  - {template: 'show routing protocol bgp summary', description: 'BGP summary and neighbor states', tags: [bgp summary, bgp neighbors]}
+  - {template: 'show routing protocol bgp peer', description: 'Detailed BGP peer status', tags: [bgp neighbors, bgp peer]}
+  - {template: 'show routing protocol ospf neighbor', description: 'OSPF neighbors', tags: [ospf neighbors, neighbors]}
+  # --- sessions / policy / troubleshooting ---
+  - {template: 'show session all filter destination {ip}', description: 'Sessions to a destination address', tags: [sessions, session table, connections]}
+  - {template: 'show session id {session_id}', description: 'Session details', tags: [sessions, session details]}
+  - {template: 'show session info', description: 'Session table statistics', tags: [sessions, session count]}
+  - {template: 'clear session all', description: 'Clear all sessions', tags: [clear sessions], risk: high}
+  - {template: 'test security-policy-match from {from_zone} to {to_zone} source {src_ip} destination {dst_ip} protocol {protocol} destination-port {port}', description: 'Which security rule matches this traffic', tags: [policy lookup, security policy match, firewall policy]}
+  - {template: 'test nat-policy-match from {from_zone} to {to_zone} source {src_ip} destination {dst_ip} protocol {protocol} destination-port {port}', description: 'Which NAT rule matches this traffic', tags: [nat lookup, nat policy]}
+  - {template: 'debug dataplane packet-diag set filter match source {src_ip} destination {dst_ip}', description: 'Set a packet capture/diag filter', tags: [packet capture, capture filter], keywords: [pcap, sniffer]}
+  - {template: 'debug dataplane packet-diag set capture stage {stage} file {filename}', description: 'Configure a packet capture stage (receive, transmit, drop, firewall)', tags: [packet capture, capture stage], keywords: [pcap]}
+  - {template: 'debug dataplane packet-diag set capture on', description: 'Start the dataplane packet capture', tags: [packet capture, start capture], keywords: [pcap, sniffer, tcpdump]}
+  - {template: 'debug dataplane packet-diag set capture off', description: 'Stop the dataplane packet capture', tags: [packet capture, stop capture]}
+  - {template: 'debug dataplane packet-diag show setting', description: 'Show packet capture/diag settings', tags: [packet capture, capture settings]}
+  - {template: 'tcpdump filter "{filter}"', description: 'Packet capture on the management interface', tags: [packet capture, tcpdump, management interface]}
+  - {template: 'ping source {src_ip} host {host}', description: 'Ping a host from an interface address', tags: [ping, reachability]}
+  - {template: 'traceroute host {host}', description: 'Traceroute to a host', tags: [traceroute]}
+  - {template: 'show log traffic direction equal backward', description: 'Recent traffic log entries', tags: [logs, traffic log]}
+  - {template: 'show log system direction equal backward', description: 'Recent system log entries', tags: [logs, system log, events]}
+  - {template: 'less mp-log {file}', description: 'Read a management-plane log file', tags: [logs, debug logs]}
+  - {template: 'show vpn ike-sa', description: 'IKE (phase 1) SAs', tags: [vpn, ipsec, ike, phase1]}
+  - {template: 'show vpn ipsec-sa', description: 'IPsec (phase 2) SAs', tags: [vpn, ipsec tunnel, phase2]}
+  - {template: 'test vpn ike-sa gateway {gateway}', description: 'Initiate IKE negotiation for a gateway', tags: [vpn, ike, test tunnel]}
+  - {template: 'show global-protect-gateway current-user', description: 'Connected GlobalProtect users', tags: [vpn users, globalprotect]}
+  # --- HA ---
+  - {template: 'show high-availability state', description: 'HA state of local and peer firewall', tags: [ha status, high availability, cluster]}
+  - {template: 'show high-availability all', description: 'Full HA configuration and link status', tags: [ha status, ha links]}
+  - {template: 'request high-availability state suspend', description: 'Suspend the local firewall in HA (fail over)', tags: [ha failover, suspend], risk: high}
+  - {template: 'request high-availability state functional', description: 'Return a suspended firewall to functional', tags: [ha, resume]}
+  # --- configuration ---
+  - {template: 'set cli pager off', description: 'Disable paging', tags: [paging, terminal length]}
+  - {template: 'set cli config-output-format set', description: 'Show configuration as set commands', tags: [config format, set format]}
+  - {template: 'show config running', description: 'Running configuration (XML)', tags: [running config, configuration, backup]}
+  - {template: 'configure', description: 'Enter configuration mode', tags: [configure, config mode]}
+  - {template: 'show', description: 'Show candidate configuration (in config mode)', tags: [candidate config, configuration], mode: config}
+  - {template: 'show config diff', description: 'Diff between candidate and running configuration', tags: [compare config, diff, pending changes]}
+  - {template: 'validate full', description: 'Validate the candidate configuration', tags: [validate, commit check], mode: config}
+  - {template: 'commit', description: 'Commit the candidate configuration', tags: [commit, save config], mode: config, risk: medium}
+  - {template: 'commit description "{comment}"', description: 'Commit with a description', tags: [commit, save config], mode: config, risk: medium}
+  - {template: 'save config to {filename}', description: 'Save the candidate config to a named file', tags: [save config, backup], mode: config}
+  - {template: 'revert config', description: 'Discard uncommitted candidate changes', tags: [revert, discard changes], mode: config, risk: medium}
+  - {template: 'load config from {filename}', description: 'Load a saved configuration as candidate', tags: [load config, restore config], mode: config, risk: high}
+  - {template: 'set deviceconfig system hostname {hostname}', description: 'Set the hostname', tags: [hostname, set hostname], mode: config}
+  # --- system / destructive ---
+  - {template: 'request restart system', description: 'Reboot the firewall', tags: [reboot, restart], risk: high}
+  - {template: 'request shutdown system', description: 'Shut down the firewall', tags: [shutdown, power off], risk: high}
+  - {template: 'request system software install version {version}', description: 'Install a PAN-OS version', tags: [firmware upgrade, software install], risk: critical}
+  - {template: 'request system private-data-reset', description: 'Delete all logs and configuration (factory reset)', tags: [factory reset, erase, private data reset], risk: critical}

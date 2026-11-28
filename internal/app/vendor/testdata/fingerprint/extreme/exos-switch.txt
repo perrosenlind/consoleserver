@@ -1,0 +1,39 @@
+* X460-LAB-A.1 # show switch
+
+SysName:          X460-LAB-A
+SysLocation:      lab-rack-1
+SysContact:       noc
+System MAC:       00:00:5E:00:53:10
+System Type:      X460-G2-48p-10G4
+
+SysHealth check:  Enabled (Normal)
+Recovery Mode:    All
+System Watchdog:  Enabled
+
+Current Time:     Mon Mar 18 10:00:00 2024
+Timezone:         [Auto DST Disabled] GMT Offset: 0 minutes, name is UTC.
+Boot Time:        Mon Mar  4 10:00:00 2024
+Boot Count:       12
+Next Reboot:      None scheduled
+System UpTime:    14 days 0 hours 0 minutes 0 seconds
+
+Current State:    OPERATIONAL
+Image Selected:   primary
+Image Booted:     primary
+Primary ver:      31.7.1.4
+Secondary ver:    31.3.1.3
+
+Config Selected:  primary.cfg
+Config Booted:    primary.cfg
+
+* X460-LAB-A.2 # show version
+Switch      : 800000-00-01 1840N-00001 Rev 01 BootROM: 2.0.1.7    IMG: 31.7.1.4
+PSU-1       : Internal PSU-1 800000-00-01 1840N-00002
+PSU-2       :
+
+Image   : ExtremeXOS version 31.7.1.4 by release-manager
+          on Mon Jan 01 00:00:00 UTC 2024
+BootROM : 2.0.1.7
+Diagnostics : 5.4
+
+* X460-LAB-A.3 #

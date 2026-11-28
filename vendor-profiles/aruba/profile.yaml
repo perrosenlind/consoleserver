@@ -1,0 +1,51 @@
+id: aruba
+name: HPE Aruba Networking
+description: 'HPE switching: ArubaOS-CX, ArubaOS-Switch (ProCurve) and HPE/H3C Comware'
+aliases: [hpe, hp, procurve, h3c]
+platforms:
+  - {id: aoscx, name: ArubaOS-CX, description: 'AOS-CX switches (6xxx/8xxx/10xxx)'}
+  - {id: procurve, name: ArubaOS-Switch, description: 'ArubaOS-Switch / ProCurve (2530/2920/2930/3810/5400R)'}
+  - {id: comware, name: Comware, description: 'HPE FlexNetwork / H3C Comware 5/7'}
+fingerprint:
+  prompts:
+    # AOS-CX / ProCurve: "CX-LAB-A# ", "HP-2920(config)# " (shared with Cisco/Arista/Dell -> low evidence)
+    - {id: prompt-hash, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*)(\([\w-]+\))?[#>] ?', weight: 10, evidence: 5}
+    # Comware: "<HPE-LAB>" / "[HPE-LAB]" (shared with Huawei VRP)
+    - {id: prompt-angle, pattern: '^<(?P<hostname>[\w.-]+)>', weight: 15, evidence: 5, platform: comware}
+    - {id: prompt-square, pattern: '^\[(?P<hostname>[\w.-]+)\]', weight: 12, evidence: 3, platform: comware}
+  banners:
+    - {id: cx-banner, pattern: '^ArubaOS-CX\s*$', weight: 90, platform: aoscx}
+    - {id: cx-copyright, pattern: 'Copyright .*Hewlett Packard Enterprise Development LP', weight: 30, evidence: 20}
+    - id: procurve-model
+      pattern: '^(?:HP|HPE|Aruba|ProCurve) (?P<model>J[A-Z0-9]{4,5}A? [\w+-]+ Switch)'
+      weight: 70
+      platform: procurve
+    - {id: procurve-status, pattern: 'Status and Counters - General System Information', weight: 80, platform: procurve}
+    - {id: procurve-press-key, pattern: '^Press any key to continue', weight: 30, evidence: 20, platform: procurve}
+    - id: comware-version
+      pattern: '^(?:HPE|HP|H3C) Comware (?:Platform )?Software, Version (?P<version>[\d.]+, (?:Release|ESS|Feature) \S+)'
+      weight: 95
+      platform: comware
+    - {id: comware-copyright, pattern: 'Copyright \(c\) \d{4}-\d{4} (?:New H3C|Hangzhou H3C|Hewlett-Packard|Hewlett Packard Enterprise)', weight: 30, evidence: 15, platform: comware}
+  rules:
+    # AOS-CX show version / show system
+    - {id: cx-version, pattern: '^Version\s+: (?P<version>[A-Z]{2}\.\d+\.\d+\.\d+\w*)\s*$', weight: 60, platform: aoscx}
+    - {id: cx-build-id, pattern: '^Build ID\s+: ArubaOS-CX:', weight: 80, platform: aoscx}
+    - {id: cx-product, pattern: '^Product Name\s+: (?P<model>.+?)\s*$', weight: 50, evidence: 20, platform: aoscx}
+    - {id: cx-serial, pattern: '^Chassis Serial Nbr\s+: (?P<serial>\S+)', weight: 60, platform: aoscx}
+    - {id: cx-hostname, pattern: '^Hostname\s+: (?P<hostname>\S+)\s*$', weight: 40, evidence: 0}
+    - {id: cx-vsx-role, pattern: '^Device Role\s+: (?P<ha_role>primary|secondary)\b', weight: 50, evidence: 5, platform: aoscx}
+    # ProCurve show system
+    - {id: procurve-name, pattern: '^\s*System Name\s+: (?P<hostname>\S+)', weight: 50, evidence: 5, platform: procurve}
+    - {id: procurve-sw-rev, pattern: '^\s*Software revision\s*:?\s+(?P<version>[A-Z]{1,2}\.\d+\.\d+\.\d+)', weight: 60, platform: procurve}
+    - {id: procurve-serial, pattern: 'Serial Number\s+: (?P<serial>[A-Z0-9]+)\s*$', weight: 50, evidence: 5, platform: procurve}
+    # Comware display version / display device manuinfo
+    - {id: comware-uptime, pattern: '^(?:HPE|HP|H3C) (?P<model>.+?) uptime is ', weight: 60, evidence: 30, platform: comware}
+    - {id: comware-serial, pattern: '^DEVICE_SERIAL_NUMBER\s*: ?(?P<serial>\S+)', weight: 50, evidence: 20, platform: comware}
+    - {id: comware-sysname, pattern: '^\s*sysname (?P<hostname>\S+)', weight: 40, evidence: 0}
+  probes:
+    - {id: wake, command: "\r", kind: passive, description: 'Press Enter to elicit the prompt'}
+    - {id: cx-version, command: show version, kind: active, platforms: [aoscx], description: 'AOS-CX version'}
+    - {id: cx-system, command: show system, kind: active, platforms: [aoscx, procurve], description: 'Hostname, product and serial'}
+    - {id: comware-version, command: display version, kind: active, platforms: [comware], description: 'Comware version and model'}
+    - {id: comware-manuinfo, command: display device manuinfo, kind: active, platforms: [comware], description: 'Comware serial number'}

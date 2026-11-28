@@ -1,0 +1,32 @@
+id: dell
+name: Dell Technologies
+description: 'Dell networking switches (SmartFabric OS10, OS9 / FTOS)'
+aliases: [dell emc, force10, ftos, os10]
+platforms:
+  - {id: os10, name: OS10, description: 'Dell SmartFabric OS10 (Debian-based)'}
+  - {id: os9, name: OS9, description: 'Dell Networking OS9 / Force10 FTOS'}
+fingerprint:
+  prompts:
+    # "OS10#", "OS10(config)#", "S4048-LAB-A#"
+    - {id: prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*)(\(conf[\w-]*\))?[#>]', weight: 20, evidence: 8}
+    - {id: os10-login, pattern: '^OS10 login: ?$', weight: 20, evidence: 40, platform: os10}
+  banners:
+    - {id: os10-copyright, pattern: '^Copyright \(c\) \d{4}-\d{4} by Dell Inc\.', weight: 60}
+    - {id: os9-force10-boot, pattern: '^(Dell|Force10) (Networks )?(Systems )?Boot', weight: 40, platform: os9}
+  rules:
+    - {id: os10-banner, pattern: '^Dell (EMC )?(SmartFabric OS10|Networking OS10)', weight: 95, platform: os10}
+    - {id: os10-version, pattern: '^OS Version: (?P<version>\d+\.\d+\S*)', weight: 70, evidence: 30, platform: os10}
+    - {id: os10-build, pattern: '^Build Version: \d+\.\d+', weight: 30, evidence: 20, platform: os10}
+    - {id: os9-banner, pattern: '^(Dell|Force10)( Force10)? Real Time Operating System Software', weight: 95, platform: os9}
+    - {id: os9-version, pattern: '^(Dell|Force10) Application Software Version: (?P<version>\S+)', weight: 80, platform: os9}
+    - {id: system-type, pattern: '^System Type: (?P<model>[\w-]+)', weight: 60, evidence: 10}
+    - {id: uptime-hostname, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) uptime is ', weight: 40, evidence: 0}
+    - {id: service-tag, pattern: '^\s*Service Tag\s*:\s*(?P<serial>[A-Z0-9]{7})\s*$', weight: 60, evidence: 5}
+    - {id: os9-serial, pattern: '^\s*Serial Number\s*:\s*(?P<serial>[A-Z0-9]{8,20})\s*$', weight: 50, evidence: 0}
+    - {id: config-hostname, pattern: '^hostname (?P<hostname>\S+)\s*$', weight: 45, evidence: 0}
+    - {id: vlt-role, pattern: '^\s*Role\s*:\s*(?P<ha_role>primary|secondary)\s*$', weight: 50, evidence: 5, ignore_case: true, map: {ha_role: {primary: primary, secondary: secondary}}}
+  probes:
+    - {id: wake, command: "\r", kind: passive, description: 'Press Enter to elicit the prompt'}
+    - {id: show-version, command: show version, kind: active, description: 'OS version and system type'}
+    - {id: show-inventory, command: show inventory, kind: active, description: 'Service tag and serial numbers'}
+    - {id: show-vlt, command: show vlt 1, kind: active, platforms: [os10], description: 'VLT role'}

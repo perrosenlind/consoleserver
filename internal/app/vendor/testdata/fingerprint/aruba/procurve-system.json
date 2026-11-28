@@ -1,0 +1,2 @@
+{"vendor": "aruba", "platform": "procurve", "min_confidence": 0.9,
+ "fields": {"hostname": "HP-2920-LAB", "model": "J9729A 2920-48G-POE+ Switch", "serial": "SG00000002", "version": "WB.16.10.0023"}}

@@ -1,0 +1,70 @@
+# Default risk rules (scope vendor:arista).
+risk:
+  - id: reload
+    name: Reload
+    pattern: '^\s*reload(\s+(now|power|in\s+\S+|at\s+.*))?\s*$'
+    action: approval
+    match: [reload, reload now, 'reload in 5']
+    nomatch: [show reload cause, show reload, 'reload-delay mlag 300']
+  - id: write-erase
+    name: Erase startup configuration
+    pattern: '^\s*(write\s+erase|erase\s+startup-config|delete\s+(flash:/?)?startup-config)\b'
+    action: block
+    match: [write erase, write erase now, erase startup-config, 'delete flash:startup-config', delete startup-config]
+    nomatch: [write memory, show startup-config, 'show running-config | include erase']
+  - id: delete-flash
+    name: Delete file from flash
+    pattern: '^\s*delete\s+(flash|drive|file):'
+    action: approval
+    match: ['delete flash:EOS-4.30.4M.swi']
+    nomatch: [dir flash:, 'show file flash:EOS.swi']
+  - id: format
+    name: Format filesystem
+    pattern: '^\s*format\s+\S+'
+    action: block
+    match: ['format flash:']
+    nomatch: [show format]
+  - id: boot-system
+    name: Change boot image
+    pattern: '^\s*boot\s+system\s+'
+    action: approval
+    match: ['boot system flash:EOS-4.30.4M.swi']
+    nomatch: [show boot-config]
+  - id: zerotouch
+    name: Zero touch provisioning reset
+    pattern: '^\s*zerotouch\s+(enable|cancel|disable)\b'
+    action: approval
+    match: [zerotouch enable, zerotouch cancel]
+    nomatch: [show zerotouch]
+  - id: bash-rm
+    name: Destructive shell command
+    pattern: '^\s*(bash\s+)?(sudo\s+)?rm\s+-r?f'
+    action: approval
+    match: ['bash sudo rm -rf /mnt/flash/x', 'rm -f /mnt/flash/startup-config']
+    nomatch: [bash ls -l /mnt/flash]
+redaction:
+  - id: enable-secret
+    name: Enable secret / password
+    pattern: '\benable\s+(?:secret|password)\s+(?:sha512\s+|\d\s+)?(\S+)'
+    match: ['enable secret sha512 $6$abc$def', 'enable password 0 lab-pass']
+    nomatch: [no enable secret]
+  - id: username-secret
+    name: Local user secret
+    pattern: '^\s*username\s+\S+\s+(?:privilege\s+\d+\s+)?(?:role\s+\S+\s+)?(?:secret|password)\s+(?:sha512\s+|\d\s+)?(\S+)'
+    match: ['username admin privilege 15 role network-admin secret sha512 $6$salt$hash', 'username lab secret 0 labpass']
+    nomatch: [username admin nopassword]
+  - id: snmp-community
+    name: SNMP community
+    pattern: '^\s*snmp-server\s+community\s+(\S+)'
+    match: [snmp-server community lab-ro ro]
+    nomatch: [snmp-server contact noc]
+  - id: bgp-password
+    name: BGP neighbor password
+    pattern: '\bneighbor\s+\S+\s+password\s+(?:\d\s+)?(\S+)'
+    match: ['neighbor 192.0.2.1 password 7 AbCdEf==', 'neighbor SPINES password labkey']
+    nomatch: [neighbor 192.0.2.1 remote-as 65000]
+  - id: tacacs-key
+    name: TACACS/RADIUS key
+    pattern: '^\s*(?:tacacs|radius)-server\s+(?:host\s+\S+\s+)?key\s+(?:\d\s+)?(\S+)'
+    match: ['tacacs-server key 7 070C285F4D06', 'radius-server host 192.0.2.5 key labkey']
+    nomatch: [tacacs-server host 192.0.2.5]

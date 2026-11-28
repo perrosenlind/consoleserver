@@ -1,0 +1,2 @@
+{"vendor": "cisco", "platform": "nxos", "min_confidence": 0.9,
+ "fields": {"hostname": "N9K-LAB-A", "model": "Nexus9000 C93180YC-EX", "serial": "FDO00000A01", "version": "9.3(10)"}}

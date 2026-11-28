@@ -1,0 +1,39 @@
+synonyms:
+  packet capture: [capture-packet, mirror]
+  running config: [current-configuration]
+  save config: [save]
+  bgp neighbors: [bgp peer]
+commands:
+  - {template: 'display version', description: 'VRP version, model and uptime', tags: [version, uptime, model], keywords: [firmware, software]}
+  - {template: 'display esn', description: 'Equipment serial number (ESN)', tags: [serial number, esn], keywords: [inventory]}
+  - {template: 'display device', description: 'Boards, power and fan status', tags: [hardware, inventory, environment]}
+  - {template: 'display cpu-usage', description: 'CPU utilization', tags: [cpu, utilization]}
+  - {template: 'display memory-usage', description: 'Memory utilization', tags: [memory]}
+  - {template: 'display current-configuration', description: 'Show the running configuration', tags: [running config, configuration, backup], keywords: [show run]}
+  - {template: 'display saved-configuration', description: 'Show the saved (startup) configuration', tags: [startup config, saved config]}
+  - {template: 'display interface brief', description: 'Interface status summary with utilization and errors', tags: [interface status, interface brief], keywords: [up down]}
+  - {template: 'display interface {interface}', description: 'Interface detail including CRC and error counters', tags: [interface errors, interface counters], keywords: [crc, input errors]}
+  - {template: 'display ip interface brief', description: 'IP interfaces and addresses', tags: [ip interfaces, interface addresses]}
+  - {template: 'display ip routing-table', description: 'IPv4 routing table', tags: [routing table, routes]}
+  - {template: 'display ip routing-table {prefix}', description: 'Route lookup for a prefix', tags: [route lookup, routing table]}
+  - {template: 'display bgp peer', description: 'BGP peer summary', tags: [bgp neighbors, bgp peer, bgp summary]}
+  - {template: 'display ospf peer brief', description: 'OSPF neighbor summary', tags: [ospf neighbors, neighbors]}
+  - {template: 'display vlan', description: 'VLAN table', tags: [vlan, vlans]}
+  - {template: 'display mac-address', description: 'MAC address table', tags: [mac table, mac address]}
+  - {template: 'display arp', description: 'ARP table', tags: [arp, arp table]}
+  - {template: 'display lldp neighbor brief', description: 'LLDP neighbors', tags: [lldp neighbors, neighbors]}
+  - {template: 'display stp brief', description: 'Spanning tree port states', tags: [spanning tree, stp]}
+  - {template: 'display eth-trunk', description: 'Eth-Trunk (link aggregation) status', tags: [link aggregation, eth-trunk, lacp]}
+  - {template: 'display vrrp brief', description: 'VRRP state', tags: [vrrp, high availability]}
+  - {template: 'display logbuffer', description: 'Log buffer', tags: [logs, logging]}
+  - {template: 'display transceiver verbose', description: 'Optical transceiver DOM readings', tags: [transceiver, optics, dom]}
+  - {template: 'capture-packet interface {interface} destination terminal', description: 'Capture packets on an interface and print them to the terminal', tags: [packet capture, capture-packet, sniffer], keywords: [pcap, capture traffic]}
+  - {template: 'ping {host}', description: 'Ping a host', tags: [ping, reachability]}
+  - {template: 'tracert {host}', description: 'Traceroute to a host', tags: [traceroute, tracert]}
+  - {template: 'system-view', description: 'Enter system view (configuration mode)', mode: config, tags: [configure, config mode]}
+  - {template: 'sysname {hostname}', description: 'Set the device name', mode: config, tags: [hostname, set hostname]}
+  - {template: 'commit', description: 'Commit candidate configuration (two-stage mode, VRP8/CE)', mode: config, tags: [commit], risk: medium}
+  - {template: 'save', description: 'Save the running configuration', tags: [save config], risk: medium}
+  - {template: 'reboot', description: 'Reboot the device', tags: [reboot, restart], risk: high}
+  - {template: 'reset saved-configuration', description: 'Erase the saved configuration (factory defaults after reboot)', tags: [factory reset, erase config], risk: critical}
+  - {template: 'startup system-software {file}', description: 'Set the system software for next startup', tags: [firmware upgrade, boot image], risk: high}

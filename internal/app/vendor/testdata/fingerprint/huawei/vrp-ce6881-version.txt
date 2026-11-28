@@ -1,0 +1,18 @@
+
+Info: The max number of VTY users is 21, the number of current VTY users online is 1, and total number of terminal users online is 1.
+      The current login time is 2024-03-18 10:00:00.
+<CE-LAB-B>display version
+Huawei Versatile Routing Platform Software
+VRP (R) software, Version 8.180 (CE6881 V300R020C10SPC200)
+Copyright (C) 2012-2021 Huawei Technologies Co., Ltd.
+HUAWEI CE6881-48S6CQ uptime is 30 days, 1 hour, 2 minutes
+Patch Version: V300R020SPH001
+
+CE6881-48S6CQ(Master) 1 : uptime is  30 days, 1 hour, 1 minute
+        StartupTime 2024/02/17   09:00:00
+Memory    Size    : 4096 M bytes
+Flash     Size    : 2048 M bytes
+<CE-LAB-B>system-view
+[~CE-LAB-B]display current-configuration | include sysname
+sysname CE-LAB-B
+[~CE-LAB-B]

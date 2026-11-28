@@ -1,0 +1,35 @@
+id: paloalto
+name: Palo Alto Networks
+description: 'PAN-OS next-generation firewalls (PA-series hardware, VM-Series)'
+aliases: [pan, panos, pan-os]
+platforms:
+  - {id: panos, name: PAN-OS, description: 'PAN-OS firewall operating system'}
+fingerprint:
+  prompts:
+    # HA-aware prompt: "admin@PA-LAB-A(active)> " / "admin@PA-LAB-A(passive)# "
+    - id: prompt-ha
+      pattern: '^[\w.-]+@(?P<hostname>[A-Za-z0-9][\w.-]*)\((?P<ha_role>active|passive|active-primary|active-secondary|suspended|non-functional|initial|tentative)\)[>#] ?'
+      weight: 60
+      evidence: 60
+    # Plain prompt shared with Junos: low evidence
+    - {id: prompt, pattern: '^[\w.-]+@(?P<hostname>[A-Za-z0-9][\w.-]*)[>#] ?', weight: 25, evidence: 12}
+  banners:
+    - {id: panos-name, pattern: '\bPAN-OS\b', weight: 60}
+    - {id: failed-attempts, pattern: '^Number of failed attempts since last successful login: \d+', weight: 30}
+    - {id: pa-login, pattern: '^(?P<model>PA-\d+\w*|PA-VM) login: ?$', weight: 40, evidence: 40}
+  rules:
+    # show system info
+    - {id: info-hostname, pattern: '^hostname: (?P<hostname>\S+)\s*$', weight: 60, evidence: 10}
+    - {id: info-model, pattern: '^model: (?P<model>(PA|VM|PA-VM)-?\S*)\s*$', weight: 80, evidence: 60}
+    - {id: info-serial, pattern: '^serial: (?P<serial>\S+)\s*$', weight: 80, evidence: 10}
+    - {id: info-sw-version, pattern: '^sw-version: (?P<version>\d+\.\d+\.\d+[\w.-]*)\s*$', weight: 90, evidence: 80}
+    - {id: info-app-version, pattern: '^(app|threat|av|wildfire|url-filtering)-version: ', weight: 20, evidence: 40}
+    - {id: info-family, pattern: '^family: \S+\s*$', weight: 20, evidence: 15}
+    - {id: info-vm-mode, pattern: '^vm-(license|uuid|mode): ', weight: 20, evidence: 40}
+    # show high-availability state
+    - {id: ha-local-state, pattern: '^\s*State: (?P<ha_role>active|passive|suspended|non-functional|initial|tentative|active-primary|active-secondary)\b', weight: 50, evidence: 0}
+    - {id: config-hostname, pattern: '^\s*set deviceconfig system hostname (?P<hostname>\S+)', weight: 50, evidence: 30}
+  probes:
+    - {id: wake, command: "\r", kind: passive, description: 'Press Enter to elicit the prompt'}
+    - {id: system-info, command: show system info, kind: active, description: 'Hostname, model, serial and PAN-OS version'}
+    - {id: ha-state, command: show high-availability state, kind: active, description: 'HA state of this firewall'}

@@ -1,0 +1,9 @@
+[admin@CHR-LAB-B] /ip address> /export terse
+# 2024-03-18 10:00:00 by RouterOS 7.11.2
+# software id = ABCD-0001
+#
+/interface bridge add name=bridge1
+/ip address add address=192.0.2.1/24 interface=bridge1 network=192.0.2.0
+/ip dns set servers=192.0.2.53
+/system identity set name=CHR-LAB-B
+[admin@CHR-LAB-B] /ip address>

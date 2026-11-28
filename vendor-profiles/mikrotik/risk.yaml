@@ -1,0 +1,60 @@
+# Default risk rules (scope vendor:mikrotik). RouterOS commands may be typed
+# from any menu level, so patterns accept an optional leading "/" path.
+risk:
+  - id: reset-configuration
+    name: Factory reset
+    pattern: '^\s*/?(system\s+)?reset-configuration\b'
+    action: block
+    match: [/system reset-configuration, '/system reset-configuration no-defaults=yes', reset-configuration]
+    nomatch: [/system resource print, /export]
+  - id: reboot
+    name: Reboot or shutdown
+    pattern: '^\s*/?(system\s+)?(reboot|shutdown)\b'
+    action: approval
+    match: [/system reboot, /system shutdown, reboot]
+    nomatch: [/system resource print, /system routerboard print, '/log print where message~"reboot"']
+  - id: file-remove
+    name: Remove file
+    pattern: '^\s*/?(file\s+)?remove\s+'
+    action: approval
+    match: ['/file remove backup.backup', '/file remove [find]']
+    nomatch: [/file print]
+  - id: package-downgrade
+    name: Package downgrade / uninstall / update install
+    pattern: '^\s*/?(system\s+package\s+)(downgrade|uninstall|update\s+install)\b'
+    action: approval
+    match: [/system package downgrade, '/system package update install', '/system package uninstall wireless']
+    nomatch: [/system package print, /system package update check-for-updates]
+  - id: remove-find
+    name: Mass remove of configuration items
+    pattern: '\bremove\s+\[\s*find\s*\]'
+    action: approval
+    match: ['/ip address remove [find]', '/ip firewall filter remove [ find ]']
+    nomatch: ['/ip address print where dynamic', '/ip address remove numbers=1']
+  - id: routerboard-upgrade
+    name: RouterBOOT firmware upgrade
+    pattern: '^\s*/?(system\s+routerboard\s+)upgrade\b'
+    action: approval
+    match: [/system routerboard upgrade]
+    nomatch: [/system routerboard print]
+redaction:
+  - id: password
+    name: Passwords
+    pattern: '\b(?:password|passphrase)=("[^"]*"|\S+)'
+    match: ['/user add name=lab password=s3cr3t group=full', 'add password="my pass" name=lab']
+    nomatch: [/user print]
+  - id: secret
+    name: Secrets (PPP, RADIUS, IPsec)
+    pattern: '\b(?:secret|ipsec-secret)=("[^"]*"|\S+)'
+    match: ['/ppp secret add name=lab password=x secret=abc', '/radius add secret="lab key" address=192.0.2.5']
+    nomatch: [/ppp secret print]
+  - id: wpa-psk
+    name: Wireless pre-shared keys
+    pattern: '\b(?:wpa2?-pre-shared-key|wpa3-pre-shared-key|passphrase|pre-shared-key)=("[^"]*"|\S+)'
+    match: ['wpa2-pre-shared-key=labwifi123', 'pre-shared-key="lab psk"']
+    nomatch: [authentication-types=wpa2-psk]
+  - id: auth-key
+    name: Routing authentication keys
+    pattern: '\b(?:authentication-key|auth-key|tcp-md5-key)=("[^"]*"|\S+)'
+    match: ['authentication-key=ospfkey', 'tcp-md5-key="bgp key"']
+    nomatch: [authentication=md5]

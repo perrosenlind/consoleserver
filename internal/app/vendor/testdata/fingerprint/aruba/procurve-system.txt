@@ -1,0 +1,35 @@
+
+HP J9729A 2920-48G-POE+ Switch
+Software revision WB.16.10.0023
+
+(C) Copyright 2022 Hewlett Packard Enterprise Development LP
+
+                       RESTRICTED RIGHTS LEGEND
+ Confidential computer software. Valid license from HPE required for
+ possession, use or copying.
+
+Press any key to continue
+
+HP-2920-LAB# show system
+
+ Status and Counters - General System Information
+
+  System Name        : HP-2920-LAB
+  System Contact     :
+  System Location    :
+
+  MAC Age Time (sec) : 300
+
+  Time Zone          : 0
+  Daylight Time Rule : None
+
+  Software revision  : WB.16.10.0023        Base MAC Addr      : 00005e-005302
+  ROM Version        : WB.16.03             Serial Number      : SG00000002
+
+  Up Time            : 12 days              Memory   - Total   : 339,329,536
+  CPU Util (%)       : 3                               Free    : 211,349,820
+
+  IP Mgmt  - Pkts Rx : 1,234                Packet   - Total   : 6600
+             Pkts Tx : 1,100                Buffers    Free    : 4340
+
+HP-2920-LAB#

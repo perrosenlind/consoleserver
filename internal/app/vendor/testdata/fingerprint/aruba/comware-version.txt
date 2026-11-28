@@ -1,0 +1,36 @@
+<HPE-LAB>display version
+HPE Comware Software, Version 7.1.070, Release 6635P07
+Copyright (c) 2010-2023 Hewlett Packard Enterprise Development LP
+HPE 5130-48G-4SFP+ EI Switch uptime is 0 weeks, 1 day, 2 hours, 3 minutes
+Last reboot reason : Cold reboot
+
+Boot image: flash:/5130ei-cmw710-boot-r6635p07.bin
+Boot image version: 7.1.070, Release 6635P07
+  Compiled Jun 01 2023 10:00:00
+System image: flash:/5130ei-cmw710-system-r6635p07.bin
+System image version: 7.1.070, Release 6635P07
+  Compiled Jun 01 2023 10:00:00
+
+Slot 1:
+Uptime is 0 weeks,1 day,2 hours,3 minutes
+5130-48G-4SFP+ EI Switch with 1 Processor
+BOARD TYPE:         5130-48G-4SFP+ EI Switch
+DRAM:               1024M bytes
+FLASH:              512M bytes
+PCB 1 Version:      VER.B
+Bootrom Version:    151
+CPLD 1 Version:     002
+Release Version:    HPE 5130-48G-4SFP+ EI Switch JG936A-6635P07
+Patch Version  :    None
+Reboot Cause  :     ColdReboot
+[SubSlot 0] 48GE+4SFP Plus
+
+<HPE-LAB>display device manuinfo
+Slot 1 CPU 0:
+DEVICE_NAME          : 5130-48G-4SFP+ EI JG936A
+DEVICE_SERIAL_NUMBER : CN00000001
+MAC_ADDRESS          : 0000-5E00-5303
+MANUFACTURING_DATE   : 2021-03-01
+VENDOR_NAME          : HPE
+
+<HPE-LAB>

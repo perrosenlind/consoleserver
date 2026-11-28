@@ -1,0 +1,20 @@
+SW-LAB-A>enable
+SW-LAB-A#show version
+Arista DCS-7050SX3-48YC8-R
+Hardware version: 11.02
+Serial number: JPE00000001
+Hardware MAC address: 0000.5e00.5301
+System MAC address: 0000.5e00.5301
+
+Software image version: 4.30.4M
+Architecture: x86_64
+Internal build version: 4.30.4M-33783213.4304M
+Internal build ID: 0a1b2c3d-0000-0000-0000-000000000001
+Image format version: 3.0
+Image optimization: Strata-4GB
+
+Uptime: 2 weeks, 1 day, 3 hours and 4 minutes
+Total memory: 8099628 kB
+Free memory: 5501064 kB
+
+SW-LAB-A#

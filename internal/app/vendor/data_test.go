@@ -275,21 +275,29 @@ func checkResult(t *testing.T, res FingerprintResult, w fixtureWant) {
 	}
 }
 
-// TestFixturesAreFake enforces the public-repo rule: fixture serials and
-// addresses must be obviously fake / documentation ranges.
+// TestFixturesAreFake enforces the public-repo rule: addresses in fixtures
+// must come from documentation ranges (RFC 5737 / RFC 7042 MAC 00-00-5E-00-53-xx).
 func TestFixturesAreFake(t *testing.T) {
-	ipRe := regexp.MustCompile(`\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b`)
+	ipRe := regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
+	addrCtx := regexp.MustCompile(`(?i)(address|\bip\b|inet|gateway|server|host|route|neighbor|peer|next-hop|via)`)
+	macRe := regexp.MustCompile(`(?i)\b([0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|\b[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\b|\b[0-9a-f]{6}-[0-9a-f]{6}\b`)
+	hex := func(s string) string {
+		return strings.ToLower(strings.NewReplacer(":", "", "-", "", ".", "").Replace(s))
+	}
 	for _, f := range loadFixtures(t) {
-		for _, m := range ipRe.FindAllStringSubmatch(f.text, -1) {
-			ip := m[0]
-			if strings.HasPrefix(ip, "192.0.2.") || strings.HasPrefix(ip, "198.51.100.") || strings.HasPrefix(ip, "203.0.113.") ||
-				strings.HasPrefix(ip, "10.") || strings.HasPrefix(ip, "192.168.") || strings.HasPrefix(ip, "127.") ||
-				strings.HasPrefix(ip, "0.") || strings.HasPrefix(ip, "255.") || m[1] == "1" && m[2] == "0" {
-				continue
+		for _, line := range strings.Split(f.text, "\n") {
+			if addrCtx.MatchString(line) {
+				for _, ip := range ipRe.FindAllString(line, -1) {
+					if !strings.HasPrefix(ip, "192.0.2.") && !strings.HasPrefix(ip, "198.51.100.") && !strings.HasPrefix(ip, "203.0.113.") &&
+						!strings.HasPrefix(ip, "255.") && !strings.HasPrefix(ip, "0.") && !strings.HasPrefix(ip, "127.") {
+						t.Errorf("%s: non-documentation IP %s in %q", f.name, ip, line)
+					}
+				}
 			}
-			// Version-like strings (e.g. 4.30.4.1) are allowed when not in an address context.
-			if strings.Contains(f.text, "ip address "+ip) || strings.Contains(f.text, "address: "+ip) {
-				t.Errorf("%s: non-documentation IP %s", f.name, ip)
+			for _, mac := range macRe.FindAllString(line, -1) {
+				if !strings.HasPrefix(hex(mac), "00005e0053") {
+					t.Errorf("%s: non-documentation MAC %s", f.name, mac)
+				}
 			}
 		}
 	}

@@ -1,0 +1,22 @@
+VSP-LAB-A:1#show sys-info
+
+General Info :
+
+        SysDescr     : VSP-4900-48P (8.10.0.0)
+        SysName      : VSP-LAB-A
+        SysUpTime    : 12 day(s), 03:04:05
+        SysContact   : noc
+        SysLocation  : lab-rack-2
+
+Chassis Info:
+
+        Chassis            : 4900-48P
+        Serial#            : 2000G-00001
+        H/W Revision       : 01
+        H/W Config         : none
+        Part Number        : EN0000000-01
+        Base MAC Addr      : 00:00:5e:00:53:20
+        MacAddrCapacity    : 256
+        System MTU         : 1950
+
+VSP-LAB-A:1#

@@ -1,0 +1,78 @@
+synonyms:
+  packet capture: [monitor traffic]
+  save config: [commit]
+  running config: [show configuration]
+  compare config: [show compare, diff]
+  ha status: [chassis cluster status]
+commands:
+  # --- status / inventory ---
+  - {template: 'show version', description: 'Hostname, model and Junos version', tags: [version, firmware, hostname], keywords: [software, release]}
+  - {template: 'show chassis hardware', description: 'Chassis, module and transceiver inventory with serial numbers', tags: [serial number, inventory, hardware, transceiver], keywords: [sfp, optics]}
+  - {template: 'show chassis alarms', description: 'Active chassis alarms', tags: [alarms, chassis alarms], keywords: [faults]}
+  - {template: 'show system alarms', description: 'Active system alarms (e.g. rescue config missing)', tags: [alarms, system alarms]}
+  - {template: 'show chassis environment', description: 'Temperatures, fans and power supplies', tags: [environment, temperature, fans, power]}
+  - {template: 'show chassis routing-engine', description: 'Routing engine CPU, memory, uptime and mastership', tags: [cpu, memory, routing engine, uptime]}
+  - {template: 'show system uptime', description: 'System uptime and last configuration change', tags: [uptime, time]}
+  - {template: 'show system processes extensive', description: 'Processes by CPU usage (top)', tags: [cpu, processes, top]}
+  - {template: 'show system storage', description: 'Filesystem usage', tags: [storage, disk, flash]}
+  - {template: 'show ntp associations', description: 'NTP peers and synchronization state', tags: [ntp, time sync]}
+  - {template: 'show interfaces diagnostics optics {interface}', description: 'Transceiver DOM (light levels)', tags: [transceiver, optics, dom, light levels]}
+  # --- interfaces ---
+  - {template: 'show interfaces terse', description: 'Interface admin/link status and addresses', tags: [interface status, interfaces, ip address], keywords: [up down]}
+  - {template: 'show interfaces {interface} extensive', description: 'Detailed interface counters including errors and drops', tags: [interface errors, interface counters], keywords: [crc, drops, input errors]}
+  - {template: 'show interfaces descriptions', description: 'Interface descriptions', tags: [interface description]}
+  - {template: 'clear interfaces statistics {interface}', description: 'Clear interface counters', tags: [clear counters], risk: medium}
+  - {template: 'show lacp interfaces', description: 'LACP state of aggregated Ethernet members', tags: [link aggregation, lacp, ae]}
+  - {template: 'show lldp neighbors', description: 'LLDP neighbors', tags: [lldp neighbors, neighbors]}
+  - {template: 'show ethernet-switching table', description: 'MAC address table (EX/QFX)', tags: [mac table, mac address]}
+  - {template: 'show vlans', description: 'VLANs and member interfaces', tags: [vlan, vlans]}
+  - {template: 'show spanning-tree interface', description: 'Spanning tree port states', tags: [spanning tree, stp]}
+  - {template: 'show arp no-resolve', description: 'ARP table', tags: [arp, arp table]}
+  # --- routing ---
+  - {template: 'show route', description: 'Routing table', tags: [routing table, routes]}
+  - {template: 'show route {prefix}', description: 'Route lookup for a prefix', tags: [route lookup, routing table]}
+  - {template: 'show route summary', description: 'Route counts per table and protocol', tags: [routing table summary, routes]}
+  - {template: 'show bgp summary', description: 'BGP neighbor summary and prefix counts', tags: [bgp summary, bgp neighbors, bgp peers]}
+  - {template: 'show bgp neighbor {neighbor_ip}', description: 'Detailed BGP neighbor state', tags: [bgp neighbors, bgp peer]}
+  - {template: 'show route receive-protocol bgp {neighbor_ip}', description: 'Routes received from a BGP neighbor', tags: [bgp received routes, bgp]}
+  - {template: 'show route advertising-protocol bgp {neighbor_ip}', description: 'Routes advertised to a BGP neighbor', tags: [bgp advertised routes, bgp]}
+  - {template: 'show ospf neighbor', description: 'OSPF neighbors', tags: [ospf neighbors, neighbors]}
+  - {template: 'show ospf interface', description: 'OSPF interfaces', tags: [ospf interface]}
+  - {template: 'show isis adjacency', description: 'IS-IS adjacencies', tags: [isis adjacency, neighbors]}
+  - {template: 'show vrrp summary', description: 'VRRP group state', tags: [vrrp, high availability]}
+  # --- troubleshooting ---
+  - {template: 'monitor traffic interface {interface} no-resolve matching "{filter}"', description: 'Packet capture (tcpdump) of control-plane traffic on an interface', tags: [packet capture, tcpdump, sniffer], keywords: [capture traffic, pcap]}
+  - {template: 'ping {host} count {count}', description: 'Ping a host', tags: [ping, reachability]}
+  - {template: 'traceroute {host}', description: 'Traceroute to a host', tags: [traceroute]}
+  - {template: 'show log messages | last {lines}', description: 'Last lines of the system log', tags: [logs, syslog, messages]}
+  - {template: 'show log {file}', description: 'Show a log file', tags: [logs]}
+  - {template: 'show security flow session destination-prefix {prefix}', description: 'SRX flow sessions to a destination', tags: [sessions, session table, connections]}
+  - {template: 'show security ike security-associations', description: 'IKE (phase 1) SAs', tags: [vpn, ipsec, ike, phase1]}
+  - {template: 'show security ipsec security-associations', description: 'IPsec (phase 2) SAs', tags: [vpn, ipsec tunnel, phase2]}
+  - {template: 'show security policies hit-count', description: 'Security policy hit counters', tags: [firewall policy, hit count]}
+  - {template: 'show chassis cluster status', description: 'SRX chassis cluster redundancy group status', tags: [ha status, high availability, cluster]}
+  - {template: 'show chassis cluster interfaces', description: 'SRX cluster control/fabric link status', tags: [ha links, cluster]}
+  - {template: 'request chassis cluster failover redundancy-group {group} node {node}', description: 'Manual cluster failover of a redundancy group', tags: [ha failover, cluster], risk: high}
+  # --- configuration ---
+  - {template: 'show configuration | display set', description: 'Running configuration as set commands', tags: [running config, configuration, backup], keywords: [show run]}
+  - {template: 'show configuration', description: 'Running configuration (hierarchical)', tags: [running config, configuration]}
+  - {template: 'configure exclusive', description: 'Enter exclusive configuration mode', tags: [configure, config mode]}
+  - {template: 'configure private', description: 'Enter private configuration mode', tags: [configure, config mode]}
+  - {template: 'show | compare', description: 'Show uncommitted candidate changes', tags: [compare config, diff, pending changes], mode: config}
+  - {template: 'show | compare rollback {n}', description: 'Compare candidate with a rollback configuration', tags: [compare config, rollback], mode: config}
+  - {template: 'commit check', description: 'Validate the candidate configuration without applying it', tags: [commit check, validate], mode: config}
+  - {template: 'commit confirmed {minutes}', description: 'Commit with automatic rollback unless confirmed', tags: [commit, commit confirmed, save config], mode: config, risk: medium}
+  - {template: 'commit comment "{comment}"', description: 'Commit the candidate configuration with a comment', tags: [commit, save config], mode: config, risk: medium}
+  - {template: 'rollback {n}', description: 'Load a previous configuration into the candidate', tags: [rollback, restore config], mode: config, risk: medium}
+  - {template: 'show system commit', description: 'Commit history', tags: [commit history, rollback]}
+  - {template: 'load merge terminal', description: 'Merge configuration pasted from the terminal', tags: [load config, paste config], mode: config, risk: medium}
+  - {template: 'load set terminal', description: 'Load set commands pasted from the terminal', tags: [load config, paste config], mode: config, risk: medium}
+  - {template: 'set system host-name {hostname}', description: 'Set the hostname', tags: [hostname, set hostname], mode: config}
+  - {template: 'request system configuration rescue save', description: 'Save the current committed config as rescue config', tags: [rescue config, save config]}
+  # --- system / destructive ---
+  - {template: 'request system reboot', description: 'Reboot the device', tags: [reboot, restart], risk: high}
+  - {template: 'request system halt', description: 'Halt the device', tags: [shutdown, halt], risk: high}
+  - {template: 'request system power-off', description: 'Power off the device', tags: [shutdown, power off], risk: high}
+  - {template: 'request system software add {package} reboot', description: 'Install a Junos package and reboot', tags: [firmware upgrade, software install], risk: critical}
+  - {template: 'request system zeroize', description: 'Erase all configuration and logs and return to factory defaults', tags: [factory reset, zeroize, erase], risk: critical}
+  - {template: 'load factory-default', description: 'Load factory default configuration into the candidate', tags: [factory reset, factory default], mode: config, risk: critical}

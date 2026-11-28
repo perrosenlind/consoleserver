@@ -1,0 +1,44 @@
+procedures:
+  - id: exos
+    platforms: [exos]
+    prompt: '^\*? ?[A-Za-z0-9][\w.-]*\.\d+ # ?$'
+    paging_disable: [disable clipaging]
+    paging_restore: [enable clipaging]
+    capture_command: show configuration
+    start_marker: '^#$'
+    end_marker: '^\*? ?[A-Za-z0-9][\w.-]*\.\d+ # ?$'
+    include_markers: false
+    strip: ['^\*? ?[A-Za-z0-9][\w.-]*\.\d+ # ?show configuration\s*$', '^\s*Press <SPACE> to continue']
+    file_extension: .xsf
+    deploy:
+      # EXOS has no config mode: commands apply immediately.
+      strategy: paste
+      mode: merge
+      save: [save configuration]
+      line_delay_ms: 30
+      error_patterns: ['% Invalid input detected', 'Error:', '% Ambiguous command', '% Incomplete command']
+      verify_prompts: ['^\*? ?[A-Za-z0-9][\w.-]*\.\d+ # ?$']
+      confirm:
+        '\(y/N\)': 'y'
+        '\(y/n\)': 'y'
+  - id: voss
+    platforms: [voss]
+    prompt: '^[A-Za-z0-9][\w.-]*:\d+(\([\w/-]+\))?[#>] ?$'
+    paging_disable: [enable, terminal more disable]
+    paging_restore: [terminal more enable]
+    capture_command: show running-config
+    start_marker: '^# ?Slot \d+|^config terminal'
+    end_marker: '^[A-Za-z0-9][\w.-]*:\d+#\s?$'
+    include_markers: true
+    strip: ['^[A-Za-z0-9][\w.-]*:\d+#\s?show running-config\s*$', '^\s*--More--']
+    file_extension: .cfg
+    deploy:
+      strategy: paste-config-mode
+      mode: merge
+      enter: [enable, configure terminal]
+      exit: [end]
+      save: [save config]
+      line_delay_ms: 30
+      config_prompt: '^[A-Za-z0-9][\w.-]*:\d+\(config[\w/-]*\)# ?$'
+      error_patterns: ['% Invalid input detected', 'Error:', '% Incomplete command']
+      verify_prompts: ['^[A-Za-z0-9][\w.-]*:\d+# ?$']

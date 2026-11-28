@@ -1,0 +1,39 @@
+synonyms:
+  packet capture: [sniffer, tool sniffer, torch]
+  running config: [export]
+  hostname: [identity]
+  bgp neighbors: [bgp session]
+commands:
+  - {template: '/system resource print', description: 'RouterOS version, uptime, CPU and memory', tags: [version, uptime, cpu, memory], keywords: [firmware, board]}
+  - {template: '/system routerboard print', description: 'RouterBOARD model, serial number and firmware', tags: [serial number, model, firmware], keywords: [inventory]}
+  - {template: '/system identity print', description: 'Show the system identity (hostname)', tags: [hostname, identity]}
+  - {template: '/system identity set name={name}', description: 'Set the system identity (hostname)', mode: config, tags: [set hostname, identity]}
+  - {template: '/system health print', description: 'Voltage, temperature and fan readings', tags: [environment, temperature, power]}
+  - {template: '/system clock print', description: 'Date, time and time zone', tags: [time, clock]}
+  - {template: '/log print', description: 'Show the log', tags: [logs, logging]}
+  - {template: '/export', description: 'Export the configuration (non-default values)', tags: [running config, configuration, backup], keywords: [show run]}
+  - {template: '/export verbose', description: 'Export the configuration including defaults', tags: [full configuration, running config]}
+  - {template: '/export file={filename}', description: 'Export the configuration to a .rsc file', tags: [backup config, save config]}
+  - {template: '/system backup save name={filename}', description: 'Create a binary backup', tags: [backup, save config], risk: medium}
+  - {template: '/interface print', description: 'List interfaces and their status', tags: [interface status, interfaces]}
+  - {template: '/interface print stats', description: 'Interface counters including errors and drops', tags: [interface errors, interface counters], keywords: [rx-error, drops]}
+  - {template: '/interface ethernet monitor {interface} once', description: 'Ethernet link status, speed and SFP diagnostics', tags: [link status, transceiver, sfp]}
+  - {template: '/ip address print', description: 'IP addresses per interface', tags: [ip interfaces, interface addresses]}
+  - {template: '/ip route print', description: 'IPv4 routing table', tags: [routing table, routes]}
+  - {template: '/ip route print where dst-address={prefix}', description: 'Route lookup for a prefix', tags: [route lookup, routing table]}
+  - {template: '/routing bgp session print', description: 'BGP sessions (RouterOS v7)', tags: [bgp neighbors, bgp session, bgp summary]}
+  - {template: '/routing bgp peer print status', description: 'BGP peers and state (RouterOS v6)', tags: [bgp neighbors, bgp peer]}
+  - {template: '/routing ospf neighbor print', description: 'OSPF neighbors', tags: [ospf neighbors, neighbors]}
+  - {template: '/ip arp print', description: 'ARP table', tags: [arp, arp table]}
+  - {template: '/interface bridge host print', description: 'Bridge host (MAC) table', tags: [mac table, mac address, bridge host]}
+  - {template: '/interface vlan print', description: 'VLAN interfaces', tags: [vlan, vlans]}
+  - {template: '/ip neighbor print', description: 'Discovered neighbors (MNDP/CDP/LLDP)', tags: [lldp neighbors, neighbors, discovery]}
+  - {template: '/ip firewall connection print', description: 'Connection tracking table', tags: [sessions, connections, conntrack]}
+  - {template: '/tool sniffer quick interface={interface}', description: 'Quick packet capture printed to the terminal', tags: [packet capture, sniffer], keywords: [pcap, capture traffic, tcpdump]}
+  - {template: '/tool torch interface={interface}', description: 'Real-time traffic per flow on an interface', tags: [traffic monitor, torch, bandwidth]}
+  - {template: '/ping {host}', description: 'Ping a host', tags: [ping, reachability]}
+  - {template: '/tool traceroute {host}', description: 'Traceroute to a host', tags: [traceroute]}
+  - {template: '/system reboot', description: 'Reboot the router', tags: [reboot, restart], risk: high}
+  - {template: '/system shutdown', description: 'Shut down the router', tags: [shutdown, power off], risk: high}
+  - {template: '/system reset-configuration', description: 'Reset to factory defaults (erases configuration)', tags: [factory reset, erase config], risk: critical}
+  - {template: '/system package update install', description: 'Download and install RouterOS updates (reboots)', tags: [firmware upgrade, update], risk: high}

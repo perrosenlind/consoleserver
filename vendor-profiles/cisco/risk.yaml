@@ -1,0 +1,108 @@
+# Default risk rules (scope vendor:cisco). match/nomatch are self-tests run at load.
+risk:
+  - id: write-erase
+    name: Erase startup configuration
+    pattern: '^\s*(wr(ite)?\s+erase|erase\s+(startup-config|nvram:|/all\s+nvram:))(\s|$)'
+    action: block
+    match: [write erase, wr erase, erase startup-config, 'erase nvram:']
+    nomatch: [show run | include erase, show startup-config, '! write erase later']
+  - id: factory-reset
+    name: Factory reset
+    pattern: '^\s*factory-reset\s+(all|config|keep-licensing-info)\b'
+    action: block
+    match: [factory-reset all, factory-reset keep-licensing-info]
+    nomatch: [show factory-reset status]
+  - id: format
+    name: Format or erase a filesystem
+    pattern: '^\s*(format|erase)\s+(flash|bootflash|disk\d|usbflash\d|sdflash|slot\d|nvram)\d?:'
+    action: block
+    match: ['format flash:', 'erase bootflash:', 'format disk0:']
+    nomatch: ['dir flash:', 'show flash:']
+  - id: delete-files
+    name: Delete files from flash
+    pattern: '^\s*delete\s+(/force\s+|/recursive\s+)*\S*(flash|bootflash|disk\d)\d?:'
+    action: approval
+    match: ['delete flash:c2960x.bin', 'delete /force /recursive bootflash:old', 'delete disk0:/asa.bin']
+    nomatch: ['dir bootflash:', 'show version | include flash']
+  - id: reload
+    name: Reload / reboot
+    pattern: '^\s*(reload|reboot)(\s+(in|at|/?noconfirm|quick|save-config|slot|module|all|fast|warm|standby|peer|reason|max-hold-time)\b.*)?\s*$'
+    action: approval
+    match: [reload, reload in 10, 'reload /noconfirm', reload noconfirm, reboot, reload slot 1]
+    nomatch: [show reload, reload cancel, show run | include reload]
+  - id: no-boot-system
+    name: Remove boot image configuration
+    pattern: '^\s*no\s+boot\s+(system|nxos|kickstart)\b'
+    action: approval
+    match: [no boot system, no boot system flash:c2960x.bin, no boot nxos]
+    nomatch: [boot system flash:c2960x.bin, show boot]
+  - id: install-remove
+    name: Remove installed software packages
+    pattern: '^\s*install\s+(remove|deactivate)\b'
+    action: approval
+    platforms: [iosxe, nxos]
+    match: [install remove inactive, install deactivate file bootflash:pkg.bin]
+    nomatch: [show install summary]
+  - id: clear-config
+    name: Clear configuration
+    pattern: '^\s*(clear\s+configure\s+all|clear\s+config(uration)?\s+all|write\s+erase\s+boot)\b'
+    action: block
+    match: [clear configure all, write erase boot]
+    nomatch: [clear counters, clear configure access-list ACL-TEST-not-all]
+  - id: shutdown-interface
+    name: Shut down an interface (possible lockout)
+    pattern: '^\s*shut(down)?\s*$'
+    action: approval
+    match: [shutdown, shut, '  shutdown']
+    nomatch: [no shutdown, show interfaces shutdown-list]
+redaction:
+  - id: enable-secret
+    name: Enable secret / password
+    pattern: '\benable\s+(?:secret|password)\s+(?:level\s+\d+\s+)?(?:\d\s+)?(\S+)'
+    match: [enable secret 9 $9$fakehashvalue, enable password lab-pass, enable secret level 15 5 $1$abc$def]
+    nomatch: [enable, show enable]
+  - id: username-secret
+    name: Local user secret / password
+    pattern: '\busername\s+\S+\s+(?:privilege\s+\d+\s+)?(?:secret|password)\s+(?:\d\s+)?(\S+)'
+    match: [username admin privilege 15 secret 9 $9$fakehashvalue, username ops password 0 plaintext-lab]
+    nomatch: [username admin privilege 15, show users]
+  - id: snmp-community
+    name: SNMP community
+    pattern: '\bsnmp-server\s+community\s+(\S+)'
+    match: [snmp-server community lab-community RO, snmp-server community lab-rw RW 10]
+    nomatch: [snmp-server location lab, snmp-server enable traps]
+  - id: key-string
+    name: Key chain / generic keys
+    pattern: '\bkey-string\s+(?:\d\s+)?(\S+)'
+    match: [key-string 7 0822455D0A16, key-string lab-key]
+    nomatch: [key chain LAB]
+  - id: aaa-server-key
+    name: TACACS+/RADIUS keys
+    pattern: '\b(?:tacacs-server|radius-server|tacacs|radius)\b.*?\bkey\s+(?:\d\s+)?(\S+)'
+    match: [tacacs-server host 192.0.2.10 key 7 0822455D0A16, radius-server host 192.0.2.11 key lab-radius]
+    nomatch: [radius-server dead-criteria time 5]
+  - id: server-key-line
+    name: Key line inside tacacs/radius server block
+    pattern: '^\s*key\s+(?:\d\s+)?(\S+)\s*$'
+    match: ['  key 7 0822455D0A16', ' key lab-secret']
+    nomatch: [key chain LAB, ' key-string lab']
+  - id: isakmp-key
+    name: ISAKMP pre-shared key
+    pattern: '\bcrypto\s+isakmp\s+key\s+(?:\d\s+)?(\S+)'
+    match: [crypto isakmp key lab-psk address 192.0.2.20]
+    nomatch: [crypto isakmp policy 10]
+  - id: pre-shared-key
+    name: IKE pre-shared key
+    pattern: '\b(?:ikev[12]\s+(?:local|remote)-authentication\s+)?pre-shared-key\s+(?:local\s+|remote\s+)?(?:\d\s+)?(\S+)'
+    match: [ikev2 local-authentication pre-shared-key lab-psk, pre-shared-key local lab-psk, ' pre-shared-key 0 lab-psk']
+    nomatch: [authentication local pre-share]
+  - id: asa-passwd
+    name: ASA passwd / enable password
+    pattern: '^\s*passwd\s+(\S+)'
+    match: [passwd lab-pass encrypted]
+    nomatch: [show passwd-policy-not]
+  - id: ospf-auth
+    name: Routing protocol authentication keys
+    pattern: '\b(?:message-digest-key\s+\d+\s+md5|authentication-key|password)\s+(?:\d\s+)?(\S+)'
+    match: [ip ospf message-digest-key 1 md5 lab-md5, ip ospf authentication-key lab-key, neighbor 192.0.2.1 password lab-bgp]
+    nomatch: [ip ospf authentication message-digest]

@@ -1,0 +1,11 @@
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+rules:
+  - {class: prompt, pattern: '^(<[A-Za-z0-9][\w.-]*>|\[[~*]?[A-Za-z0-9][\w./:-]*\])'}
+  - {class: error, pattern: '^Error: .*$'}
+  - {class: error, pattern: 'Unrecognized command found at .*$'}
+  - {class: warning, pattern: '^Warning: .*$'}
+  - {class: success, pattern: '^Info: .*$'}
+  - {class: interface, pattern: '\b(GigabitEthernet|XGigabitEthernet|25GE|40GE|100GE|10GE|Ethernet|Eth-Trunk|Vlanif|LoopBack|MEth|NULL|Tunnel)\d+(\/\d+)*(\.\d+)?\b'}
+  - {class: interface, pattern: '\b(GE|XGE)\d+\/\d+\/\d+\b'}
+  - {class: keyword, pattern: '^\s*(interface|sysname|vlan|ip|bgp|ospf|undo|quit|return|commit|aaa|user-interface|stp|lldp)\b'}
+  - {class: comment, pattern: '^#.*$'}

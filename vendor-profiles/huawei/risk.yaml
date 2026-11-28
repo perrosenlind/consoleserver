@@ -1,0 +1,65 @@
+# Default risk rules (scope vendor:huawei).
+risk:
+  - id: reboot
+    name: Reboot
+    pattern: '^\s*reboot(\s+(fast|slot\s+\d+|force))*\s*$'
+    action: approval
+    match: [reboot, reboot fast, reboot slot 1]
+    nomatch: [display reboot-info, 'reboot-info']
+  - id: reset-saved-config
+    name: Erase saved configuration
+    pattern: '^\s*reset\s+saved-configuration\b'
+    action: block
+    match: [reset saved-configuration, ' reset saved-configuration backup']
+    nomatch: [display saved-configuration, reset counters interface]
+  - id: format
+    name: Format storage
+    pattern: '^\s*format\s+\S+'
+    action: block
+    match: ['format flash:', format cfcard]
+    nomatch: [display format]
+  - id: delete-unreserved
+    name: Permanently delete file
+    pattern: '^\s*delete\s+(/unreserved\s+|/force\s+)*\S+'
+    action: approval
+    match: ['delete /unreserved flash:/vrpcfg.zip', 'delete flash:/old.cc']
+    nomatch: [display delete-file, undo delete]
+  - id: reset-factory
+    name: Factory configuration reset
+    pattern: '^\s*reset\s+factory-configuration\b'
+    action: block
+    match: [reset factory-configuration]
+    nomatch: [display factory-configuration]
+  - id: startup-software
+    name: Change startup software or configuration
+    pattern: '^\s*startup\s+(system-software|saved-configuration)\s+\S+'
+    action: approval
+    match: ['startup system-software flash:/V200R021.cc', 'startup saved-configuration empty.cfg']
+    nomatch: [display startup]
+  - id: undo-all
+    name: Clear configuration with clear configuration
+    pattern: '^\s*clear\s+configuration\b'
+    action: approval
+    match: [clear configuration interface GigabitEthernet0/0/1]
+    nomatch: [display configuration commit list]
+redaction:
+  - id: local-user-password
+    name: Local user password
+    pattern: '\blocal-user\s+\S+\s+password\s+(?:irreversible-cipher|cipher|simple)\s+(\S+)'
+    match: ['local-user admin password irreversible-cipher $1c$abcdef$', 'local-user lab password cipher %^%#abc%^%#']
+    nomatch: [local-user admin privilege level 15]
+  - id: snmp-community
+    name: SNMP community
+    pattern: '\bsnmp-agent\s+community\s+(?:read|write)\s+(?:cipher\s+)?(\S+)'
+    match: ['snmp-agent community read cipher %^%#xyz%^%#', 'snmp-agent community write lab-rw']
+    nomatch: [snmp-agent sys-info version v3]
+  - id: pre-shared-key
+    name: IKE pre-shared key
+    pattern: '\bpre-shared-key\s+(?:cipher|simple)\s+(\S+)'
+    match: ['pre-shared-key cipher %^%#abc%^%#', 'pre-shared-key simple labkey']
+    nomatch: [authentication-method pre-share]
+  - id: auth-key
+    name: Routing / RADIUS / HWTACACS keys
+    pattern: '\b(?:authentication-mode\s+\S+(?:\s+\d+)?|shared-key|password)\s+cipher\s+(\S+)'
+    match: ['ospf authentication-mode md5 1 cipher %^%#abc%^%#', 'shared-key cipher %^%#def%^%#', 'peer 192.0.2.1 password cipher %^%#ghi%^%#']
+    nomatch: [authentication-mode hwtacacs]

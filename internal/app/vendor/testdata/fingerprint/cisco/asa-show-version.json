@@ -1,0 +1,2 @@
+{"vendor": "cisco", "platform": "asa", "min_confidence": 0.9,
+ "fields": {"hostname": "ASA-LAB-A", "model": "ASA5516", "serial": "JAD000000A1", "version": "9.16(4)", "ha_role": "active"}}

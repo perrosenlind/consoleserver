@@ -1,0 +1,14 @@
+Aboot 9.0.3-4core-14874014
+
+Press Control-C now to enter Aboot shell
+Booting flash:/EOS-4.29.2F.swi
+Starting new kernel
+Welcome to Arista Networks EOS 4.29.2F
+[  OK  ] Started Login Service.
+
+LEAF-LAB-B login: admin
+Last login: Mon Mar 18 10:00:00 on ttyS0
+LEAF-LAB-B>show hostname
+Hostname: LEAF-LAB-B
+FQDN:     LEAF-LAB-B.example.net
+LEAF-LAB-B>

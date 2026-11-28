@@ -1,0 +1,2 @@
+{"vendor": "dell", "platform": "os9", "min_confidence": 0.9,
+ "fields": {"hostname": "S4048-LAB-A", "model": "S4048-ON", "serial": "DEF5678", "version": "9.14(2.12)"}}

@@ -1,0 +1,77 @@
+procedures:
+  - id: ios
+    platforms: [ios, iosxe]
+    prompt: '^[A-Za-z0-9][\w.-]*(\(config[\w-]*\))?[#>]\s*$'
+    paging_disable: [terminal length 0, terminal width 0]
+    capture_command: show running-config
+    start_marker: '^(Building configuration|Current configuration)'
+    end_marker: '^end\s*$'
+    include_markers: false
+    strip:
+      - '^\s*--More--\s*$'
+      - '^[A-Za-z0-9][\w.-]*[#>]\s*show running-config\s*$'
+    file_extension: .cfg
+    deploy:
+      strategy: paste-config-mode
+      mode: merge
+      enter: [configure terminal]
+      exit: [end]
+      save: [copy running-config startup-config]
+      line_delay_ms: 30
+      config_prompt: '^[A-Za-z0-9][\w.-]*\(config[\w-]*\)#\s*$'
+      error_patterns:
+        - '^\s*% Invalid input'
+        - '^\s*% Incomplete command'
+        - '^\s*% Ambiguous command'
+        - '^\s*% Unknown command'
+      verify_prompts: ['^[A-Za-z0-9][\w.-]*#\s*$']
+      confirm:
+        'Destination filename \[startup-config\]\?': ''
+        '\[confirm\]': ''
+  - id: nxos
+    platforms: [nxos]
+    prompt: '^[A-Za-z0-9][\w.-]*(\(config[\w-]*\))?#\s*$'
+    paging_disable: [terminal length 0]
+    capture_command: show running-config
+    start_marker: '^!Command: show running-config'
+    end_marker: '^[A-Za-z0-9][\w.-]*#\s*$'
+    include_markers: false
+    strip:
+      - '^!Running configuration last done at'
+      - '^!Time: '
+    file_extension: .cfg
+    deploy:
+      strategy: paste-config-mode
+      mode: merge
+      enter: [configure terminal]
+      exit: [end]
+      save: [copy running-config startup-config]
+      line_delay_ms: 30
+      config_prompt: '^[A-Za-z0-9][\w.-]*\(config[\w-]*\)#\s*$'
+      error_patterns: ['^\s*% Invalid command', '^\s*% Incomplete command', '^\s*% Invalid', '^ERROR:']
+      verify_prompts: ['^[A-Za-z0-9][\w.-]*#\s*$']
+      rollback: ['rollback running-config checkpoint {checkpoint}']
+  - id: asa
+    platforms: [asa]
+    prompt: '^[A-Za-z0-9][\w.-]*(\/(pri|sec)\/(act|stby))?(\(config[\w-]*\))?[#>]\s*$'
+    paging_disable: [terminal pager 0]
+    capture_command: show running-config
+    start_marker: '^: Saved'
+    end_marker: '^: end\s*$'
+    include_markers: false
+    strip:
+      - '^Cryptochecksum:'
+      - '^\s*<--- More --->\s*$'
+    file_extension: .cfg
+    deploy:
+      strategy: paste-config-mode
+      mode: merge
+      enter: [configure terminal]
+      exit: [end]
+      save: [write memory]
+      line_delay_ms: 30
+      config_prompt: '^[A-Za-z0-9][\w.-]*(\/(pri|sec)\/(act|stby))?\(config[\w-]*\)#\s*$'
+      error_patterns: ['^ERROR: ', '^\s*% Invalid input']
+      verify_prompts: ['^[A-Za-z0-9][\w.-]*(\/(pri|sec)\/(act|stby))?#\s*$']
+      confirm:
+        '\[confirm\]': ''

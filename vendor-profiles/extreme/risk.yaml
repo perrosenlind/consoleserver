@@ -1,0 +1,65 @@
+# Default risk rules (scope vendor:extreme). match/nomatch are self-tests run at load.
+risk:
+  - id: exos-unconfigure-switch
+    name: Unconfigure switch (factory reset)
+    pattern: '^\s*unconfig(ure)?\s+switch(\s+(all|erase(\s+all)?))?\s*$'
+    action: block
+    platforms: [exos]
+    match: [unconfigure switch, unconfigure switch all, unconfig switch erase all]
+    nomatch: [unconfigure vlan lab ipaddress, show switch]
+  - id: exos-reboot
+    name: Reboot
+    pattern: '^\s*reboot(\s|$)'
+    action: approval
+    platforms: [exos]
+    match: [reboot, reboot slot 2]
+    nomatch: [show reboot-history, configure reboot-loop-protection threshold 3]
+  - id: exos-rm
+    name: Delete file
+    pattern: '^\s*rm\s+\S+'
+    action: approval
+    platforms: [exos]
+    match: [rm primary.cfg, 'rm /usr/local/cfg/lab.xsf']
+    nomatch: [show rmon, rmon enable]
+  - id: voss-factorydefaults
+    name: Boot with factory defaults
+    pattern: '^\s*boot\s+config\s+flags\s+factorydefaults\b'
+    action: block
+    platforms: [voss]
+    match: [boot config flags factorydefaults]
+    nomatch: [no boot config flags factorydefaults, show boot config flags]
+  - id: voss-reset
+    name: Reset (reboot)
+    pattern: '^\s*(reset|boot)(\s+-y)?\s*$'
+    action: approval
+    platforms: [voss]
+    match: [reset, reset -y, boot]
+    nomatch: [show reset-history, clear-stats, 'reset counters']
+  - id: voss-delete
+    name: Delete file
+    pattern: '^\s*delete\s+\S+'
+    action: approval
+    platforms: [voss]
+    match: [delete /intflash/config.cfg, delete lab.cfg -y]
+    nomatch: [show delete-log]
+redaction:
+  - id: exos-account-encrypted
+    name: EXOS account password
+    pattern: '^\s*(?:configure|create)\s+account\s+(?:admin\s+|user\s+)?\S+\s+encrypted\s+("[^"]*"|\S+)'
+    match: ['configure account admin encrypted "$5$fake0000$abcdef"', 'create account admin labadmin encrypted "$5$fake$x"']
+    nomatch: [configure account admin password-policy min-length 8]
+  - id: exos-snmp-community
+    name: EXOS SNMP community
+    pattern: '^\s*configure\s+snmp\s+add\s+community\s+(?:readonly|readwrite)\s+(?:encrypted\s+)?("[^"]*"|\S+)'
+    match: ['configure snmp add community readonly lab-ro', 'configure snmp add community readwrite encrypted "fake0000"']
+    nomatch: [configure snmp sysName lab]
+  - id: voss-snmp-community
+    name: VOSS SNMP community
+    pattern: '^\s*snmp-server\s+community\s+("[^"]*"|\S+)'
+    match: ['snmp-server community lab-ro group readgrp index first secname readview']
+    nomatch: [snmp-server name VSP-LAB-A]
+  - id: voss-cli-password
+    name: VOSS CLI password
+    pattern: '^\s*cli\s+password\s+\S+\s+\S+\s+("[^"]*"|\S+)'
+    match: ['cli password rwa rwa labpass']
+    nomatch: [cli password-policy]

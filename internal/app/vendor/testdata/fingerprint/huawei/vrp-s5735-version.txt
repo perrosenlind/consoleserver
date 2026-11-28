@@ -1,0 +1,19 @@
+<HUAWEI-LAB>display version
+Huawei Versatile Routing Platform Software
+VRP (R) software, Version 5.170 (S5735 V200R021C10SPC600)
+Copyright (C) 2000-2022 HUAWEI TECH Co., Ltd.
+HUAWEI S5735-L48T4X-A1 Routing Switch uptime is 12 days, 3 hours, 4 minutes
+
+ES5D2T48C000 0(Master)  : uptime is 12 days, 3 hours, 3 minutes
+DDR             Memory Size : 512   M bytes
+FLASH Total     Memory Size : 512   M bytes
+FLASH Available Memory Size : 211   M bytes
+Pcb           Version   : VER.B
+BootROM       Version   : 0213.0000
+BootLoad      Version   : 0213.0000
+CPLD          Version   : 0107
+Software      Version   : VRP (R) Software, Version 5.170 (V200R021C10SPC600)
+FLASH         Version   : 0000.0000
+<HUAWEI-LAB>display esn
+ESN of slot 0: 2102350000000001
+<HUAWEI-LAB>

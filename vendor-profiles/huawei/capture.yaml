@@ -1,0 +1,34 @@
+procedures:
+  - id: vrp
+    platforms: [vrp]
+    prompt: '^(<[A-Za-z0-9][\w.-]*>|\[[~*]?[A-Za-z0-9][\w./:-]*\])\s*$'
+    # "screen-length 0 temporary" on VRP5 (S/AR); VRP8 (CE/NE) also accepts it.
+    paging_disable: [screen-length 0 temporary]
+    capture_command: display current-configuration
+    start_marker: '^(!Software Version|#)'
+    end_marker: '^return\s*$'
+    include_markers: true
+    strip:
+      - '^<[A-Za-z0-9][\w.-]*>\s*display current-configuration\s*$'
+      - '^\s*---- More ----\s*$'
+    file_extension: .cfg
+    deploy:
+      # VRP5: commands apply immediately. VRP8/CE two-stage mode: a "commit"
+      # is required before leaving system view (harmless "Error" on VRP5 is ignored by verify).
+      strategy: paste-config-mode
+      mode: merge
+      enter: [system-view]
+      commit: [commit]
+      exit: [return]
+      save: [save]
+      line_delay_ms: 20
+      config_prompt: '^\[[~*]?[A-Za-z0-9][\w./:-]*\]'
+      error_patterns:
+        - '^Error: '
+        - 'Unrecognized command found at'
+        - 'Incomplete command found at'
+        - 'Wrong parameter found at'
+      verify_prompts: ['^<[A-Za-z0-9][\w.-]*>\s*$']
+      confirm:
+        'Are you sure to continue\?\s*\[Y/N\]': 'y'
+        'Continue\?\s*\[Y/N\]': 'y'

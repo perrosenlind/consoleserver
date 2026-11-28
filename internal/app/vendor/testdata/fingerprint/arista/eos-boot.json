@@ -1,0 +1,2 @@
+{"vendor": "arista", "platform": "eos", "min_confidence": 0.8,
+ "fields": {"hostname": "LEAF-LAB-B"}}

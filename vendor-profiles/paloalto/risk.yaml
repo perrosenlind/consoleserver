@@ -1,0 +1,71 @@
+# Default risk rules (scope vendor:paloalto). match/nomatch are self-tests run at load.
+risk:
+  - id: private-data-reset
+    name: Private data reset (factory reset)
+    pattern: '^\s*request\s+system\s+private-data-reset\b'
+    action: block
+    match: [request system private-data-reset, '  request system private-data-reset shutdown']
+    nomatch: [show log system | match private-data-reset, show system info]
+  - id: maintenance-mode
+    name: Reboot into maintenance mode
+    pattern: '^\s*debug\s+system\s+maintenance-mode\b'
+    action: block
+    match: [debug system maintenance-mode]
+    nomatch: [debug system show]
+  - id: restart
+    name: Restart or shut down system
+    pattern: '^\s*request\s+(restart\s+system|shutdown\s+system|restart\s+dataplane)\b'
+    action: approval
+    match: [request restart system, request shutdown system, request restart dataplane]
+    nomatch: [show system restart-history, request restart software-status, show log system | match restart]
+  - id: software-install
+    name: Software install
+    pattern: '^\s*request\s+system\s+software\s+install\b'
+    action: approval
+    match: [request system software install version 10.2.7-h3]
+    nomatch: [request system software check, request system software info]
+  - id: load-config
+    name: Load / revert configuration
+    pattern: '^\s*(load\s+config\s+(partial|from|version|last-saved)|revert\s+config)\b'
+    action: approval
+    match: [load config from saved-1.xml, load config partial from-xpath /x to-xpath /y mode merge from a.xml, revert config]
+    nomatch: [save config to backup.xml, show config running]
+  - id: delete-config
+    name: Delete saved configuration
+    pattern: '^\s*delete\s+config\s+saved\b'
+    action: approval
+    match: [delete config saved backup.xml]
+    nomatch: [delete address host-192.0.2.10, show config saved backup.xml]
+  - id: clear-sessions
+    name: Clear all sessions
+    pattern: '^\s*clear\s+session\s+all\b'
+    action: approval
+    match: [clear session all, clear session all filter destination 192.0.2.10]
+    nomatch: [clear session id 12345, show session all]
+  - id: ha-suspend
+    name: HA suspend
+    pattern: '^\s*request\s+high-availability\s+state\s+suspend\b'
+    action: approval
+    match: [request high-availability state suspend]
+    nomatch: [request high-availability state functional, show high-availability state]
+redaction:
+  - id: password-phash
+    name: Admin password / phash
+    pattern: '\b(?:password|phash)\s+("[^"]*"|\S+)'
+    match: ['set mgt-config users admin phash $5$abcd$000000', 'set mgt-config users admin password Lab-Pass1']
+    nomatch: [set mgt-config users admin permissions role-based superuser yes]
+  - id: pre-shared-key
+    name: IKE pre-shared key / secrets
+    pattern: '\b(?:pre-shared-key\s+key|pre-shared-key|secret|community|auth-password|priv-password)\s+("[^"]*"|\S+)'
+    match: ['set network ike gateway gw1 authentication pre-shared-key key -AQ==abc', 'set shared server-profile radius r1 server s1 secret radiuslab']
+    nomatch: [set network ike gateway gw1 protocol version ikev2]
+  - id: snmp-community-string
+    name: SNMP community string
+    pattern: '\bsnmp-community-string\s+("[^"]*"|\S+)'
+    match: ['set deviceconfig system snmp-setting access-setting version v2c snmp-community-string public-lab']
+    nomatch: [show snmp statistics]
+  - id: api-key
+    name: API key
+    pattern: '\b(?:api-key|key=)\s*("[^"]*"|[A-Za-z0-9+/=]{16,})'
+    match: ['api-key LUFRPT1000000000000000000000', 'curl -k "https://192.0.2.1/api/?type=op&key=LUFRPT1000000000000000000=="']
+    nomatch: [set network ike gateway gw1 local-address ip 192.0.2.1]

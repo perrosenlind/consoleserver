@@ -1,0 +1,2 @@
+{"vendor": "juniper", "platform": "junos", "min_confidence": 0.9,
+ "fields": {"hostname": "r1-lab", "model": "mx204", "serial": "JN0000000AFC", "version": "21.4R3-S5.4"}}

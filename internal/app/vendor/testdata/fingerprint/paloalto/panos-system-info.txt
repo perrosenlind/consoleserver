@@ -1,0 +1,39 @@
+Number of failed attempts since last successful login: 0
+
+
+
+admin@PA-LAB-A(active)> show system info
+
+hostname: PA-LAB-A
+ip-address: 192.0.2.10
+public-ip-address: unknown
+netmask: 255.255.255.0
+default-gateway: 192.0.2.1
+ip-assignment: static
+ipv6-address: unknown
+ipv6-link-local-address: fe80::200:5eff:fe00:5310/64
+mac-address: 00:00:5e:00:53:10
+time: Mon Mar 18 10:00:00 2024
+uptime: 12 days, 3:04:05
+family: 3200
+model: PA-3220
+serial: 016000000001
+vm-mode: no
+cloud-mode: non-cloud
+sw-version: 10.2.7-h3
+global-protect-client-package-version: 0.0.0
+device-dictionary-version: 89-424
+app-version: 8822-8571
+app-release-date: 2024/03/12 15:03:57 UTC
+av-version: 0
+threat-version: 8822-8571
+wildfire-version: 0
+url-filtering-version: 20240318.20131
+logdb-version: 10.2.2
+platform-family: 3200
+multi-vsys: off
+operational-mode: normal
+advanced-routing: off
+device-certificate-status: Valid
+
+admin@PA-LAB-A(active)>

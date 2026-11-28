@@ -1,0 +1,31 @@
+id: arista
+name: Arista Networks
+description: 'Arista EOS switches and routers'
+aliases: [eos]
+platforms:
+  - {id: eos, name: EOS, description: 'Arista Extensible Operating System'}
+fingerprint:
+  prompts:
+    # "SW-LAB-A>", "SW-LAB-A#", "SW-LAB-A(config-if-Et1)#" (shared style with Cisco/Dell/Aruba CX)
+    - {id: prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*)(\(config[^)]*\))?[#>] ?', weight: 20, evidence: 5}
+    - {id: login-prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*) login: ?$', weight: 15, evidence: 3}
+  banners:
+    - {id: aboot, pattern: '^Aboot \d+\.\d+', weight: 70}
+    - {id: eos-banner, pattern: '\bArista Networks EOS\b|\bArista EOS\b', weight: 70}
+  rules:
+    # show version
+    - {id: version-model, pattern: '^Arista (?P<model>(DCS|CCS|vEOS|cEOS|AWE)[-\w]*)\s*$', weight: 90}
+    - {id: version-image, pattern: '^Software image version: (?P<version>\d+\.\d+\.\d+\S*)', weight: 80, evidence: 70}
+    - {id: version-serial, pattern: '^Serial number: ?(?P<serial>[A-Z0-9]{6,20})\s*$', weight: 70, evidence: 0}
+    - {id: version-hwmac, pattern: '^Hardware MAC address: [0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}', weight: 30, evidence: 10}
+    - {id: version-internal-build, pattern: '^Internal build version: ', weight: 40, evidence: 40}
+    - {id: version-image-format, pattern: '^Image format version: ', weight: 30, evidence: 30}
+    # show hostname
+    - {id: show-hostname, pattern: '^Hostname: (?P<hostname>\S+)\s*$', weight: 60, evidence: 0}
+    - {id: config-hostname, pattern: '^hostname (?P<hostname>\S+)\s*$', weight: 50, evidence: 0}
+    # show mlag detail: "State : primary"
+    - {id: mlag-role, pattern: '^\s*State\s*:\s*(?P<ha_role>primary|secondary)\s*$', weight: 50, evidence: 0}
+  probes:
+    - {id: wake, command: "\r", kind: passive, description: 'Press Enter to elicit the prompt'}
+    - {id: show-version, command: show version, kind: active, description: 'Model, serial number, EOS version'}
+    - {id: show-hostname, command: show hostname, kind: active, description: 'Hostname and FQDN'}

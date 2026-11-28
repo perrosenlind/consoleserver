@@ -1,0 +1,42 @@
+synonyms:
+  packet capture: [debug packet capture, mirror]
+  mac table: [fdb]
+  save config: [save configuration, save config]
+  isis adjacency: [fabric neighbors, spbm]
+commands:
+  # --- EXOS ---
+  - {template: 'show switch', description: 'System name, type, uptime and image versions', tags: [system status, hostname, version, uptime], platforms: [exos]}
+  - {template: 'show version', description: 'Serial numbers and image version', tags: [version, serial number, firmware], keywords: [inventory], platforms: [exos]}
+  - {template: 'show ports no-refresh', description: 'Port status summary', tags: [interface status, link status], platforms: [exos]}
+  - {template: 'show ports {port} rxerrors no-refresh', description: 'Receive error counters (CRC, alignment, oversize)', tags: [interface errors, crc], keywords: [rx errors, drops], platforms: [exos]}
+  - {template: 'show ports {port} txerrors no-refresh', description: 'Transmit error counters (collisions)', tags: [interface errors], platforms: [exos]}
+  - {template: 'show fdb', description: 'Forwarding database (MAC table)', tags: [mac table, mac address], platforms: [exos]}
+  - {template: 'show vlan', description: 'VLAN summary', tags: [vlan], platforms: [exos]}
+  - {template: 'show lldp neighbors', description: 'LLDP neighbors', tags: [lldp neighbors, neighbors], platforms: [exos]}
+  - {template: 'show iproute', description: 'IPv4 routing table', tags: [routing table, routes], platforms: [exos]}
+  - {template: 'show sharing', description: 'Link aggregation (load sharing) groups', tags: [link aggregation, lacp], platforms: [exos]}
+  - {template: 'show stacking', description: 'Stack members and roles', tags: [stacking, high availability], platforms: [exos]}
+  - {template: 'show log', description: 'System log', tags: [logs, event log], platforms: [exos]}
+  - {template: 'show configuration', description: 'Running configuration', tags: [running config, configuration], platforms: [exos]}
+  - {template: 'debug packet capture on interface {port}', description: 'Capture CPU-bound packets on a port', tags: [packet capture, tcpdump], platforms: [exos]}
+  - {template: 'debug packet capture off', description: 'Stop packet capture', tags: [packet capture, stop capture], platforms: [exos]}
+  - {template: 'disable clipaging', description: 'Disable CLI paging', tags: [paging, terminal length], platforms: [exos]}
+  - {template: 'save configuration', description: 'Save the running configuration', tags: [save config], risk: medium, platforms: [exos]}
+  - {template: 'reboot', description: 'Reboot the switch', tags: [reboot, restart], risk: high, platforms: [exos]}
+  - {template: 'unconfigure switch all', description: 'Reset the switch to factory defaults', tags: [factory reset, erase config], risk: critical, platforms: [exos]}
+  # --- VOSS ---
+  - {template: 'show sys-info', description: 'System description, name, serial and uptime', tags: [system status, version, serial number, hostname], platforms: [voss]}
+  - {template: 'show software', description: 'Installed software releases', tags: [version, firmware], platforms: [voss]}
+  - {template: 'show interfaces gigabitEthernet', description: 'Port status summary', tags: [interface status, link status], platforms: [voss]}
+  - {template: 'show interfaces gigabitEthernet error {port}', description: 'Port error counters', tags: [interface errors, crc], platforms: [voss]}
+  - {template: 'show isis adjacencies', description: 'IS-IS (SPBM fabric) adjacencies', tags: [isis adjacency, fabric neighbors, neighbors], platforms: [voss]}
+  - {template: 'show vlan basic', description: 'VLAN summary', tags: [vlan], platforms: [voss]}
+  - {template: 'show vlan mac-address-entry', description: 'MAC address table', tags: [mac table, mac address], platforms: [voss]}
+  - {template: 'show lldp neighbor', description: 'LLDP neighbors', tags: [lldp neighbors, neighbors], platforms: [voss]}
+  - {template: 'show ip route', description: 'IPv4 routing table', tags: [routing table, routes], platforms: [voss]}
+  - {template: 'show mlt', description: 'Multi-link trunks (link aggregation)', tags: [link aggregation, mlt], platforms: [voss]}
+  - {template: 'show running-config', description: 'Running configuration', tags: [running config, configuration], platforms: [voss]}
+  - {template: 'terminal more disable', description: 'Disable CLI paging', tags: [paging, terminal length], platforms: [voss]}
+  - {template: 'save config', description: 'Save the running configuration', tags: [save config], risk: medium, platforms: [voss]}
+  - {template: 'reset', description: 'Reboot the switch', tags: [reboot, restart], risk: high, platforms: [voss]}
+  - {template: 'boot config flags factorydefaults', description: 'Boot with factory default configuration on next restart', mode: config, tags: [factory reset], risk: critical, platforms: [voss]}

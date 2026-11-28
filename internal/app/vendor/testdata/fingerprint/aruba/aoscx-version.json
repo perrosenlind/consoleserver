@@ -1,0 +1,2 @@
+{"vendor": "aruba", "platform": "aoscx", "min_confidence": 0.9,
+ "fields": {"hostname": "CX-LAB-A", "model": "JL658A 6300M 24SFP+ 4SFP56 Swch", "serial": "SG00000001", "version": "FL.10.10.1060"}}

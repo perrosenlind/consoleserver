@@ -1,0 +1,35 @@
+id: extreme
+name: Extreme Networks
+description: 'ExtremeXOS / Switch Engine and VOSS / Fabric Engine switches'
+aliases: [exos, voss, vsp, switch-engine, fabric-engine]
+platforms:
+  - {id: exos, name: ExtremeXOS, description: 'ExtremeXOS / Switch Engine (X440/X460/X465/X590...)'}
+  - {id: voss, name: VOSS, description: 'VOSS / Fabric Engine (VSP 4000/7000/8000, 5520)'}
+fingerprint:
+  prompts:
+    # EXOS: "* X460-LAB-A.1 # " (asterisk = unsaved changes), "X460-LAB-A.12 # "
+    - {id: exos-prompt, pattern: '^\*? ?(?P<hostname>[A-Za-z0-9][\w.-]*)\.\d+ # ?', weight: 40, evidence: 35, platform: exos}
+    # VOSS: "VSP-LAB-A:1>", "VSP-LAB-A:1#", "VSP-LAB-A:1(config)#"
+    - {id: voss-prompt, pattern: '^(?P<hostname>[A-Za-z0-9][\w.-]*):\d+(\([\w/-]+\))?[#>] ?', weight: 40, evidence: 35, platform: voss}
+  banners:
+    - {id: exos-banner, pattern: 'ExtremeXOS|Extreme Networks Switch Engine', weight: 60, platform: exos}
+    - {id: voss-banner, pattern: 'VSP Operating System Software|Extreme Networks Fabric Engine|VOSS', weight: 60, platform: voss}
+    - {id: extreme-copyright, pattern: 'Copyright \(C\) \d{4}(-\d{4})? .*Extreme Networks', weight: 40, ignore_case: true}
+  rules:
+    # EXOS show version / show switch
+    - {id: exos-image, pattern: '^Image\s*: ExtremeXOS version (?P<version>[\d.]+)', weight: 90, platform: exos}
+    - {id: exos-image-any, pattern: 'ExtremeXOS version (?P<version>[\d.]+)', weight: 80, platform: exos}
+    - {id: exos-switch-serial, pattern: '^Switch\s*: \S+ (?P<serial>\S+) Rev ', weight: 50, evidence: 20, platform: exos}
+    - {id: exos-sysname, pattern: '^SysName:\s+(?P<hostname>\S+)', weight: 60, evidence: 30, platform: exos}
+    - {id: exos-systype, pattern: '^System Type:\s+(?P<model>\S+)', weight: 60, evidence: 15, platform: exos}
+    - {id: exos-primary-ver, pattern: '^Primary ver:\s+(?P<version>[\d.]+)', weight: 50, evidence: 30, platform: exos}
+    # VOSS show sys-info
+    - {id: voss-sysdescr, pattern: '^\s*SysDescr\s*: (?P<model>VSP-[\w-]+|XA\d+[\w-]*|\d{4}-[\w-]+) \((?P<version>[\d.]+)\)', weight: 90, platform: voss}
+    - {id: voss-sysname, pattern: '^\s*SysName\s*: (?P<hostname>\S+)', weight: 60, evidence: 20, platform: voss}
+    - {id: voss-serial, pattern: '^\s*Serial#\s*: (?P<serial>\S+)', weight: 50, evidence: 20, platform: voss}
+    - {id: voss-software, pattern: '^\s*Software Release\s*: (?P<version>[\d.]+)', weight: 50, evidence: 20, platform: voss}
+  probes:
+    - {id: wake, command: "\r", kind: passive, description: 'Press Enter to elicit the prompt'}
+    - {id: exos-switch, command: show switch, kind: active, platforms: [exos], description: 'SysName, system type and image versions'}
+    - {id: exos-version, command: show version, kind: active, platforms: [exos], description: 'Serial and image version'}
+    - {id: voss-sysinfo, command: show sys-info, kind: active, platforms: [voss], description: 'SysDescr, SysName and serial'}

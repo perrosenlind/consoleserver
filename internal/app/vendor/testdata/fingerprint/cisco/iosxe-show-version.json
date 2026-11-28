@@ -1,0 +1,2 @@
+{"vendor": "cisco", "platform": "iosxe", "min_confidence": 0.9,
+ "fields": {"hostname": "C9300-LAB-B", "model": "C9300-48P", "serial": "FOC0000X002", "version": "17.09.04a"}}
