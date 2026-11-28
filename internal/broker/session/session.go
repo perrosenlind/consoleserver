@@ -43,18 +43,19 @@ type Session struct {
 	logMu    sync.Mutex // guards creating/closing the log sink
 	logSink  atomic.Pointer[logHolder]
 
-	mu          sync.Mutex
-	state       contracts.SessionState
-	title       string
-	mode        contracts.TXMode
-	owner       string
-	cols, rows  int
-	explicitLog bool
-	attached    map[*attachment]struct{}
-	closed      bool
-	closedAt    *time.Time
-	closeOnce   sync.Once
-	closeDone   chan struct{}
+	mu         sync.Mutex
+	state      contracts.SessionState
+	title      string
+	mode       contracts.TXMode
+	owner      string
+	cols, rows int
+	logMode    contracts.LoggingMode // "" = auto
+	logReason  string                // last announced effective reason
+	attached   map[*attachment]struct{}
+	closed     bool
+	closedAt   *time.Time
+	closeOnce  sync.Once
+	closeDone  chan struct{}
 }
 
 type logHolder struct{ sink LogSink }
@@ -110,6 +111,7 @@ func (m *Manager) newSession(req contracts.OpenSessionRequest, ep backend.Endpoi
 		rows:      req.Rows,
 		attached:  map[*attachment]struct{}{},
 		closeDone: make(chan struct{}),
+		logReason: contracts.LogReasonOff,
 	}
 	s.lock = lock.New(lock.Options{DefaultTTL: m.cfg.LockTTL, Now: m.cfg.Now, OnEvent: s.onLockEvent})
 	return s
@@ -235,6 +237,7 @@ func (s *Session) Snapshot() contracts.Session {
 	return contracts.Session{
 		ID: s.id, Kind: s.kind, Target: s.target, Title: s.title, State: s.state,
 		TXMode: s.mode, TXOwner: s.owner, Logging: s.logSink.Load() != nil, Clients: cl,
+		LoggingMode: s.logModeLocked(), LoggingReason: s.loggingReasonLocked(),
 		ConfigLock: le, CreatedAt: s.created, Cols: s.cols, Rows: s.rows,
 		HeadSeq: s.ring.HeadSeq(), LogKey: s.logKey,
 	}
@@ -658,42 +661,104 @@ func (s *Session) resize(ctx context.Context, cols, rows int) error {
 
 // --- logging -----------------------------------------------------------------
 
-func (s *Session) setLogging(on bool, p contracts.Principal) {
-	s.mu.Lock()
-	s.explicitLog = on
-	s.mu.Unlock()
-	s.updateLogging()
-	s.m.emitAudit(contracts.Event{Category: "audit", Type: "session.logging_changed", SessionID: s.id, AdapterID: s.adapter.ID, Source: p.Source,
-		Message: fmt.Sprintf("logging explicitly %v", on), Data: map[string]any{"enabled": on, "by": principalName(p)}})
-}
-
-// loggingWanted implements the §16 policy: background logging off by default;
-// active while an interactive client is attached, if the adapter has
-// background_logging, or if explicitly enabled.
-func (s *Session) loggingWanted() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return false
+// loggingReasonLocked is the effective logging reason (s.mu held); "off"
+// means not logging.
+func (s *Session) loggingReasonLocked() string {
+	switch {
+	case s.closed:
+		return contracts.LogReasonOff
+	case s.adapter.BackgroundLogging:
+		return contracts.LogReasonBackground
 	}
-	if s.explicitLog || s.adapter.BackgroundLogging {
-		return true
+	switch s.logModeLocked() {
+	case contracts.LoggingOn:
+		return contracts.LogReasonExplicit
+	case contracts.LoggingOff:
+		return contracts.LogReasonOff
 	}
 	for a := range s.attached {
 		if a.a.Interactive {
-			return true
+			return contracts.LogReasonInteractive
 		}
 	}
-	return false
+	return contracts.LogReasonOff
+}
+
+func (s *Session) setLogging(on bool, p contracts.Principal) {
+	mode := contracts.LoggingOff
+	if on {
+		mode = contracts.LoggingOn
+	}
+	_ = s.setLoggingMode(mode, p)
+}
+
+// setLoggingMode sets the per-session logging mode (auto, on, off).
+func (s *Session) setLoggingMode(mode contracts.LoggingMode, p contracts.Principal) error {
+	switch mode {
+	case contracts.LoggingAuto, contracts.LoggingOn, contracts.LoggingOff:
+	case "":
+		mode = contracts.LoggingAuto
+	default:
+		return contracts.Errf(contracts.ErrInvalid, fmt.Sprintf("unknown logging mode %q (auto, on, off)", mode))
+	}
+	s.mu.Lock()
+	prev := s.logModeLocked()
+	s.logMode = mode
+	s.mu.Unlock()
+	s.updateLogging()
+	if prev != mode {
+		s.m.emitAudit(contracts.Event{Category: "audit", Type: "session.logging_changed", SessionID: s.id, AdapterID: s.adapter.ID, Source: p.Source,
+			Message: fmt.Sprintf("logging mode %s → %s", prev, mode), Data: map[string]any{"mode": string(mode), "prev_mode": string(prev), "by": principalName(p)}})
+	}
+	return nil
+}
+
+func (s *Session) logModeLocked() contracts.LoggingMode {
+	if s.logMode == "" {
+		return contracts.LoggingAuto
+	}
+	return s.logMode
+}
+
+// loggingDecision implements the §16 policy and the per-session mode:
+// adapter background_logging forces logging on; otherwise explicit on/off
+// wins; auto logs while an interactive client is attached.
+func (s *Session) loggingDecision() (bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.loggingReasonLocked()
+	return r != contracts.LogReasonOff, r
+}
+
+func (s *Session) loggingWanted() bool {
+	want, _ := s.loggingDecision()
+	return want
+}
+
+// announceLogging emits EvLoggingChanged when the effective reason changed.
+// Called with logMu held.
+func (s *Session) announceLogging(want bool, reason string) {
+	s.mu.Lock()
+	changed := s.logReason != reason && !s.closed
+	if changed {
+		s.logReason = reason
+	}
+	mode := s.logModeLocked()
+	s.mu.Unlock()
+	if changed {
+		s.event(contracts.SessionEvent{Type: contracts.EvLoggingChanged, Message: "logging " + reason,
+			Data: map[string]any{"logging": want, "reason": reason, "mode": string(mode)}})
+	}
 }
 
 func (s *Session) updateLogging() {
-	if s.m.cfg.Logs == nil {
-		return
-	}
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
-	want := s.loggingWanted()
+	want, reason := s.loggingDecision()
+	if s.m.cfg.Logs == nil {
+		s.announceLogging(want, reason)
+		return
+	}
 	cur := s.logSink.Load()
 	switch {
 	case want && cur == nil:
@@ -703,7 +768,11 @@ func (s *Session) updateLogging() {
 			return
 		}
 		s.logSink.Store(&logHolder{sink: sink})
+		s.announceLogging(want, reason) // recorded in the new log
+	case want:
+		s.announceLogging(want, reason) // e.g. interactive -> explicit
 	case !want && cur != nil:
+		s.announceLogging(want, reason) // recorded before the log closes
 		s.logSink.Store(nil)
 		s.appendMu.Lock() // no Offer in flight after this
 		s.appendMu.Unlock()

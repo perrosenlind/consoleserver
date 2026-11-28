@@ -537,6 +537,17 @@ func (m *Manager) SetLogging(_ context.Context, id string, on bool, p contracts.
 	return nil
 }
 
+// SetLoggingMode sets a session's logging mode: auto (log while an
+// interactive client is attached), on, or off. Adapter background_logging
+// still forces logging on.
+func (m *Manager) SetLoggingMode(_ context.Context, id string, mode contracts.LoggingMode, p contracts.Principal) error {
+	s, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	return s.setLoggingMode(mode, p)
+}
+
 func (m *Manager) AddBookmark(ctx context.Context, id string, comment string, p contracts.Principal) (contracts.Bookmark, error) {
 	s, err := m.get(id)
 	if err != nil {

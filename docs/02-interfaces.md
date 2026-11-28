@@ -101,7 +101,7 @@ POST   /broker/v1/sessions/{id}/config-lock/force-takeover {"principal","ttl"}  
 PUT    /broker/v1/sessions/{id}/settings           {"settings","principal"}
 PUT    /broker/v1/sessions/{id}/lines              {"lines","principal"}
 POST   /broker/v1/sessions/{id}/break              {"duration","principal"}
-PUT    /broker/v1/sessions/{id}/logging            {"enabled","principal"}
+PUT    /broker/v1/sessions/{id}/logging            {"mode":"auto|on|off","principal"} (legacy {"enabled":bool} = on/off)
 POST   /broker/v1/sessions/{id}/bookmarks          {"comment","principal"}        -> Bookmark
 GET    /broker/v1/sessions/{id}/log?from=RFC3339&to=RFC3339&format=text|raw|csl   (streamed download;
                                                    from/to optional = whole session; Content-Type per format)
@@ -123,6 +123,13 @@ GET    /broker/v1/health
 `ttl`/`duration` fields are Go duration strings (`contracts.Duration`); an omitted `ttl` means the
 broker default. Errors use the same `{"error": contracts.Error}` envelope as the public API.
 `Session.head_seq` is the newest seq in the session ring.
+**Logging state.** `Session.logging` (bool, a log writer is active), `Session.logging_mode`
+(`auto` default | `on` | `off`, set via `PUT .../logging`) and `Session.logging_reason`
+(`explicit` | `interactive` | `background` | `off`) explaining the effective state, for the UI. Rules:
+adapter `background_logging` forces logging on (`background`); otherwise `on` → `explicit`, `off` → `off`
+(explicit off overrides the interactive rule until set to `on`/`auto` or the session closes); `auto` logs
+while an interactive client is attached (`interactive`). Each change of the effective reason emits a
+`logging_changed` session event (`contracts.EvLoggingChanged`, `data: {logging, reason, mode}`).
 
 Stream: server→client **binary** messages, each one `contracts.Frame` encoded **big endian** as:
 `u8 dir(1 rx,2 tx,3 event) | u64 seq | i64 ts_ns | u8 len(source) | source | u16 len(client) | client | u32 len | payload`

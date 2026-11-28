@@ -486,11 +486,15 @@ settings and lines.
 | Condition | Logging active? |
 |---|---|
 | `background_logging=true` on the adapter (persisted, default **false**) | always, while the session exists |
-| Session has ≥ 1 interactive attachment (WEB, TCP, RFC2217) | yes |
-| `SetLogging(true)` at runtime (REST/MCP/palette/trigger action "start console logging") | yes, until `SetLogging(false)` or session close; not persisted unless the adapter field is changed |
+| Mode `auto` (default) and the session has ≥ 1 interactive attachment (WEB, TCP, RFC2217) | yes |
+| Logging mode `on` (`PUT .../logging {"mode":"on"}` / legacy `enabled:true`; REST/MCP/palette/trigger action "start console logging") | yes, until the mode changes or the session closes; not persisted unless the adapter field is changed |
+| Logging mode `off` (`{"mode":"off"}` / legacy `enabled:false`) | **no**, even with interactive clients attached (the user stopped logging from the terminal), unless `background_logging=true` |
 | Only non-interactive attachments (MCP, REST, workflow) and no flag | no. The workflow/MCP may call `SetLogging(true)` explicitly |
 | Trigger with `pre_buffer_mode: guaranteed` | shadow log only (ADR-014), not user-visible logging |
 
+- **Reporting.** `Session.logging_mode` (`auto|on|off`) and `Session.logging_reason`
+  (`explicit|interactive|background|off`) explain the state; every change of the reason emits a
+  `logging_changed` ring event (02 §4).
 - **Paths.** `logs/<owner-key>/<YYYY-MM-DD>/<session-id>.csl` + `.idx`, with the owner key from ADR-015.
   A new file starts at UTC midnight; a broker restart on the same day reopens the day's file after
   truncating a torn tail (doc 12 §4.2).
