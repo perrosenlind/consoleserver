@@ -34,7 +34,8 @@ LOG_PATH=/var/log/csd-install.log
 BINARIES="csd-agent csd-broker csd-app csd-recovery csdctl"
 UNITS="csd.target csd-agent.service csd-broker.service csd-app.service csd-recovery.service csd-escalate@.service"
 ALL_SERVICES="csd-agent.service csd-broker.service csd-app.service csd-recovery.service"
-PKI_COMPONENTS="agent broker app recovery"
+PKI_COMPONENTS="agent broker app recovery csdctl"
+TRUST_DIR=/etc/csd/trusted-keys       # update signing public keys (internal/bundle DefaultTrustDir)
 CONFLICTING_UNITS="hostapd.service dnsmasq.service"
 SVC_USER=csd
 SHELL_USER=csd-shell
@@ -68,6 +69,8 @@ DRY_RUN=0
 PURGE=0
 ASSUME_YES=0
 FORCE=0
+TRUST_KEYS=""            # newline-separated --trust-key files
+WITH_PYTHON=1
 
 # Runtime state
 LOG_FILE=""
@@ -120,6 +123,13 @@ System:
                          that do not implement sd_notify yet); --sd-notify removes them
   --reissue-certs        re-issue component certificates even if present
   --health-timeout SECS  how long to wait for services to become healthy (default 120)
+  --with-python | --no-python
+                         install python3 for scripts and workflows (default: --with-python)
+
+Update signing keys (/etc/csd/trusted-keys, root:root 0755, keys 0644):
+  --trust-key FILE       trust this minisign public key (.pub) for signed update bundles; repeatable.
+                         Without it, the bundle's deploy/keys/*.pub are installed when no key is
+                         trusted yet. Later key changes go through signed rotation only.
 
 Modes / safety:
   --dry-run              print every action, change nothing
@@ -343,6 +353,14 @@ parse_args() {
 		--no-sd-notify) SD_NOTIFY_MODE=off ;;
 		--sd-notify) SD_NOTIFY_MODE=on ;;
 		--reissue-certs) REISSUE_CERTS=1 ;;
+		--trust-key)
+			need_arg "$@"
+			TRUST_KEYS="$TRUST_KEYS$2
+"
+			shift
+			;;
+		--with-python) WITH_PYTHON=1 ;;
+		--no-python) WITH_PYTHON=0 ;;
 		--health-timeout) need_arg "$@"; HEALTH_TIMEOUT="$2"; shift ;;
 		--root) need_arg "$@"; ROOT="$2"; shift ;;
 		--dry-run) DRY_RUN=1 ;;
@@ -759,6 +777,15 @@ ntp_wanted_chrony() {
 	return 0
 }
 
+# has_rtc: a real-time clock is present (/sys/class/rtc/rtc*). The Raspberry Pi 3 has none.
+has_rtc() {
+	local r
+	for r in "$(p /sys/class/rtc)"/rtc*; do
+		if [ -e "$r" ]; then return 0; fi
+	done
+	return 1
+}
+
 install_deps() {
 	if staging; then
 		info "deps: skipped in staging mode"
@@ -767,9 +794,13 @@ install_deps() {
 	# hostapd: Wi-Fi AP. dnsmasq-base: binary only (no dnsmasq.service). iw: Wi-Fi control.
 	# tcpdump: PCAP. nftables: NAT/firewall in table inet csd. openssh-client: ssh-keygen/known_hosts
 	# tooling. ca-certificates: ACME/webhooks. iproute2: ip. util-linux: flock (watchdog escalation).
-	local want="tcpdump dnsmasq-base hostapd nftables iw iproute2 util-linux ca-certificates openssh-client"
+	# traceroute: agent network/tools/traceroute. python3: scripts/workflows (--no-python skips it).
+	# fake-hwclock: restores the last shutdown time at boot on hosts without an RTC (ADR-017).
+	local want="tcpdump dnsmasq-base hostapd nftables iw iproute2 util-linux ca-certificates openssh-client traceroute"
 	local optional="uhubctl rfkill"
 	if ntp_wanted_chrony; then want="$want chrony"; fi
+	if [ "$WITH_PYTHON" = 1 ]; then want="$want python3"; fi
+	if ! has_rtc; then want="$want fake-hwclock"; fi
 
 	local missing="" pkg
 	for pkg in $want; do pkg_installed "$pkg" || missing="$missing $pkg"; done
@@ -859,6 +890,8 @@ ensure_users() {
 
 ensure_dirs() {
 	ensure_dir "$CONF_DIR" 0750 "root:$SVC_USER"
+	# Update signing keys: root-owned, world-readable (the app verifies bundles as csd).
+	ensure_dir "$TRUST_DIR" 0755 "root:root"
 	# State root is root-owned so csd cannot replace the root-trusted pki/ tree.
 	ensure_dir "$STATE_DIR" 0750 "root:$SVC_USER"
 	ensure_dir "$STATE_DIR/db" 0750 "$SVC_USER:$SVC_USER"
@@ -885,9 +918,65 @@ ensure_dirs() {
 	ensure_dir "$STATE_DIR/pki/recovery" 0700 "root:root"
 	ensure_dir "$STATE_DIR/watchdog" 0755 "root:root"
 	ensure_dir "$STATE_DIR/backups" 0700 "root:root"
+	# Agent-only state: job journal, update state and anti-rollback floor, staged releases and
+	# private bundle copies (never below the csd-owned updates/).
+	ensure_dir "$STATE_DIR/system" 0700 "root:root"
+	ensure_dir "$STATE_DIR/pki/csdctl" 0700 "root:root"
 	ensure_dir "$STATE_DIR/installer" 0755 "root:root"
 	ensure_dir "$SHELL_HOME" 0750 "$SHELL_USER:$SHELL_USER"
 	ensure_dir "$LIBDIR" 0755 "root:root"
+}
+
+# valid_pubkey FILE: a minisign public key file (optional "untrusted comment:" line and one
+# Ed25519 key line "RW" + 54 base64 characters), at most 4 KiB. Secret keys are refused.
+valid_pubkey() {
+	local f="$1"
+	[ -f "$f" ] && [ ! -L "$f" ] || return 1
+	[ "$(wc -c <"$f" | tr -d ' ')" -le 4096 ] || return 1
+	if grep -qi 'secret key' "$f"; then return 1; fi
+	[ "$(grep -cE '^RW[A-Za-z0-9+/]{54}$' "$f")" = 1 ] || return 1
+	[ "$(grep -cvE '^(untrusted comment:.*|RW[A-Za-z0-9+/]{54})?$' "$f")" = 0 ]
+}
+
+# install_trust_key SRC: copy a validated key into the trust dir as <name>.pub (0644 root:root).
+install_trust_key() {
+	local src="$1" name
+	valid_pubkey "$src" || die "trust key $src is not a minisign public key file"
+	name="$(basename "$src")"
+	name="${name%.pub}"
+	name="$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')"
+	install_file "$src" "$TRUST_DIR/$name.pub" 0644 root:root
+	if [ "$FILE_CHANGED" = 1 ]; then info "trust: installed update signing key $name.pub"; fi
+}
+
+# ensure_trust_keys: --trust-key files always; the bundle's deploy/keys/*.pub only while no key is
+# trusted yet (otherwise every bundle would be a key-introduction channel that bypasses the signed
+# rotation of internal/bundle, docs/13 §3.1).
+ensure_trust_keys() {
+	local k dir have=0
+	dir="$(p "$TRUST_DIR")"
+	if [ -n "$TRUST_KEYS" ]; then
+		while IFS= read -r k; do
+			[ -n "$k" ] || continue
+			install_trust_key "$k"
+		done <<EOF
+$TRUST_KEYS
+EOF
+	fi
+	for k in "$dir"/*.pub; do
+		if [ -f "$k" ]; then have=1; fi
+	done
+	if [ "$have" = 0 ] && [ -n "$BUNDLE_DIR" ]; then
+		for k in "$BUNDLE_DIR"/deploy/keys/*.pub; do
+			if [ -f "$k" ]; then
+				install_trust_key "$k"
+				have=1
+			fi
+		done
+	fi
+	if [ "$have" = 0 ] && [ "$DRY_RUN" = 0 ]; then
+		warn "trust: no update signing key in $TRUST_DIR; signed update bundles will be rejected (use --trust-key FILE)"
+	fi
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1341,6 +1430,7 @@ prepare_common() {
 	install_deps
 	ensure_users
 	ensure_dirs
+	ensure_trust_keys
 	install_version_dir
 }
 
