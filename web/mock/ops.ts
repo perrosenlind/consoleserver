@@ -50,12 +50,31 @@ interface Job {
 
 export class OpsMock {
   now: () => number;
-  thresholds = {
-    cpu_percent: { warning: 85, critical: 95 },
-    mem_percent: { warning: 85, critical: 95 },
-    temp_c: { warning: 70, critical: 80 },
-    storage_percent: { warning: 85, critical: 95 },
+  /** internal/app/health.Thresholds (JSON tags). */
+  thresholds: Json = {
+    temp_warn_c: 70,
+    temp_crit_c: 80,
+    temp_hysteresis_c: 3,
+    mem_avail_warn_mib: 100,
+    mem_avail_crit_mib: 50,
+    mem_hysteresis_mib: 10,
+    disk_warn_pct: 85,
+    disk_crit_pct: 95,
+    disk_hysteresis_pct: 2,
+    cpu_warn_pct: 90,
+    cpu_hysteresis_pct: 5,
+    sustain: 3,
+    undervoltage: true,
+    undervoltage_occurred: true,
+    throttling: true,
+    usb_instability: true,
+    adapter_flap_count: 5,
+    adapter_flap_window: '10m0s',
+    agent_failures: 3,
+    notify_targets: [],
+    notify_min_severity: 'warning',
   };
+
   targets: Json[] = [
     { id: 'local', name: 'SD card', kind: 'local', mount_point: '/var/lib/csd' },
     { id: 'ssd', name: 'USB SSD', kind: 'ssd', mount_point: '/var/lib/csd/mnt/ssd', source: 'UUID=0000-MOCK', options: ['noatime'] },
@@ -157,38 +176,43 @@ export class OpsMock {
     return new Date(this.now() + offsetMs).toISOString();
   }
 
+  /** GET /health/dashboard: internal/app/health.Dashboard. */
   dashboard(): Json {
     const now = this.now();
     const cpu = series(now, 22, 12);
     const mem = series(now, 61, 4);
     const temp = series(now, 58, 6);
+    const ts = this.iso();
     return {
-      snapshot: {
-        ts: this.iso(),
-        cpu: { percent: cpu[cpu.length - 1]![1], load: [0.42, 0.38, 0.31], cores: 4 },
-        mem: { percent: mem[mem.length - 1]![1], used_bytes: 612 << 20, total_bytes: 1 << 30 },
-        temp_c: temp[temp.length - 1]![1],
+      ts,
+      agent: {
+        ts,
+        cpu_percent: cpu[cpu.length - 1]![1],
+        mem_total_bytes: 2 ** 30,
+        mem_available_bytes: 412 * 2 ** 20,
+        temps: [{ zone: 'thermal_zone0', type: 'cpu-thermal', celsius: temp[temp.length - 1]![1] }],
         storage: [
-          { target_id: 'local', mount_point: '/var/lib/csd', total_bytes: 29 << 30, used_bytes: 11 << 30, status: 'ok' },
-          { target_id: 'ssd', mount_point: '/var/lib/csd/mnt/ssd', total_bytes: 240 << 30, used_bytes: 214 << 30, status: 'degraded' },
+          { path: '/var/lib/csd', total_bytes: 29 * 2 ** 30, free_bytes: 18 * 2 ** 30, used_pct: 37.9 },
+          { path: '/var/lib/csd/mnt/ssd', total_bytes: 240 * 2 ** 30, free_bytes: 26 * 2 ** 30, used_pct: 89.2 },
         ],
-        interfaces: [
-          { name: 'eth0', state: 'up', mac: '02:00:00:00:00:01', addresses: ['192.0.2.10/24'], speed_mbps: 100, rx_bytes: 81 << 20, tx_bytes: 33 << 20 },
-          { name: 'eth1', state: 'down', addresses: [] },
-          { name: 'wlan0', state: 'up', addresses: ['198.51.100.1/24'] },
+        throttle: { raw: 0x50000, under_voltage: false, freq_capped: false, throttled: false, soft_temp_limit: false, under_voltage_occurred: true, freq_capped_occurred: true, throttled_occurred: false, soft_temp_limit_occurred: false },
+        net: [
+          { name: 'eth0', mac: '02:00:00:00:00:01', up: true, oper_state: 'up', speed_mbps: 100, addrs: ['192.0.2.10/24'], mtu: 1500 },
+          { name: 'eth1', up: false, oper_state: 'down', mtu: 1500 },
+          { name: 'wlan0', up: true, oper_state: 'up', addrs: ['198.51.100.1/24'], mtu: 1500 },
         ],
-        usb: [
-          { path: '1-1.2', vendor_id: '0403', product_id: '6001', manufacturer: 'FTDI', product: 'FT232R', serial: 'FT000001', speed: '12M' },
-          { path: '1-1.3', vendor_id: '152d', product_id: '0578', product: 'USB-SATA bridge', speed: '480M' },
-        ],
-        services: this.services(),
-        power: { available: true, undervoltage: false, throttled: false, freq_capped: false, soft_temp_limit: false, undervoltage_occurred: true, throttled_occurred: false, freq_capped_occurred: true, soft_temp_limit_occurred: false },
       },
+      agent_at: ts,
+      usb: { devices: 2, hubs: 1, adapters: 1, unstable: [], flapping: [] },
+      services: ['broker', 'app', 'agent'].map((c) => ({ component: c, status: 'ok', version: '1.4.1', uptime: '73h12m5s' })),
       conditions: [
-        { id: 'disk-ssd', severity: 'warning', message: 'Storage target ssd is 89 % full', since: this.iso(-2 * H) },
-        { id: 'pwr-uv', severity: 'notice', message: 'Under-voltage occurred since boot', since: this.iso(-20 * H) },
+        { name: 'disk', active: true, severity: 'warning', since: this.iso(-2 * H), message: '/var/lib/csd/mnt/ssd is 89 % full', value: 89.2, threshold: 85 },
+        { name: 'undervoltage_occurred', active: true, severity: 'notice', since: this.iso(-20 * H), message: 'Under-voltage occurred since boot' },
       ],
-      series: { cpu, mem, temp },
+      series: {
+        resolution: '1m0s',
+        points: cpu.map(([t, v], i) => ({ ts: new Date(Number(t) * 1000).toISOString(), cpu_pct: v, mem_avail_mib: 400, mem_used_pct: mem[i]![1], temp_c: temp[i]![1], disk_used_pct: 89, samples: 6 })),
+      },
       thresholds: this.thresholds,
     };
   }
@@ -260,7 +284,7 @@ export class OpsMock {
     // health
     if (m === 'GET /health/dashboard') return ok(this.dashboard());
     if (m === 'PUT /health/thresholds') {
-      this.thresholds = body as typeof this.thresholds;
+      this.thresholds = { ...this.thresholds, ...(body ?? {}) };
       return ok(this.thresholds);
     }
     // storage

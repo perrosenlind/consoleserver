@@ -121,6 +121,20 @@ mock/           dev-only fake backend (Vite plugin)
   need a country, and offer WPA2/WPA3 only. The fallback AP is `config.fallback{…}` with Go
   durations; its passphrase goes as `ap_passphrase` or `ap_passphrase_ref`. Bulk import is sent in
   batches of 32. The dev mock (`mock/settings.ts`) is just as strict.
+- **Toolbar menus** (LOCK, ⋯) render in a portal (`ui/Popover.tsx`, fixed position), so the
+  28 px `overflow: hidden` pane header never clips them. Esc/Tab close, arrows/Home/End move,
+  focus returns to the button.
+- **Config lock lease.** The server renews our lease on WS ping, so a lease held by this client is
+  never aged out locally while the stream is connected (`lockState(…, live)`). While any lock
+  exists the pane refetches the session every 15 s, and again after a reconnect.
+- **Logging toggle / serial settings** report the session the server returns (`PUT …/logging`,
+  `PUT …/settings`). A stop request the broker overrides explains why. The pane header shows the
+  live `Session.settings`, falling back to the adapter default.
+- **Health.** Operations → Health is the one health page (`#/health` is an alias). It adapts the
+  real `internal/app/health` Dashboard JSON (`features/ops/healthWire.ts`) and edits the server's
+  thresholds object as-is. Captures (`#/captures`) open the Network page's Captures tab.
+- **Times.** Go's zero `time.Time` renders as "—" everywhere, and as "never" for trigger
+  last-fired.
 - **Shell widgets.** `<ApprovalBadge/>` (top bar) and `<PendingChangesBanner/>` (under the
   broadcast banner, on every view) load lazily from their own files via `LazySlot`. The banner is
   re-checked on every navigation, so it also appears after reloading on a new listener address.

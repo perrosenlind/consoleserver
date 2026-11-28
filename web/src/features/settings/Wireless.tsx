@@ -483,7 +483,10 @@ export function WirelessTab() {
                     {SECURITY_LABEL[p.security] ?? p.security}
                     {needsPassphrase(p.security) && <div class="muted">{p.has_passphrase ? 'passphrase stored' : <span class="err">no passphrase</span>}</div>}
                   </td>
-                  <td class="mono small">{p.interface}</td>
+                  <td class="mono small" title={p.any_interface ? 'Not bound to a device: any Wi-Fi device may use it' : undefined}>
+                    {p.interface || <span class="muted">any</span>}
+                    {p.any_interface && p.interface && <span class="muted"> (any)</span>}
+                  </td>
                   <td>{here ? <Bars signal={bestSignal.get(p.ssid)} /> : <span class="muted small">no</span>}</td>
                   <td class="small" title={seen ? formatDateTime(seen, tz) : undefined}>
                     {seen ? relativeTime(seen) : '—'}

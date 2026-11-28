@@ -58,6 +58,9 @@ export interface RxWriter {
   dispose(): void;
 }
 
+/** Session refetch interval while a config lock exists (lease renewals move expires_at). */
+export const LEASE_REFRESH_MS = 15_000;
+
 export interface ControllerDeps {
   openStream(sessionId: string, h: StreamHandlers): TerminalStream;
   /** Called for every user keystroke/paste; the router decides where it goes (broadcast). */
@@ -125,6 +128,7 @@ export class TermController {
   /** Extra key filter (terminal-plus command assist); false = consumed. */
   private keyHook: ((e: KeyboardEvent) => boolean) | null = null;
   private refetchTimer: ReturnType<typeof setTimeout> | null = null;
+  private leaseTimer: ReturnType<typeof setTimeout> | null = null;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private fitRaf = 0;
   private tz: string | undefined;
@@ -195,6 +199,8 @@ export class TermController {
         );
       },
       onStatus: (s) => {
+        // Back online after a drop: the lock/TX state may have moved meanwhile.
+        if (s === 'open' && this.status.value === 'reconnecting') this.scheduleRefetch();
         this.status.value = s;
       },
     });
@@ -252,6 +258,7 @@ export class TermController {
     if (this.disposed) return;
     this.disposed = true;
     if (this.refetchTimer) clearTimeout(this.refetchTimer);
+    if (this.leaseTimer) clearTimeout(this.leaseTimer);
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     if (this.fitRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.fitRaf);
     this.stream.stop();
@@ -341,6 +348,7 @@ export class TermController {
 
   private setSession(s: Session): void {
     this.session.value = s;
+    this.scheduleLeaseRefresh(s);
     if (s.lines && typeof s.lines.dtr === 'boolean' && typeof s.lines.rts === 'boolean') this.lines.value = { dtr: s.lines.dtr, rts: s.lines.rts };
     this.degraded.value = s.state === 'degraded';
     this.closed.value = s.state === 'closed';
@@ -380,6 +388,20 @@ export class TermController {
         break;
     }
     if (['tx_mode_changed', 'lock_changed', 'settings_changed', 'attach', 'detach', 'device_gone', 'device_back'].includes(ev.type)) this.scheduleRefetch();
+  }
+
+  /**
+   * While a config lock exists the server renews (ours) or ages (theirs) its
+   * lease; refetch the session periodically so expires_at / holder stay current.
+   */
+  private scheduleLeaseRefresh(s: Session): void {
+    if (this.leaseTimer) clearTimeout(this.leaseTimer);
+    this.leaseTimer = null;
+    if (!s.config_lock || this.disposed || !this.deps.refetchSession) return;
+    this.leaseTimer = setTimeout(() => {
+      this.leaseTimer = null;
+      this.scheduleRefetch(0);
+    }, LEASE_REFRESH_MS);
   }
 
   scheduleRefetch(delay = 150): void {

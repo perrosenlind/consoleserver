@@ -3,6 +3,7 @@ import {
   fileSafe,
   formatBytes,
   formatDateTime,
+  isZeroTime,
   formatDuration,
   formatFrameTs,
   formatSerial,
@@ -27,6 +28,9 @@ describe('time formatting', () => {
 
   it('formats datetimes and handles empty/invalid', () => {
     expect(formatDateTime('2026-01-02T03:04:05.678Z', 'UTC')).toBe('2026-01-02 03:04:05');
+    expect(formatDateTime('0001-01-01T00:00:00Z', 'UTC')).toBe('—');
+    expect(relativeTime('0001-01-01T00:00:00Z')).toBe('—');
+    expect([undefined, '', 'x', '0001-01-01T00:00:00Z', '2026-01-02T03:04:05Z'].map(isZeroTime)).toEqual([true, true, true, true, false]);
     expect(formatDateTime(new Date('2026-01-02T03:04:05.678Z'), 'UTC', true)).toBe('2026-01-02 03:04:05.678');
     expect(formatDateTime(undefined)).toBe('—');
     expect(formatDateTime('nope')).toBe('—');

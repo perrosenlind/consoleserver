@@ -10,6 +10,7 @@ import { activePaneId, openAdapter, updateWorkspace } from '../state/workspace';
 import { removePane, setActive, setPaneSession, splitPane, swapPanes } from '../layout/model';
 import { openDialog, promptDialog } from '../ui/dialogs';
 import { Icon } from '../ui/Icon';
+import { PopoverMenu } from '../ui/Popover';
 import { formatSerial, relativeTime, shortId } from '../util/format';
 import type { TermController } from './controller';
 import { ExportForm, type ExportChoice } from './ExportDialog';
@@ -179,6 +180,7 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
   const [searchOpen, setSearchOpen] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [more, setMore] = useState(false);
+  const moreBtn = useRef<HTMLButtonElement>(null);
   const [plus, setPlus] = useState<{ m: PlusModule; p: PanePlus } | null>(null);
   const dnd = usePaneDnD(paneId, standalone);
 
@@ -234,7 +236,8 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
   const label = sessionLabel(s ?? undefined, adaptersById.value, devicesById.value);
   const adapter = s?.kind === 'serial' ? adaptersById.value.get(s.target) : undefined;
   const st = statusText(ctl, s);
-  const lock = act.lockState(s);
+  const live = ctl.status.value === 'open';
+  const lock = act.lockState(s, undefined, undefined, live);
   const selected = broadcastSelection.value.has(paneId);
   const bOn = broadcastOn.value;
   const inBroadcast = bOn && selected;
@@ -253,11 +256,11 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
       (close) => (
         <SerialSettingsForm
           title={`Serial settings — ${label.title}`}
-          initial={adapter?.settings}
-          canApply={act.lockState(sessionsById.value.get(s.id) ?? s) === 'mine'}
+          initial={s.settings ?? adapter?.settings}
+          canApply={act.lockState(sessionsById.value.get(s.id) ?? s, undefined, undefined, live) === 'mine'}
           showSaveDefault={!!adapter}
           lockHint={
-            act.lockState(s) !== 'mine' ? (
+            act.lockState(s, undefined, undefined, live) !== 'mine' ? (
               <>
                 Changing physical port settings requires the <b>config lock</b>.{' '}
                 <button
@@ -282,8 +285,7 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
       null,
     );
     if (!res) return;
-    const ok = await attempt(() => api().applySettings(s.id, res.settings).then(() => true), 'Apply settings');
-    if (ok === undefined) return;
+    if (!(await act.applySettings(s, res.settings, ctl))) return;
     toast(`Applied ${formatSerial(res.settings)} to ${label.title}`, 'success');
     if (res.saveAsDefault && adapter) {
       const a = await attempt(() => api().patchAdapter(adapter.id, { settings: res.settings }), 'Save adapter default');
@@ -346,7 +348,11 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
           {label.title}
         </span>
         {label.adapter && label.adapter !== label.title && <span class="pane-sub mono">{label.adapter}</span>}
-        {adapter && <span class="pane-sub mono">{formatSerial(adapter.settings)}</span>}
+        {(s?.settings || adapter) && (
+          <span class="pane-sub mono" title={s?.settings ? 'Live port settings' : 'Adapter default (live settings unknown)'}>
+            {formatSerial(s?.settings ?? adapter!.settings)}
+          </span>
+        )}
         {adapter?.background_logging && (
           <span class="badge badge-log" title="Background logging enabled on this adapter">
             BG LOG
@@ -443,11 +449,11 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
             </button>
           )}
           <span class="menu-wrap">
-            <button class={`icon-btn ${more ? 'on' : ''}`} title="More" onClick={() => setMore(!more)}>
+            <button ref={moreBtn} class={`icon-btn ${more ? 'on' : ''}`} title="More" aria-haspopup="menu" aria-expanded={more} onClick={() => setMore(!more)}>
               <Icon name="more" />
             </button>
             {more && (
-              <div class="menu" onMouseLeave={() => setMore(false)} onClick={() => setMore(false)}>
+              <PopoverMenu anchor={moreBtn.current} label="Pane actions" onClose={() => setMore(false)}>
                 {!standalone && (
                   <>
                     <button onClick={() => updateWorkspace((ws) => splitPane(ws, paneId, 'row').ws)}>Split side by side</button>
@@ -487,7 +493,7 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
                     Close session…
                   </button>
                 )}
-              </div>
+              </PopoverMenu>
             )}
           </span>
         </span>
@@ -582,11 +588,15 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
 
 function LockButton({ s, ctl, lock }: { s: Session | null; ctl: TermController; lock: act.LockState }) {
   const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
   if (!s) return null;
   const l = s.config_lock;
   return (
     <span class="menu-wrap">
       <button
+        ref={btn}
+        aria-haspopup="menu"
+        aria-expanded={open}
         class={`toggle lock-${lock}`}
         title={lock === 'none' ? 'Config lock: free' : lock === 'mine' ? 'Config lock held by you' : `Config lock held by ${l?.source} ${shortId(l?.holder)}`}
         onClick={() => setOpen(!open)}
@@ -595,7 +605,7 @@ function LockButton({ s, ctl, lock }: { s: Session | null; ctl: TermController; 
         <span class="lbl">{lock === 'none' ? 'LOCK' : lock === 'mine' ? 'MINE' : 'HELD'}</span>
       </button>
       {open && (
-        <div class="menu" onMouseLeave={() => setOpen(false)} onClick={() => setOpen(false)}>
+        <PopoverMenu anchor={btn.current} label="Config lock" onClose={() => setOpen(false)}>
           <div class="menu-info">
             {l ? (
               <>
@@ -619,7 +629,7 @@ function LockButton({ s, ctl, lock }: { s: Session | null; ctl: TermController; 
               </button>
             </>
           )}
-        </div>
+        </PopoverMenu>
       )}
     </span>
   );

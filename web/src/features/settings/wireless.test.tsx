@@ -196,6 +196,27 @@ describe('Wireless tab', () => {
     expect(document.body.textContent).toContain('passphrase stored');
   });
 
+  it('renders the real agent JSON: radios by `interface`, any-device profiles, Add-network dropdown', async () => {
+    be.on('GET', '/network/wifi/profiles', () => ({
+      items: [
+        { id: 'u-1', name: 'Lab', connection_id: 'Lab', managed: true, storage: 'csd-keyfile', ssid: 'Lab', hidden: false, security: 'wpa2-psk', has_passphrase: true, autoconnect: true, autoconnect_priority: 700, autoconnect_retries: -1, interface: 'wlan0', ipv4: { method: 'auto' }, ipv6: { method: 'auto' }, metered: 'unknown', mac_randomization: 'default', active: true, active_device: 'wlan0', is_management: true },
+        { id: 'u-2', name: 'Roam', connection_id: 'Roam', managed: true, storage: 'csd-keyfile', ssid: 'Roam', hidden: false, security: 'none', has_passphrase: false, autoconnect: true, autoconnect_priority: 690, autoconnect_retries: -1, ipv4: { method: 'auto' }, ipv6: { method: 'auto' }, metered: 'unknown', mac_randomization: 'default', active: false, is_management: false },
+      ],
+    }));
+    page();
+    const list = await screen.findByLabelText('Known networks list');
+    const roam = await within(list).findByLabelText('Network Roam');
+    expect(roam.textContent).toContain('any');
+    expect(within(list).getByLabelText('Network Lab').textContent).toContain('wlan0');
+    fireEvent.click(screen.getAllByText('Add network')[0]!);
+    const opts = [...(screen.getByLabelText('Interface') as HTMLSelectElement).options].map((o) => o.value);
+    expect(opts).toEqual(['', 'wlan0', 'wlan1']);
+    expect((screen.getByLabelText('Interface') as HTMLSelectElement).value).toBe('wlan0');
+    fireEvent.click(screen.getByText('Cancel'));
+    fireEvent.click(within(roam).getByLabelText('Edit Roam'));
+    expect((screen.getByLabelText('Interface') as HTMLSelectElement).options[0]!.textContent).toBe('any Wi-Fi device');
+  });
+
   it('adds an out-of-range network without warning; passphrase is write-only', async () => {
     page();
     await screen.findAllByText('Lab-Mgmt');

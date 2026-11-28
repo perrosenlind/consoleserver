@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { normalizeDashboard } from '../src/features/ops/healthWire';
 import { OpsMock, opsMiddleware } from './ops.ts';
 
 const q = (s = '') => new URLSearchParams(s);
@@ -49,5 +50,15 @@ describe('ops mock', () => {
     nexted = false;
     mw({ url: '/assets/x.js', method: 'GET', headers: {} } as never, {} as never, () => (nexted = true));
     expect(nexted).toBe(true);
+  });
+
+  it('serves the real internal/app/health Dashboard shape (normalises cleanly)', () => {
+    const d = normalizeDashboard(new OpsMock().dashboard());
+    expect(d.snapshot.storage[1]).toMatchObject({ name: '/var/lib/csd/mnt/ssd', used_bytes: 214 * 2 ** 30 });
+    expect(d.series.cpu.length).toBeGreaterThan(100);
+    expect(d.server_thresholds!.sustain).toBe(3);
+    const st = new OpsMock();
+    st.handle('PUT', '/health/thresholds', q(), { temp_warn_c: 60 });
+    expect(st.thresholds).toMatchObject({ temp_warn_c: 60, temp_crit_c: 80 });
   });
 });
