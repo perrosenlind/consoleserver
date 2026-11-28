@@ -5,6 +5,7 @@ import { paletteOpen, runShortcut, settingsOpen } from './state/commands';
 import { adapters, backendOnline, loadError, refreshAll, systemInfo } from './state/data';
 import { popouts } from './state/popouts';
 import { settings, updateSettings } from './state/settings';
+import { applyRoute, parseHash, subRoute, syncHash } from './state/route';
 import { currentView } from './state/workspace';
 import { Palette } from './palette/Palette';
 import { Workspace } from './terminal/Workspace';
@@ -17,7 +18,7 @@ import { DevicesView } from './views/DevicesView';
 import { EventsView } from './views/EventsView';
 import { HealthView } from './views/HealthView';
 import { Placeholder, SettingsView } from './views/Placeholder';
-import { resolveViewId, VIEW_PROPS, VIEWS, viewById } from './views/registry';
+import { resolveViewId, VIEWS, viewById } from './views/registry';
 import { featureAvailable, FeatureView, LazySlot } from './views/FeatureView';
 import { SessionsView } from './views/SessionsView';
 import { UsbView } from './views/UsbView';
@@ -154,8 +155,7 @@ function MainView() {
       return <UsbView />;
     default: {
       const v = viewById(id);
-      // key: an alias with props (approvals → policy, approvals tab) remounts the page.
-      if (v?.feature) return <FeatureView key={id} view={v} props={VIEW_PROPS[id]} fallback={v.id === 'settings' ? <SettingsView /> : id === 'health' ? <HealthView /> : undefined} />;
+      if (v?.feature) return <FeatureView key={id} view={v} fallback={v.id === 'settings' ? <SettingsView /> : v.id === 'ops' ? <HealthView /> : undefined} />;
       return v ? <Placeholder view={v} /> : <Placeholder view={{ id, label: id, icon: 'info', section: 'later' }} />;
     }
   }
@@ -171,20 +171,18 @@ export function App() {
       window.removeEventListener('keydown', onGlobalKey, true);
     };
   }, []);
-  // Hash routing for views (survives reload, deep-linkable).
+  // Hash routing: `#/<view>/<sub…>` (survives reload, deep-linkable). Sub-tabs are
+  // bound by the pages through state/route.ts `useSubTab`.
   useEffect(() => {
     const fromHash = () => {
-      const v = location.hash.replace(/^#\/?/, '');
-      if (v && viewById(v)) currentView.value = v;
+      const { view, sub } = parseHash(location.hash);
+      if (view && viewById(view)) applyRoute(view, sub);
     };
     fromHash();
     window.addEventListener('hashchange', fromHash);
     return () => window.removeEventListener('hashchange', fromHash);
   }, []);
-  useEffect(() => {
-    const h = `#/${currentView.value}`;
-    if (location.hash !== h) history.replaceState(null, '', h);
-  }, [currentView.value]);
+  useEffect(syncHash, [currentView.value, subRoute.value]);
 
   const term = currentView.value === 'terminals';
   return (

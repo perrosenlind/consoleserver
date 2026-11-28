@@ -2,6 +2,7 @@
 // redaction, triggers, notifications, scripts and the combined timeline.
 
 import { useEffect, useState } from 'preact/hooks';
+import { useSubTab } from '../../state/route';
 import { ApprovalsTab } from './Approvals';
 import { pendingCount, subscribeApprovals } from './approvalsStore';
 import { MaintenanceWindowsTab } from './MaintenanceWindows';
@@ -28,8 +29,10 @@ export const POLICY_TABS: { id: PolicyTab; label: string }[] = [
   { id: 'timeline', label: 'Timeline' },
 ];
 
+const POLICY_TAB_IDS: readonly PolicyTab[] = POLICY_TABS.map((t) => t.id);
+
 export function PolicyPage({ initialTab = 'approvals' }: { initialTab?: PolicyTab }) {
-  const [tab, setTab] = useState<PolicyTab>(initialTab);
+  const [tab, setTab] = useSubTab(POLICY_TAB_IDS, initialTab);
   const [focusWindow, setFocusWindow] = useState<string | undefined>();
   // Keep the pending count live for the tab badge, whichever tab is open.
   useEffect(() => subscribeApprovals(), []);
