@@ -1,4 +1,3 @@
-import { useComputed } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Session, TXMode } from '../api/types';
 import { broadcastOn, broadcastSelection, canWrite, setSelected } from '../state/broadcast';
@@ -29,9 +28,9 @@ export interface PaneProps {
 }
 
 export function TerminalPane({ paneId, sessionId, standalone }: PaneProps) {
-  const isPopped = useComputed(() => !standalone && !!sessionId && popouts.value.has(sessionId));
+  const isPopped = !standalone && !!sessionId && popouts.value.has(sessionId);
   if (!sessionId) return <EmptyPane paneId={paneId} />;
-  if (isPopped.value) return <PoppedOutPane paneId={paneId} sessionId={sessionId} />;
+  if (isPopped) return <PoppedOutPane paneId={paneId} sessionId={sessionId} />;
   return <LivePane paneId={paneId} sessionId={sessionId} standalone={standalone} />;
 }
 

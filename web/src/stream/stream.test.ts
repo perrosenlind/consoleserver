@@ -204,6 +204,20 @@ describe('TerminalStream', () => {
     expect(data).toHaveLength(3);
   });
 
+  it('does not double-count when the first frame after resume is a server gap event', () => {
+    const { s, last, timers, gaps } = setup();
+    s.start();
+    last().open();
+    last().hello();
+    last().rx(5);
+    last().drop();
+    timers.advance(500);
+    last().open();
+    last().hello(30);
+    last().msg({ t: 'ev', seq: 20, ts: 1, ev: { type: 'gap', count: 14 } });
+    expect(gaps).toEqual([{ lost: 14, fromSeq: 6, toSeq: 19, reason: 'server' }]);
+  });
+
   it('reports server gap events and passes all events through', () => {
     const { s, last, gaps, events } = setup();
     s.start();

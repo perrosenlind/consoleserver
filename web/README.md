@@ -15,7 +15,7 @@ codes against the contract in `docs/02-interfaces.md` §5 and mirrors the JSON t
 | `npm ci` | Installs dependencies (the lockfile is committed) |
 | `npm run dev` | Starts the Vite dev server on :5173 and proxies `/api` and `/mcp` (incl. WebSocket) to `CSD_API_TARGET`, default `http://127.0.0.1:8080` |
 | `npm run dev:mock` | Starts the Vite dev server with a **built-in fake backend**: adapters, devices, groups, USB tree and events, plus an echoing terminal stream. No backend or hardware needed |
-| `npm run build` | Type-checks via Vite and writes `../internal/app/webui/dist` |
+| `npm run build` | Bundles into `../internal/app/webui/dist` (Vite only strips types; run `typecheck` for type errors) |
 | `npm run typecheck` | Runs `tsc --noEmit` for the app, tests, `vite.config.ts` and `mock/` |
 | `npm test` | Runs the vitest unit and component tests (jsdom) |
 | `npm run coverage` | Runs the tests with v8 coverage |

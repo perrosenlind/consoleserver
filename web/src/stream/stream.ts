@@ -317,7 +317,8 @@ export class TerminalStream {
     if (typeof seq !== 'number') return;
     if (this.lastSeq !== undefined) {
       if (seq <= this.lastSeq) return; // duplicate after resume
-      if (this.resumePending && seq > this.lastSeq + 1) {
+      const serverGap = m.t === 'ev' && m.ev?.type === 'gap'; // server reports it itself; don't double-count
+      if (this.resumePending && !serverGap && seq > this.lastSeq + 1) {
         this.handlers.onGap?.({ lost: seq - this.lastSeq - 1, fromSeq: this.lastSeq + 1, toSeq: seq - 1, reason: 'resume' });
       }
     }
