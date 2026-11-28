@@ -152,6 +152,10 @@ func newEnv(t *testing.T) *env {
 	amux.HandleFunc("GET /agent/v1/pcap/captures", jsonH([]any{}))
 	amux.HandleFunc("GET /agent/v1/pcap/rings", jsonH([]any{}))
 	amux.HandleFunc("GET /agent/v1/services", jsonH(map[string]any{"items": []any{}}))
+	amux.HandleFunc("GET /agent/v1/system/services", jsonH([]map[string]any{{"name": "csd-app", "unit": "csd-app.service", "active_state": "active"}}))
+	amux.HandleFunc("GET /agent/v1/network/wifi/status", jsonH(map[string]any{"devices": []any{}}))
+	amux.HandleFunc("GET /agent/v1/network/transactions", jsonH(map[string]any{"items": []any{}}))
+	amux.HandleFunc("GET /agent/v1/network/wifi/transactions", jsonH(map[string]any{"items": []any{}}))
 	agentURL := serveTLS(t, amux, rot(pki.IdentityAgent).ServerTLSConfig(pki.IdentityApp))
 
 	e.addr = freePort(t)
@@ -286,6 +290,8 @@ func TestIntegration(t *testing.T) {
 			"/api/v1/profiles/ssh", "/api/v1/profiles/telnet",
 			"/api/v1/health/dashboard", "/api/v1/health/thresholds", "/api/v1/health/conditions",
 			"/api/v1/system/updates/status", "/api/v1/system/updates/history",
+			"/api/v1/backup/sections", "/api/v1/diagnostics/sources", "/api/v1/system/services",
+			"/api/v1/network/wifi/status", "/api/v1/network/transactions",
 			"/api/v1/macro-runs", "/api/v1/workflow-nodes", "/api/v1/workflows/schema", "/api/v1/search/presets",
 			"/", "/popout/session/s1",
 		}
@@ -343,8 +349,16 @@ func TestIntegration(t *testing.T) {
 		if r.status != 201 {
 			t.Fatalf("%d %s", r.status, r.body)
 		}
-		if items := e.do("GET", "/api/v1/devices", nil).json(t)["items"].([]any); len(items) != 1 {
+		items := e.do("GET", "/api/v1/devices", nil).json(t)["items"].([]any)
+		if len(items) != 1 {
 			t.Fatal(items)
+		}
+		id := items[0].(map[string]any)["id"].(string)
+		if r := e.do("GET", "/api/v1/devices/"+id+"/inventory", nil); r.status != 200 {
+			t.Fatalf("inventory %d %s", r.status, r.body)
+		}
+		if r := e.do("POST", "/api/v1/logs/search", map[string]any{"query": "boot", "limit": 10}); r.status != 200 {
+			t.Fatalf("logs search %d %s", r.status, r.body)
 		}
 	})
 
