@@ -104,7 +104,7 @@ func init() {
 			Description: "Run a stored or inline expect-like macro on a session, device or device group.",
 			Params: schema(merge(targetProps, obj{
 				"macro_id": str("Stored macro id"), "macro": mapProp("Inline macro definition"),
-				"vars": mapProp("Macro variable overrides"),
+				"vars": mapProp("Macro variable overrides"), "inputs": mapProp("Values visible to macro templates as inputs.*"),
 			})), Outputs: []string{"status", "vars", "output", "session_id", "device", "results", "succeeded", "failed"}},
 			exec: execMacro, validate: validateMacro},
 		{NodeSpec: NodeSpec{Type: "send_expect", Title: "Send and expect", Category: "terminal", Terminal: true,

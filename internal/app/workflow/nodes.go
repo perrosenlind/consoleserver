@@ -105,7 +105,7 @@ func (x *Exec) runMacro(ctx context.Context, m *macro.Macro, vars map[string]str
 	}
 	opts := macro.Options{
 		Source: contracts.SourceWorkflow, PrincipalName: x.Principal.Name, ClientID: x.Principal.ClientID,
-		Vars: vars, Redact: x.Redact, ApprovalTimeout: e.cfg.ApprovalTimeout,
+		Vars: vars, Inputs: pMap(x.Params, "inputs"), Redact: x.Redact, ApprovalTimeout: e.cfg.ApprovalTimeout,
 	}
 	if len(targets) == 1 && pStr(x.Params, "device_group") == "" {
 		opts.Vendor = targets[0].Vendor

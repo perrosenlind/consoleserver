@@ -349,7 +349,7 @@ func (e *Engine) previewStep(ctx context.Context, imp *Impact, sp *StepPreview, 
 			imp.Warnings = append(imp.Warnings, fmt.Sprintf("step %q: %v", s.ID, err))
 			return
 		}
-		menv := expr.Env{"vars": anyVars(m.Vars, pMap(p, "vars")), "inputs": map[string]any{}}
+		menv := expr.Env{"vars": anyVars(m.Vars, pMap(p, "vars")), "inputs": resolvedOnly(pMap(p, "inputs"))}
 		for _, t := range targets {
 			if m.Vendor != "" && t.vendor != "" && !strings.EqualFold(m.Vendor, t.vendor) {
 				imp.Warnings = append(imp.Warnings, fmt.Sprintf("step %q: macro is for vendor %q but %s is %q", s.ID, m.Vendor, t.label, t.vendor))
@@ -487,6 +487,17 @@ func (e *Engine) previewMacro(ctx context.Context, p map[string]any) (*macro.Mac
 		return nil, fmt.Errorf("no macro library configured")
 	}
 	return e.cfg.Macros.GetMacro(ctx, id)
+}
+
+// resolvedOnly drops values that are still unrendered templates.
+func resolvedOnly(m map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range m {
+		if !isTemplated(v) {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func anyVars(base map[string]string, over map[string]any) map[string]any {

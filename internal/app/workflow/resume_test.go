@@ -330,6 +330,16 @@ func TestMacroNodeAndGroups(t *testing.T) {
 	if r.Status != RunSucceeded || h.broker.SentData("sess-fgt-a")[1] != "hello test\r" {
 		t.Fatalf("%s %s %v", r.Status, r.Error, h.broker.SentData("sess-fgt-a"))
 	}
+	// library macro templates see params.inputs as inputs.*
+	lib["cfg"] = &macro.Macro{ID: "cfg", Steps: []macro.Step{{Op: macro.OpSend, Text: "config ${inputs.iface}"}}}
+	r = h.run(def(step("m", "macro", map[string]any{"macro_id": "cfg", "session_id": "s-in", "inputs": map[string]any{"iface": "port${1+1}"}})), nil)
+	if r.Status != RunSucceeded || h.broker.SentData("s-in")[0] != "config port2\r" {
+		t.Fatalf("%s %s %v", r.Status, r.Error, h.broker.SentData("s-in"))
+	}
+	imp, err := h.e.DryRun(context.Background(), def(step("m", "macro", map[string]any{"macro_id": "cfg", "session_id": "s-in", "inputs": map[string]any{"iface": "port1"}})), nil)
+	if err != nil || len(imp.Commands) != 1 || imp.Commands[0].Text != "config port1" || imp.Commands[0].Unresolved {
+		t.Fatalf("%v %+v", err, imp.Commands)
+	}
 	// vendor mismatch is permanent
 	r = h.run(def(step("m", "macro", map[string]any{"macro_id": "status", "device": "sw-1"})), nil)
 	if r.Status != RunFailed || !strings.Contains(r.Steps["m"].Error, "vendor") {

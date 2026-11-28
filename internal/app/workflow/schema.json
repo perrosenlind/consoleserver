@@ -4,7 +4,7 @@
   "title": "Workflow definition",
   "description": "A consoleserver workflow: typed inputs and a DAG of steps. Every string inside step params, conditions and outputs is an expression template (${...}). Per-node-type param schemas are served by the node catalog (GET node catalog / workflow.Catalog()).",
   "type": "object",
-  "required": ["name", "steps"],
+  "required": ["steps"],
   "additionalProperties": false,
   "properties": {
     "id": { "$ref": "#/$defs/id" },
