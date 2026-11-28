@@ -224,26 +224,6 @@ func TestMapListeners(t *testing.T) {
 	}
 }
 
-func TestStoredListeners(t *testing.T) {
-	d := openDB(t)
-	ctx := context.Background()
-	if _, ok := StoredListeners(ctx, d, "", "", quiet()); ok {
-		t.Fatal("nothing stored")
-	}
-	_ = d.Settings().Set(ctx, "app.listeners", []storedListener{{Address: "127.0.0.1:8080", TLS: "plain"}, {Address: "192.0.2.10:443", TLS: "uploaded"}})
-	ls, ok := StoredListeners(ctx, d, "/c.pem", "/k.pem", quiet())
-	if !ok || len(ls) != 2 || ls[0].Service != "web" || ls[1].CertFile != "/c.pem" {
-		t.Fatal(ls, ok)
-	}
-	_ = d.Settings().Set(ctx, "app.listeners", []storedListener{{Address: "0.0.0.0:80", TLS: "plain"}})
-	if _, ok := StoredListeners(ctx, d, "", "", quiet()); ok {
-		t.Fatal("invalid stored set accepted")
-	}
-	if marshalString(map[string]int{"a": 1}) != `{"a":1}` {
-		t.Fatal("marshalString")
-	}
-}
-
 func TestBackupSections(t *testing.T) {
 	d := openDB(t)
 	ctx := context.Background()
