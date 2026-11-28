@@ -73,12 +73,14 @@ func TestNewUpdateNoAgent(t *testing.T) {
 	}
 }
 
+const pathUpdateState = "/agent/v1/system/update/state"
+
 func TestNewUpdateWithAgent(t *testing.T) {
 	f := newFakeAgent(t)
-	f.on("GET "+PathUpdateState, 200, `{"current":"1.0.0","previous":"0.9.0"}`)
+	f.on("GET "+pathUpdateState, 200, `{"current":"1.0.0","previous":"0.9.0"}`)
 	f.on("GET "+PathPackages, 200, `[{"name":"openssl"}]`)
 	svc, _, err := NewUpdate(UpdateDeps{StateDir: t.TempDir(), AgentURL: f.srv.URL, AgentHTTP: f.srv.Client(),
-		ContainerImages: true, Backup: &fakeExporter{}, Plugins: &fakePM{}, VendorDir: t.TempDir(),
+		Backup: &fakeExporter{}, Plugins: &fakePM{}, VendorDir: t.TempDir(),
 		ReloadVendors: func() error { return nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -91,12 +93,112 @@ func TestNewUpdateWithAgent(t *testing.T) {
 		t.Fatal(ps, err)
 	}
 
-	svc, _, err = NewUpdate(UpdateDeps{StateDir: t.TempDir(), Agent: f.agent, DisableOSPackages: true})
+	svc, _, err = NewUpdate(UpdateDeps{StateDir: t.TempDir(), AgentURL: f.srv.URL, Agent: f.agent, DisableOSPackages: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if st := svc.Status(context.Background()); st.OSPackages || st.Install == nil {
 		t.Fatal(st)
+	}
+	// Plain-HTTP dev agent without a client.
+	if svc, _, err = NewUpdate(UpdateDeps{StateDir: t.TempDir(), AgentURL: f.srv.URL}); err != nil || svc.Status(context.Background()).Install == nil {
+		t.Fatal(err)
+	}
+}
+
+// TestApplyThroughAgent drives a wired apply against a fake agent speaking the job-based contract
+// (internal/agent/system/API.md): mandatory zip backup first, images/load and stage with the
+// uploaded bundle path and the target member path, then activate with a commit timer.
+func TestApplyThroughAgent(t *testing.T) {
+	f := newFakeAgent(t)
+	f.on("POST /agent/v1/system/images/load", 202, `{"operation_id":"i1","job":{"id":"i1","state":"running"}}`)
+	f.on("GET /agent/v1/system/jobs/i1", 200, `{"id":"i1","state":"succeeded","result":{"component":"csd-app"}}`)
+	f.on("POST /agent/v1/system/update/stage", 202, `{"operation_id":"s1","job":{"id":"s1","state":"succeeded","result":{"path":"/var/lib/csd/system/staged/1.1.0","version":"1.1.0"}}}`)
+	f.on("POST /agent/v1/system/update/activate", 202, `{"operation_id":"a1","job":{"id":"a1","state":"running"}}`)
+	sk, err := bundle.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := t.TempDir()
+	_ = os.WriteFile(filepath.Join(trust, "test.pub"), sk.Public().MarshalText(), 0o644)
+	state := t.TempDir()
+	exp := &fakeExporter{}
+	svc, _, err := NewUpdate(UpdateDeps{StateDir: state, TrustDir: trust, AgentURL: f.srv.URL, AgentHTTP: f.srv.Client(),
+		DisableOSPackages: true, Backup: exp, Version: func() string { return "1.0.0" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); svc.Wait() }()
+	svc.Start(ctx)
+
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, "payload"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "payload", "core.tar.gz"), []byte("core"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "payload", "app.oci.tar"), []byte("image"), 0o644)
+	var buf bytes.Buffer
+	m := bundle.Manifest{Version: "1.1.0", Targets: []bundle.Target{
+		{Kind: bundle.KindCore, Path: "payload/core.tar.gz"},
+		{Kind: bundle.KindImages, ID: "csd-app", Path: "payload/app.oci.tar"}}}
+	if _, err := bundle.Build(&buf, m, dir, sk); err != nil {
+		t.Fatal(err)
+	}
+	u, err := svc.Upload(ctx, &buf, int64(buf.Len()), "upload", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Apply(ctx, u.ID, update.ApplyOptions{Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if st := svc.Status(ctx); st.Job != nil && (st.Job.Step == "health_gate" || st.Job.Done()) {
+			if st.Job.State == update.StateFailed {
+				t.Fatalf("job = %+v", st.Job)
+			}
+			if st.Job.Targets[1].Status != "installed" || !strings.Contains(st.Job.Targets[1].Note, "host agent") {
+				t.Fatalf("image target = %+v", st.Job.Targets[1])
+			}
+			if filepath.Dir(st.Job.BackupRef) != filepath.Join(state, "updates", "backups") || !strings.HasSuffix(st.Job.BackupRef, ".zip") {
+				t.Fatalf("backup ref %q", st.Job.BackupRef)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job did not reach the gate: %+v", svc.Status(ctx).Job)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if exp.opt.IncludeSecrets {
+		t.Fatal("pre-update backup must not include secrets")
+	}
+	wantBundle := filepath.Join(state, "updates", "uploads", u.ID+".csdb")
+	var order []string
+	f.mu.Lock()
+	reqs := slices.Clone(f.reqs)
+	f.mu.Unlock()
+	for _, r := range reqs {
+		if r.Method != "POST" {
+			continue
+		}
+		order = append(order, r.Path)
+		switch r.Path {
+		case "/agent/v1/system/update/stage":
+			if r.Body["bundle_path"] != wantBundle || r.Body["target_id"] != "payload/core.tar.gz" || r.Body["version"] != "1.1.0" {
+				t.Fatalf("stage body %v", r.Body)
+			}
+		case "/agent/v1/system/images/load":
+			if r.Body["bundle_path"] != wantBundle || r.Body["target_id"] != "payload/app.oci.tar" || r.Body["component"] != nil || r.Body["path"] != nil {
+				t.Fatalf("images body %v", r.Body)
+			}
+		case "/agent/v1/system/update/activate":
+			if r.Body["version"] != "1.1.0" || r.Body["commit_timeout"] == nil {
+				t.Fatalf("activate body %v", r.Body)
+			}
+		}
+	}
+	if !slices.Equal(order, []string{"/agent/v1/system/images/load", "/agent/v1/system/update/stage", "/agent/v1/system/update/activate"}) {
+		t.Fatalf("agent calls %v", order)
 	}
 }
 

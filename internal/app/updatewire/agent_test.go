@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/update"
-	"github.com/perrosenlind/consoleserver/internal/bundle"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
@@ -97,57 +96,6 @@ func TestNewHTTPAgent(t *testing.T) {
 		t.Fatal("client must be copied with Timeout 0")
 	}
 	if a, err = NewHTTPAgent("http://192.0.2.10", nil); err != nil || a.hc == nil {
-		t.Fatal(err)
-	}
-}
-
-func TestAgentInstaller(t *testing.T) {
-	f := newFakeAgent(t)
-	in := AgentInstaller{Agent: f.agent}
-	ctx := context.Background()
-
-	f.on("POST "+PathUpdateStage, 200, `{"path":"/usr/lib/csd/1.5.0"}`)
-	res, err := in.Stage(ctx, update.StageRequest{BundlePath: "/var/lib/csd/updates/uploads/x.csdb", Version: "1.5.0",
-		Target: bundle.Target{Kind: "core", Path: "payload/core/x.tar.gz"}})
-	if err != nil || res.Path != "/usr/lib/csd/1.5.0" || res.Version != "1.5.0" {
-		t.Fatal(res, err)
-	}
-	if r := f.last(); r.Body["bundle_path"] != "/var/lib/csd/updates/uploads/x.csdb" || r.Body["target"].(map[string]any)["kind"] != "core" {
-		t.Fatal(r)
-	}
-
-	f.on("POST "+PathUpdateActivate, 202, `{}`)
-	if err := in.Activate(ctx, update.ActivateRequest{Version: "1.5.0", HealthTimeout: 3 * time.Minute, BackupRef: "/b"}); err != nil {
-		t.Fatal(err)
-	}
-	if r := f.last(); r.Body["health_timeout"] != "3m0s" || r.Body["version"] != "1.5.0" || r.Body["backup_ref"] != "/b" {
-		t.Fatal(r)
-	}
-	if err := in.Activate(ctx, update.ActivateRequest{Version: "1.5.0", HealthTimeoutS: "180s"}); err != nil || f.last().Body["health_timeout"] != "180s" {
-		t.Fatal(err, f.last())
-	}
-
-	if err := in.Commit(ctx, "1.5.0"); err != nil || f.last().Path != PathUpdateCommit || f.last().Body["version"] != "1.5.0" {
-		t.Fatal(err, f.last())
-	}
-	if err := in.Rollback(ctx, update.RollbackRequest{To: "1.4.2", Reason: "r"}); err != nil || f.last().Body["to"] != "1.4.2" {
-		t.Fatal(err, f.last())
-	}
-	f.on("GET "+PathUpdateState, 200, `{"current":"1.5.0","previous":"1.4.2","state":"idle"}`)
-	st, err := in.State(ctx)
-	if err != nil || st.Current != "1.5.0" || st.Previous != "1.4.2" || f.last().Method != "GET" {
-		t.Fatal(st, err)
-	}
-	if err := in.UpdateTrust(ctx, update.TrustRequest{RevokeKeys: []string{"8A1B2C3D4E5F6071"}}); err != nil || f.last().Path != PathUpdateTrust {
-		t.Fatal(err, f.last())
-	}
-
-	f.on("POST "+PathUpdateRollback, 409, `{"error":{"code":"conflict","message":"not previous"}}`)
-	if err := in.Rollback(ctx, update.RollbackRequest{To: "0.1.0"}); code(err) != contracts.ErrConflict {
-		t.Fatal(err)
-	}
-	f.on("POST "+PathUpdateCommit, 404, `nope`)
-	if err := in.Commit(ctx, "1"); code(err) != contracts.ErrNotFound {
 		t.Fatal(err)
 	}
 }
@@ -266,20 +214,6 @@ func TestAgentPackages(t *testing.T) {
 	}
 	f.on("POST "+PathPackageUpgrade, 500, `boom`)
 	if _, err = p.Upgrade(ctx, []string{"openssl"}); err == nil {
-		t.Fatal("want error")
-	}
-}
-
-func TestAgentImages(t *testing.T) {
-	f := newFakeAgent(t)
-	im := AgentImages{Agent: f.agent}
-	if err := im.LoadImage(context.Background(), "csd-app", "/var/lib/csd/updates/images/a.oci.tar"); err != nil {
-		t.Fatal(err)
-	}
-	if r := f.last(); r.Path != PathImageLoad || r.Body["component"] != "csd-app" {
-		t.Fatal(r)
-	}
-	if err := im.LoadImage(context.Background(), "", "x"); err == nil {
 		t.Fatal("want error")
 	}
 }

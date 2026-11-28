@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -436,6 +437,17 @@ func TestRunMTLS(t *testing.T) {
 	if code := Healthcheck(ctx, s, io.Discard); code != 0 {
 		t.Fatal(code)
 	}
+	// The api self-probe completes an mTLS handshake with the broker's own certificate.
+	tmR, err := setupTLS(s, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := listenerCheck(r.addr, tmR.probeTLS())(ctx); err != nil {
+		t.Fatal("rotator probe:", err)
+	}
+	if (&tlsMaterial{}).probeTLS() != nil {
+		t.Fatal("insecure mode must probe plain TCP")
+	}
 	// Manual TLS override with the same material.
 	bd := pki.ComponentDir(state, "broker")
 	m := *s
@@ -469,6 +481,13 @@ func TestRunMTLS(t *testing.T) {
 	m.Listen = r2.addr
 	if code := Healthcheck(ctx, &m, io.Discard); code != 0 {
 		t.Fatal(code)
+	}
+	tmM, err := manualTLS(m.TLSCert, m.TLSKey, m.TLSCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := listenerCheck(r2.addr, tmM.probeTLS())(ctx); err != nil {
+		t.Fatal("manual probe:", err)
 	}
 }
 

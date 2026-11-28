@@ -50,7 +50,7 @@ type Config struct {
 	Backup    BackupCreator      // mandatory pre-update backup
 	Reload    func() error       // reloads the vendor store after a switch
 	Plugins   PluginInstaller    // plugin targets
-	Images    ImageLoader        // optional image loader; without it images are only staged
+	Images    BundleImageLoader  // optional agent image loader; without it images are only staged
 	OS        OSPackages         // OS package listing/upgrade
 	Health    HealthFunc         // stack health for the gate (nil = always healthy)
 	Events    events.Publisher   // optional
@@ -814,18 +814,24 @@ func (s *Service) installTarget(ctx context.Context, bundlePath string, ts *bund
 		defer f.Close()
 		return s.cfg.Plugins.InstallPackage(ctx, t.ID, f)
 	case bundle.KindImages:
+		note := ""
+		if s.cfg.Images != nil {
+			// The agent verifies the bundle itself and loads the target it verified.
+			err := s.cfg.Images.LoadImageFromBundle(ctx, bundlePath, t.Path)
+			if err == nil {
+				return "loaded " + t.Path + " through the host agent", nil
+			}
+			if !errors.Is(err, ErrNoImageRuntime) {
+				return "", err
+			}
+			note = "no container runtime on this host; "
+		}
 		name := fmt.Sprintf("%s_%s_%s.oci.tar", t.ID, t.EffectiveVersion(m), strings.ReplaceAll(orAny(t.Arch), "/", "-"))
 		dst := filepath.Join(s.cfg.StateDir, "images", name)
 		if _, err := bundle.ExtractTarget(bundlePath, ts, t.Path, dst); err != nil {
 			return "", err
 		}
-		if s.cfg.Images != nil {
-			if err := s.cfg.Images.LoadImage(ctx, t.ID, dst); err != nil {
-				return "", err
-			}
-			return "loaded " + name, nil
-		}
-		return fmt.Sprintf("staged %s; load it with `docker load -i %s` (or `podman load -i`), then re-render the compose file with the new tag", dst, dst), nil
+		return fmt.Sprintf("%sstaged %s; load it with `docker load -i %s` (or `podman load -i`), then re-render the compose file with the new tag", note, dst, dst), nil
 	}
 	return "", fmt.Errorf("unsupported target kind %q", t.Kind)
 }

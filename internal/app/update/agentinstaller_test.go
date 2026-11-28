@@ -241,7 +241,18 @@ func TestAgentInstallerLoadImage(t *testing.T) {
 	}
 	f.set("POST /agent/v1/system/images/load", reply(501, map[string]any{"error": map[string]any{"code": "unavailable", "message": "no container runtime"}}))
 	var ce *contracts.Error
-	if err := a.LoadImageFromBundle(context.Background(), "x", "y"); !errors.As(err, &ce) || ce.Code != contracts.ErrUnavailable {
+	if err := a.LoadImageFromBundle(context.Background(), "x", "y"); !errors.As(err, &ce) || ce.Code != contracts.ErrUnavailable || !errors.Is(err, ErrNoImageRuntime) {
+		t.Fatalf("%v", err)
+	}
+	// Other errors are not mistaken for a missing runtime.
+	f.set("POST /agent/v1/system/images/load", reply(403, map[string]any{"error": map[string]any{"code": "forbidden", "message": "untrusted"}}))
+	if err := a.LoadImageFromBundle(context.Background(), "x", "y"); err == nil || errors.Is(err, ErrNoImageRuntime) {
+		t.Fatalf("%v", err)
+	}
+	// A failed load job surfaces the job error.
+	f.set("POST /agent/v1/system/images/load", reply(202, map[string]any{"operation_id": "i", "job": map[string]any{"id": "i", "state": "failed",
+		"error": map[string]any{"code": "invalid_argument", "message": "not an images target"}}}))
+	if err := a.LoadImageFromBundle(context.Background(), "x", "y"); err == nil || !strings.Contains(err.Error(), "not an images target") {
 		t.Fatalf("%v", err)
 	}
 }

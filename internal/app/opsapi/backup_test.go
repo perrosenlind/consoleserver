@@ -242,3 +242,27 @@ func TestInspectArchiveLimits(t *testing.T) {
 		t.Fatal("backslash secrets path accepted", err)
 	}
 }
+
+func TestLastRestore(t *testing.T) {
+	dir := t.TempDir()
+	e := newEnv(t, func(d *Deps) { d.RestoreDir = dir })
+	wantErr(t, e.do("GET", "/api/v1/backup/last-restore", nil), 404, contracts.ErrNotFound)
+	res := backup.RestoreResult{Status: backup.RestoreApplied, Archive: "applied-20260102T030405Z.zip", Mode: backup.ModeReplace, SecretsSkipped: true}
+	b, _ := json.Marshal(res)
+	if err := os.WriteFile(dir+"/"+backup.LastRestoreName, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := e.do("GET", "/api/v1/backup/last-restore", nil)
+	var got backup.RestoreResult
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Archive != res.Archive || !got.SecretsSkipped {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	_ = os.WriteFile(dir+"/"+backup.LastRestoreName, []byte("{"), 0o600)
+	if w := e.do("GET", "/api/v1/backup/last-restore", nil); w.Code < 400 {
+		t.Fatal(w.Code)
+	}
+	wantErr(t, newEnv(t).do("GET", "/api/v1/backup/last-restore", nil), 503, contracts.ErrUnavailable)
+	if w := newEnv(t, func(d *Deps) { d.RestoreDir = dir; d.Authz = denyAll{} }).do("GET", "/api/v1/backup/last-restore", nil); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+}

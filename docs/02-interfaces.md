@@ -33,7 +33,7 @@ user cannot replace the root-trusted `pki/` tree.
 | `/var/lib/csd/watchdog/` | Escalation state: `history.jsonl`, `reboots`, `reboot-streak`, `recovery-mode`, `recovery.env`, `maintenance` (doc 13 §6) | root:root 0755 |
 | `/var/lib/csd/backups/` | Installer backups `pre-upgrade-*`, `pre-rollback-*`, `pre-restore-*` (`.tar.gz`) and `last-upgrade` | root:root 0700 |
 | `/var/lib/csd/system/` | Agent-only: `jobs.json`, `update-state.json` (commit window, anti-rollback `release_seq` floor), `mounts.json`, `staged/<ver>/` (verified core release), `bundles/` (private bundle copies), `releases/<ver>.json` (verified bundle headers) | root:root 0700 |
-| `/var/lib/csd/app/` | csd-app state: `tls/` (self-signed cert), `backups/` (configuration ZIPs), `restore/pending.zip` (archive staged by recovery) | csd:csd 0750 |
+| `/var/lib/csd/app/` | csd-app state: `tls/` (self-signed cert), `backups/` (configuration ZIPs), `restore/pending.zip` (archive staged by recovery; after the import on start `applied-<ts>.zip`/`failed-<ts>.zip` + `.json` and `last-restore.json`) | csd:csd 0750 |
 | `/var/lib/csd/installer/` | Installer records (`masked-units`) | root:root 0755 |
 | `/var/lib/csd/recovery/` | Recovery UI `audit.log` and `tls/` (created by `csd-recovery` on first use) | root (created at runtime) |
 | `/var/lib/csd-shell/` | Home of local shell sessions | csd-shell:csd-shell 0750 |

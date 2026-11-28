@@ -206,6 +206,34 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	a.onRun(func(ctx context.Context) { s.Stores.Events.RunRetention(ctx, time.Hour) })
 	sink := eventSink{pub: s.Events, log: log}
 
+	// ---- backup + restore-on-start ----------------------------------------
+	// Built first: an archive staged by csd-recovery (<state>/app/restore/pending.zip) is imported
+	// before any service below loads its configuration from the database.
+	reg, err := newBackupRegistry(o.DB, func(ctx context.Context) {
+		if s.Risk == nil {
+			// Restore at start: the risk engine is built below from the restored tables and the
+			// broker reloads its policy once reachable (reloadWhenReachable in Start).
+			return
+		}
+		if err := s.Risk.Rebuild(ctx); err != nil {
+			log.Warn("policy rebuild after restore", "err", err)
+		}
+		if err := o.Broker.ReloadPolicy(ctx); err != nil {
+			log.Warn("broker policy reload after restore", "err", err)
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("backup registry: %w", err)
+	}
+	if s.Backup, err = backup.New(backup.Config{Registry: reg, Transactor: bestEffortTx{}, ProductVersion: o.Version}); err != nil {
+		return nil, fmt.Errorf("backup: %w", err)
+	}
+	restoreDir := sub("app", "restore")
+	if res := restorePending(ctx, s.Backup, restoreDir, sink, log); res != nil && res.PolicyRestored {
+		// Explicit reload for the restored policy (in addition to the start-up reload below).
+		a.onRun(func(ctx context.Context) { reloadWhenReachable(ctx, o.Broker, log) })
+	}
+
 	// ---- files, diff ------------------------------------------------------
 	if s.Files, err = files.New(files.Config{Root: c.FilesDir(), Trash: true}); err != nil {
 		return nil, fmt.Errorf("files: %w", err)
@@ -450,21 +478,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		return nil, fmt.Errorf("network api: %w", err)
 	}
 
-	// ---- backup, diagnostics ---------------------------------------------
-	reg, err := newBackupRegistry(o.DB, func(ctx context.Context) {
-		if err := s.Risk.Rebuild(ctx); err != nil {
-			log.Warn("policy rebuild after restore", "err", err)
-		}
-		if err := o.Broker.ReloadPolicy(ctx); err != nil {
-			log.Warn("broker policy reload after restore", "err", err)
-		}
-	})
-	if err != nil {
-		return nil, fmt.Errorf("backup registry: %w", err)
-	}
-	if s.Backup, err = backup.New(backup.Config{Registry: reg, Transactor: bestEffortTx{}, ProductVersion: o.Version}); err != nil {
-		return nil, fmt.Errorf("backup: %w", err)
-	}
+	// ---- diagnostics ------------------------------------------------------
 	red, err := diag.NewRuleRedactor(redactionRules(s.Risk))
 	if err != nil {
 		return nil, fmt.Errorf("diag redactor: %w", err)
@@ -481,7 +495,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		return nil, fmt.Errorf("admin api: %w", err)
 	}
 
-	odeps := opsapi.Deps{Backup: s.Backup, BackupRegistry: reg, TempDir: sub("run", "tmp"), Diag: s.Diag,
+	odeps := opsapi.Deps{Backup: s.Backup, BackupRegistry: reg, RestoreDir: restoreDir, TempDir: sub("run", "tmp"), Diag: s.Diag,
 		BundleDir: filepath.Join(c.FilesDir(), "bundles"), Pcaps: filesPcaps{s.Files}, Authz: o.Authz, Logger: log}
 	if o.Agent != nil {
 		odeps.System = o.Agent

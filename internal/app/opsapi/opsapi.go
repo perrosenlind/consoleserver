@@ -4,6 +4,7 @@
 //	GET  /api/v1/backup/sections                      -> Page<{name, description?}>
 //	POST /api/v1/backup/export     {sections}         -> application/zip download (never secrets)
 //	POST /api/v1/backup/import?mode=&dry_run=&sections=&skip_secrets=1 (multipart "file") -> backup.ImportReport
+//	GET  /api/v1/backup/last-restore                  -> backup.RestoreResult (404 when none)
 //	GET  /api/v1/diagnostics/sources                  -> {pcaps:[{id,name,size}], logs:[], event_categories:[]}
 //	POST /api/v1/diagnostics/bundles  diag.Request    -> 201 {id, size, filename, manifest}
 //	GET  /api/v1/diagnostics/bundles/{id}/download    -> application/zip
@@ -90,6 +91,9 @@ type Deps struct {
 	BackupRegistry *backup.Registry
 	// SectionDescriptions optionally describes sections by name.
 	SectionDescriptions map[string]string
+	// RestoreDir is <state>/app/restore, where csd-app records the result of importing an
+	// archive staged by csd-recovery (GET backup/last-restore; "" = 503).
+	RestoreDir string
 	// TempDir holds export/import temp files (default os.TempDir()).
 	TempDir string
 	// MaxUpload bounds an uploaded import archive (default DefaultMaxUpload).
@@ -156,6 +160,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/backup/sections", h.backupSections)
 	mux.HandleFunc("POST /api/v1/backup/export", h.backupExport)
 	mux.HandleFunc("POST /api/v1/backup/import", h.backupImport)
+	mux.HandleFunc("GET /api/v1/backup/last-restore", h.lastRestore)
 
 	mux.HandleFunc("GET /api/v1/diagnostics/sources", h.diagSources)
 	mux.HandleFunc("POST /api/v1/diagnostics/bundles", h.diagCreate)

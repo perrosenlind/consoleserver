@@ -1,16 +1,19 @@
 package brokerd
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"slices"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/obs"
 	"github.com/perrosenlind/consoleserver/internal/pki"
 )
 
@@ -75,6 +78,42 @@ func manualTLS(certFile, keyFile, caFile string) (*tlsMaterial, error) {
 	server := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert},
 		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool}
 	return &tlsMaterial{server: server, agent: identityClient(cert, pool, pki.IdentityAgent)}, nil
+}
+
+// probeTLS returns the client config for the "api" self-probe: the broker's own certificate,
+// verifying the listener as the broker identity. nil in insecure dev mode (plain TCP probe).
+func (tm *tlsMaterial) probeTLS() func() *tls.Config {
+	switch {
+	case tm.rot != nil:
+		// Re-read per probe: the rotator swaps the certificate on renewal.
+		return func() *tls.Config { return tm.rot.ClientTLSConfig(pki.IdentityBroker) }
+	case tm.server != nil && tm.agent != nil && len(tm.agent.Certificates) > 0:
+		cfg := identityClient(tm.agent.Certificates[0], tm.server.ClientCAs, pki.IdentityBroker)
+		return func() *tls.Config { return cfg }
+	}
+	return nil
+}
+
+// listenerCheck probes the API listener. With clientTLS it completes a real mTLS handshake, so the
+// server does not log "http: TLS handshake error ... EOF" every probe (a bare TCP connect that is
+// closed immediately does); without it (insecure dev) it only connects.
+func listenerCheck(addr string, clientTLS func() *tls.Config) obs.CheckFunc {
+	return func(ctx context.Context) error {
+		if clientTLS != nil {
+			d := tls.Dialer{Config: clientTLS()}
+			c, err := d.DialContext(ctx, "tcp", dialAddr(addr))
+			if err != nil {
+				return err
+			}
+			return c.Close()
+		}
+		var d net.Dialer
+		c, err := d.DialContext(ctx, "tcp", dialAddr(addr))
+		if err != nil {
+			return err
+		}
+		return c.Close()
+	}
 }
 
 // identityClient verifies the server chain against pool and its component

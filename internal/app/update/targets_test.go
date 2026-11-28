@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -76,6 +77,17 @@ func TestApplyDataTargets(t *testing.T) {
 	}
 	if len(loader.paths) != 2 {
 		t.Fatalf("loader = %v", loader.paths)
+	}
+	// The agent gets the uploaded bundle (a plain <id>.csdb directly in uploads/) and the member
+	// path, never an archive the app extracted.
+	for _, p := range loader.paths {
+		bp, target, _ := strings.Cut(p, "#")
+		if filepath.Dir(bp) != filepath.Join(e.cfg.StateDir, "uploads") || !strings.HasSuffix(bp, ".csdb") || target != "payload/app.oci.tar" {
+			t.Fatalf("loader call %q", p)
+		}
+	}
+	if ents, _ := os.ReadDir(filepath.Join(e.cfg.StateDir, "images")); len(ents) != 1 {
+		t.Fatalf("images extracted for agent loads: %v", ents)
 	}
 	ents, _ := os.ReadDir(filepath.Join(e.cfg.VendorDir, "releases"))
 	if len(ents) != 2 {
@@ -200,7 +212,33 @@ func TestExportBackup(t *testing.T) {
 
 type failLoader struct{}
 
-func (failLoader) LoadImage(context.Context, string, string) error { return errors.New("load failed") }
+func (failLoader) LoadImageFromBundle(context.Context, string, string) error {
+	return errors.New("load failed")
+}
+
+// TestImageNoRuntimeFallsBackToStaging: an agent without a container runtime (501) does not fail
+// the update; the verified archive is staged for a manual load instead.
+func TestImageNoRuntimeFallsBackToStaging(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.VendorDir = ""
+	loader := &fakeImages{err: fmt.Errorf("%w: agent 501", ErrNoImageRuntime)}
+	e.cfg.Images = loader
+	s := e.svc()
+	b := e.bundle(bundle.Manifest{Version: "1.0.0", Targets: []bundle.Target{{Kind: bundle.KindImages, ID: "csd-app", Path: "payload/i"}}}, files{"payload/i": []byte("img")})
+	u := upload(t, s, b)
+	j, _ := s.Apply(context.Background(), u.ID, ApplyOptions{Confirm: true})
+	d := waitJob(t, s, j.ID, StateSucceeded, StateFailed)
+	s.Wait()
+	if d.State != StateSucceeded || !strings.Contains(d.Targets[0].Note, "no container runtime") || !strings.Contains(d.Targets[0].Note, "docker load") {
+		t.Fatalf("job = %+v", d)
+	}
+	if len(loader.paths) != 1 || !strings.HasSuffix(loader.paths[0], "#payload/i") {
+		t.Fatalf("loader = %v", loader.paths)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(e.cfg.StateDir, "images")); len(ents) != 1 {
+		t.Fatalf("archive not staged: %v", ents)
+	}
+}
 
 func TestExtractTree(t *testing.T) {
 	dir := t.TempDir()

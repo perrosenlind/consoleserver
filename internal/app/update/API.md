@@ -48,7 +48,7 @@ installed, not supported by this deployment).
 ```json
 {"id":"01JD…","kind":"apply","state":"health_gate","step":"health_gate","progress":85,
  "message":"waiting for health: broker failing","upload_id":"…","from_version":"1.4.2","to_version":"1.5.0",
- "backup_ref":"/var/lib/csd/backups/pre-update-1.5.0.tar.gz",
+ "backup_ref":"/var/lib/csd/updates/backups/pre-update-1.5.0-20261128T101500Z.zip",
  "targets":[{"kind":"core","version":"1.5.0","status":"activated"}],
  "started_at":"…","updated_at":"…","gate_deadline":"…"}
 ```
@@ -61,9 +61,11 @@ States: `running` → (`health_gate` → `succeeded` | `rolling_back` → `rolle
 ## Apply sequence
 
 1. Re-verify the stored bundle (signature, manifest, every SHA-256), compute key rotation.
-2. Mandatory pre-update backup (`BackupCreator`); failure aborts with nothing changed.
+2. Mandatory pre-update backup (`BackupCreator`; csd-app: configuration ZIP without secrets in
+   `/var/lib/csd/updates/backups`); failure aborts at step `backup` with nothing changed.
 3. Data targets: vendor profiles (extract → switch `current` → reload, revert on reload error),
-   plugins (plugin manager), images (copy + optional load).
+   plugins (plugin manager), images (agent `images/load` from the uploaded bundle; on a host without a
+   container runtime the verified archive is staged in `updates/images/` for a manual load).
 4. Core: agent `stage`, persist the gate, agent `activate` (the stack restarts), then the new process
    resumes the gate in `Start`: stack health must be OK continuously for `health_gate.stable_for`
    (default 30 s) before `health_gate.timeout` (default 180 s) → agent `commit`; otherwise agent

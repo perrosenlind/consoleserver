@@ -14,8 +14,11 @@
 //     switched and the vendor store reloaded; a failed reload switches back.
 //   - plugins: handed to the plugin manager (PluginInstaller), which applies its own signature and
 //     capability-approval rules.
-//   - images: the OCI archive is copied to StateDir/images and optionally loaded through an
-//     ImageLoader; otherwise the job reports the `docker load` / `podman load` command to run.
+//   - images: loaded by the host agent straight from the uploaded bundle (BundleImageLoader, i.e.
+//     AgentInstaller.LoadImageFromBundle), which verifies the bundle itself. Without a loader, or when
+//     the host has no container runtime (agent 501), the verified OCI archive is copied to
+//     StateDir/images and the job reports the `docker load` / `podman load` command to run. The app
+//     never asks the agent to load an archive path it extracted itself.
 //
 // OS package upgrades go through the agent (OSPackages) and require an explicit confirmation.
 // See API.md for the REST API and AGENT_API.md for what the host agent must implement.
@@ -153,9 +156,12 @@ type PluginInstaller interface {
 	InstallPackage(ctx context.Context, id string, r io.Reader) (note string, err error)
 }
 
-// ImageLoader loads an OCI/docker image archive (container profile; typically via the agent).
-type ImageLoader interface {
-	LoadImage(ctx context.Context, component, path string) error
+// BundleImageLoader loads the images target targetPath of the uploaded bundle at bundlePath
+// (container profile). It is implemented by AgentInstaller: the agent re-verifies the bundle and
+// loads only what it verified. It returns an error wrapping ErrNoImageRuntime when the host has no
+// container runtime; the service then stages the archive for a manual load instead.
+type BundleImageLoader interface {
+	LoadImageFromBundle(ctx context.Context, bundlePath, targetPath string) error
 }
 
 // OSPackages lists and upgrades Debian packages through the agent (§77).

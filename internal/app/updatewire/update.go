@@ -57,8 +57,10 @@ type UpdateDeps struct {
 	// /var/lib/csd/updates/uploads.
 	StateDir string
 
-	// Agent is used as is when set (tests, or a future agentclient method). Otherwise AgentURL +
-	// AgentHTTP build an HTTPAgent. AgentURL "" or "none" = no agent (core/OS updates unavailable).
+	// AgentURL + AgentHTTP build the core installer (update.AgentInstaller: stage/activate/commit/
+	// rollback/state/trust and images/load, each verified by the agent itself) and the OS package
+	// client. AgentURL "" or "none" = no agent (core/OS updates unavailable). Agent overrides the
+	// OS package client only (tests).
 	Agent     AgentCaller
 	AgentURL  string       // config.App.AgentURL, e.g. https://127.0.0.1:7443
 	AgentHTTP *http.Client // mTLS client with the app identity (TLS config from internalTLS)
@@ -66,9 +68,6 @@ type UpdateDeps struct {
 	// OSPackages enables apt listing/upgrade through the agent (native install). Default on when
 	// an agent is configured; set DisableOSPackages for profiles without apt.
 	DisableOSPackages bool
-	// ContainerImages enables loading OCI image targets through the agent (container profile).
-	// Off: image archives are staged and the job reports the docker/podman load command.
-	ContainerImages bool
 
 	Backup  Exporter      // *backup.Service: config archive without secrets (mandatory for apply)
 	Plugins PluginManager // *plugin.Manager (nil = plugin targets unsupported)
@@ -99,14 +98,21 @@ func NewUpdate(d UpdateDeps) (*update.Service, restx.Routes, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if agent != nil {
-		cfg.Installer = AgentInstaller{Agent: agent}
-		if !d.DisableOSPackages {
-			cfg.OS = AgentPackages{Agent: agent}
+	if hasAgentURL(d.AgentURL) {
+		hc := d.AgentHTTP
+		if hc == nil { // insecure dev only
+			hc = &http.Client{}
 		}
-		if d.ContainerImages {
-			cfg.Images = AgentImages{Agent: agent}
+		inst, err := update.NewAgentInstaller(d.AgentURL, hc)
+		if err != nil {
+			return nil, nil, err
 		}
+		// Images load straight from the uploaded bundle; on a host without a container runtime
+		// (agent 501) the service stages the archive for a manual load instead.
+		cfg.Installer, cfg.Images = inst, inst
+	}
+	if agent != nil && !d.DisableOSPackages {
+		cfg.OS = AgentPackages{Agent: agent}
 	}
 	if d.Backup != nil {
 		cfg.Backup = PruneBackups(update.ExportBackup(filepath.Join(stateDir, "backups"), "zip", ConfigExport(d.Backup)), MaxBackups)
@@ -129,11 +135,13 @@ func (d UpdateDeps) agent() (AgentCaller, error) {
 	if d.Agent != nil {
 		return d.Agent, nil
 	}
-	if d.AgentURL == "" || d.AgentURL == "none" {
+	if !hasAgentURL(d.AgentURL) {
 		return nil, nil
 	}
 	return NewHTTPAgent(d.AgentURL, d.AgentHTTP)
 }
+
+func hasAgentURL(u string) bool { return u != "" && u != "none" }
 
 // ConfigExport streams a configuration backup (all registered sections, never secrets).
 func ConfigExport(e Exporter) func(ctx context.Context, w io.Writer) error {

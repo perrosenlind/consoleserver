@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,6 +56,19 @@ func NewAgentInstaller(baseURL string, c *http.Client) (*AgentInstaller, error) 
 	return &AgentInstaller{base: u, client: c, Poll: 2 * time.Second, StageTimeout: 30 * time.Minute}, nil
 }
 
+// ErrNoImageRuntime is wrapped by LoadImageFromBundle when the agent answers 501: the host has no
+// container runtime (native profile).
+var ErrNoImageRuntime = &contracts.Error{Code: contracts.ErrUnavailable, Message: "no container runtime on this host"}
+
+// statusError keeps the agent's HTTP status next to the decoded error.
+type statusError struct {
+	status int
+	err    *contracts.Error
+}
+
+func (e *statusError) Error() string { return e.err.Error() }
+func (e *statusError) Unwrap() error { return e.err }
+
 // agentJob is the subset of the agent's Job used here.
 type agentJob struct {
 	ID     string           `json:"id"`
@@ -103,7 +117,7 @@ func (a *AgentInstaller) call(ctx context.Context, method, path string, in, out 
 			Error *contracts.Error `json:"error"`
 		}
 		if json.Unmarshal(data, &env) == nil && env.Error != nil && env.Error.Code != "" {
-			return env.Error
+			return &statusError{status: resp.StatusCode, err: env.Error}
 		}
 		code := contracts.ErrInternal
 		switch resp.StatusCode {
@@ -118,7 +132,7 @@ func (a *AgentInstaller) call(ctx context.Context, method, path string, in, out 
 		case http.StatusNotImplemented, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			code = contracts.ErrUnavailable
 		}
-		return &contracts.Error{Code: code, Message: fmt.Sprintf("agent %s %s: HTTP %d", method, path, resp.StatusCode)}
+		return &statusError{status: resp.StatusCode, err: &contracts.Error{Code: code, Message: fmt.Sprintf("agent %s %s: HTTP %d", method, path, resp.StatusCode)}}
 	}
 	if out == nil {
 		return nil
@@ -233,13 +247,19 @@ func (a *AgentInstaller) UpdateTrust(ctx context.Context, req TrustRequest) erro
 }
 
 // LoadImageFromBundle loads the images target targetPath of the uploaded bundle through the agent,
-// which verifies the bundle itself. It returns an unavailable error when the host has no runtime.
+// which verifies the bundle itself. When the host has no container runtime (agent 501) the error
+// wraps ErrNoImageRuntime (code unavailable).
 func (a *AgentInstaller) LoadImageFromBundle(ctx context.Context, bundlePath, targetPath string) error {
 	_, err := a.runJob(ctx, "/agent/v1/system/images/load", map[string]string{"bundle_path": bundlePath, "target_id": targetPath})
+	var se *statusError
+	if errors.As(err, &se) && se.status == http.StatusNotImplemented {
+		return fmt.Errorf("%w: %s", ErrNoImageRuntime, se.err.Message)
+	}
 	return err
 }
 
 var (
-	_ SystemInstaller = (*AgentInstaller)(nil)
-	_ TrustUpdater    = (*AgentInstaller)(nil)
+	_ SystemInstaller   = (*AgentInstaller)(nil)
+	_ TrustUpdater      = (*AgentInstaller)(nil)
+	_ BundleImageLoader = (*AgentInstaller)(nil)
 )

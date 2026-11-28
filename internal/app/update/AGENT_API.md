@@ -1,146 +1,133 @@
-# Host agent API required by the update service
+# Host agent API used by the update service
 
 The app's update service (`internal/app/update`) never writes root-owned paths itself. Core
-releases, rollbacks, trust-store changes and OS packages go through the host agent. This file lists
-the endpoints the agent must implement and how to wire them to the Go interfaces in `types.go`.
-It refines `docs/09-host-agent-api.md` §11 and `docs/13-update-recovery.md` §3–4.
+releases, rollbacks, image loads, trust-store changes and OS packages go through the host agent.
+This file is the app-side view of the contract the agent implements in
+`internal/agent/system/API.md` (the authoritative reference) and how it maps to the Go interfaces in
+`types.go`. Background: `docs/13-update-recovery.md` §3–4.
 
-All endpoints are under `https://127.0.0.1:7443/agent/v1/`, use mTLS (caller identity `app`, and
-`recovery` for `rollback` and `state`), take and return JSON (bodies ≤ 1 MiB) and use the uniform
-error envelope `{"error":{"code","message","details"}}`. Every endpoint must be **idempotent**:
-the app retries after timeouts and after its own restart.
+All endpoints are under `https://127.0.0.1:7443/agent/v1/`, use mTLS (caller identity `app`;
+`recovery` may also call `rollback` and `state`), take and return JSON and use the uniform error
+envelope `{"error":{"code","message","details"}}`. The agent trusts nothing but the bundle it
+verifies itself: the app passes the uploaded bundle path and a member path, never extracted files.
 
-## Wiring
+## Wiring (csd-app)
+
+`internal/app/updatewire.NewUpdate`, called from `internal/app/wiring.Build`:
 
 ```go
-inst := agentUpdate{c: agentClient}   // adapter: implements update.SystemInstaller (+ update.TrustUpdater)
+inst, _ := update.NewAgentInstaller(cfg.App.AgentURL, appMTLSClient) // SystemInstaller + TrustUpdater + BundleImageLoader
 svc, _ := update.New(update.Config{
-    StateDir:  "/var/lib/csd/updates",          // csd-writable; the agent must be able to read uploads/
-    VendorDir: "/var/lib/csd/vendor-profiles",  // csd-writable; vendor.Options.Dir = VendorDir+"/current"
+    StateDir:  "/var/lib/csd/updates",          // uploads/<id>.csdb (plain files), images/, tmp/, backups/, jobs.json
     TrustDir:  bundle.DefaultTrustDir,          // /etc/csd/trusted-keys (read-only for csd)
     Installer: inst,
-    // Mandatory pre-update backup (config archive + `VACUUM INTO` DB copy, ADR-025). It must live in a
-    // csd-writable dir: /var/lib/csd/backups is root:root 0700 (installer/recovery backups).
-    Backup:    update.ExportBackup("/var/lib/csd/updates/backups", "tar.gz", exportConfigAndDB),
-    Reload:    func() error { _, err := vendorStore.Reload(); return err },
-    Plugins:   pluginAdapter{m: pluginManager},   // Install(r) for new ids, Update(id, r) otherwise
-    OS:        agentPackages{c: agentClient},     // optional
-    Health:    stackHealth,                       // app + broker + agent health, nil = ok
+    Images:    inst,                            // agent loads images from the verified bundle
+    // Mandatory pre-update backup: configuration ZIP without secrets, newest 5 kept.
+    Backup:    PruneBackups(update.ExportBackup("/var/lib/csd/updates/backups", "zip", ConfigExport(backupSvc)), 5),
+    Plugins:   PluginAdapter{M: pluginManager},
+    OS:        AgentPackages{Agent: httpAgent},  // see "OS packages" below
+    Health:    stackHealth,
     Events:    eventStore,
-    Logger:    log,
 })
 svc.Start(ctx)        // resumes a pending health gate after the activation restart
-svc.Register(mux)     // behind the usual authz + ADR-026 middleware
 ```
+
+`AgentURL` empty or `none` disables core, image and OS updates (core targets are planned as
+`skipped`).
+
+## Jobs
+
+`stage`, `activate`, `rollback`, `images/load` and `packages/upgrade` answer **202**
+`{"operation_id":"<id>","job":Job}`; `GET system/jobs/{id}` returns the job
+(`state: running|succeeded|failed|canceled`, `result`, `error`). Jobs are exclusive (`409` while
+another runs). `AgentInstaller` polls every 2 s, up to 30 min per stage/image job, and keeps polling
+through transient errors until that deadline.
 
 ## Endpoints
 
-### `POST system/update/stage`
+### `POST system/update/stage` (`SystemInstaller.Stage`)
 
 ```json
-{"bundle_path":"/var/lib/csd/updates/uploads/01JD....csdb",
- "target":{"kind":"core","arch":"linux/arm64","path":"payload/core/csd_1.5.0_linux_arm64.tar.gz",
-           "sha256":"…","size":31457280},
+{"bundle_path":"/var/lib/csd/updates/uploads/01JD….csdb",
+ "target_id":"payload/core/csd-1.5.0-linux-arm64.tar.gz",
  "version":"1.5.0","bundle_id":"01JDBUNDLE…"}
-→ 200 {"path":"/usr/lib/csd/1.5.0","version":"1.5.0"}
+→ 202 job; result {"version":"1.5.0","path":"/var/lib/csd/system/staged/1.5.0",…}
 ```
 
-- The agent **re-verifies** the bundle with `bundle.OpenTarget(f, trust, target.path)` against its
-  own trust store (`/etc/csd/trusted-keys`). It must not trust the app's `target` fields: it looks the
-  target up in the verified manifest and rejects a mismatch.
-- `bundle_path` must be below `/var/lib/csd/updates/uploads/` (reject anything else, resolve
-  symlinks first).
-- The core payload is the regular release tarball (`csd-<ver>-linux-<arch>.tar.gz`, the same layout
-  `installer/install.sh --from` accepts). Extract it to `/var/lib/csd/updates/staging/<ver>/` with
-  no symlinks/hardlinks/devices, fixed modes, bounded sizes; then install into `/usr/lib/csd/<ver>/`
-  (already-present identical version: success, no-op).
-- Free-space check before extracting (`min_free_bytes` of the manifest + payload size).
+- `bundle_path` must be a plain file directly in `/var/lib/csd/updates/uploads` (no symlinks). The
+  agent copies it into a root-only directory and verifies the copy against its own trust store.
+- `target_id` is the core target's member path; `version`/`bundle_id` must match the verified
+  manifest. Anti-rollback (`release_seq` floor), `min_from_version` and no-downgrade are enforced by
+  the agent (`409`).
 
-### `POST system/update/activate`
+### `POST system/update/activate` (`SystemInstaller.Activate`)
 
 ```json
-{"version":"1.5.0","health_timeout":"180s","breaking_schema":false,"backup_ref":"/var/lib/csd/backups/pre-update-….tar.gz"}
-→ 202 {}
+{"version":"1.5.0","health_timeout":"180s","commit_timeout":"4m0s",
+ "breaking_schema":false,"backup_ref":"/var/lib/csd/updates/backups/pre-update-1.5.0-….zip"}
+→ 202 job (installer unit)
 ```
 
-- Respond **before** restarting anything. The app persists its health-gate state before calling this.
-- Recommended native implementation: run the installer outside the agent's sandbox as a transient unit
-  `systemd-run --unit=csd-update --collect /usr/local/sbin/csd-install --upgrade --from /var/lib/csd/updates/staging/<ver> --health-timeout <s>`.
-  The installer already switches `current`/`previous`, writes the pre-upgrade backup, restarts the stack
-  in order, health-checks and rolls back automatically (deploy/README.md §3). It also writes the
-  `watchdog/maintenance` flag so escalation does not reboot during the upgrade.
-- Independently of the installer, the agent keeps an **auto-rollback timer** of `health_timeout`
-  (+ 60 s grace): when `commit` has not arrived by then, it performs `rollback`. This covers a new app
-  that never starts.
-- `breaking_schema: true` (ADR-025): on rollback restore the DB from `backup_ref`.
+`health_timeout` is the bundle's health gate clamped to 30 s–30 min; `commit_timeout` is
+`health_timeout + 60 s` (≤ 1 h): when the new app never commits, the agent rolls back on its own.
+The app persists its gate before this call; the installer restarts the stack.
 
-### `POST system/update/commit`
+### `POST system/update/commit` (`SystemInstaller.Commit`)
+
+`{"version":"1.5.0"} → 200 {"committed":"1.5.0"}`; idempotent, `409` when the version is neither
+pending nor current.
+
+### `POST system/update/rollback` (`SystemInstaller.Rollback`)
+
+`{"to":"1.4.2","reason":"health gate failed"} → 202 job`. `to` empty = previous; `409` when `to` is
+not the current previous version or the maintenance flag is live.
+
+### `GET system/update/state` (`SystemInstaller.State`)
 
 ```json
-{"version":"1.5.0"} → 200 {}
+{"current":"1.5.0","previous":"1.4.2","pending":"","state":"idle|staged|activating|rolling_back|awaiting_commit",
+ "staged":[],"last_known_good":"1.5.0","commit_deadline":"…","last_error":"","job":"…"}
 ```
 
-Called by the app once the new version has been healthy for the stability window. Cancels the
-rollback timer, records `last_known_good` (boot.json) and prunes releases other than current and
-previous. Committing an already committed version returns 200.
+The app reads `current`, `previous`, `pending` and `state`. `GET system/versions` lists installed
+and staged versions.
 
-### `POST system/update/rollback`
+### `POST system/update/trust` (`TrustUpdater.UpdateTrust`)
+
+`{"version":"1.5.0"?,"add_keys":["RWQ…"],"revoke_keys":["8A1B2C3D4E5F6071"]} → 200`. Called after a
+bundle that announces a key rotation was committed. The agent re-derives the rotation from the
+stored, re-verified header of that committed version and applies only entries it announces (`400`
+otherwise, `409` before the commit, `404` for a version it did not stage).
+
+### `POST system/images/load` (`BundleImageLoader.LoadImageFromBundle`)
 
 ```json
-{"to":"1.4.2","reason":"health gate failed"} → 202 {}
+{"bundle_path":"/var/lib/csd/updates/uploads/01JD….csdb","target_id":"payload/images/csd-app-1.5.0.oci.tar"}
+→ 202 job; result {"component","version","runtime","digest","output"}
+→ 501 unavailable   (no docker/podman on this host)
 ```
 
-`to` empty = `previous`. Native: `systemd-run --unit=csd-rollback --collect /usr/local/sbin/csd-install --rollback`.
-The agent must refuse (409) when `to` is given and is not the current `previous`. Respond before restarting.
+The agent imports and verifies the bundle as for stage and loads only the `images` member it
+verified; an image path supplied by the app is never loaded. `LoadImageFromBundle` maps `501` to an
+error wrapping `update.ErrNoImageRuntime`; the update service then stages the verified archive in
+`/var/lib/csd/updates/images/` and reports the `docker load` command instead of failing the job.
 
-### `GET system/update/state`
+### OS packages (`update.OSPackages`)
 
-```json
-→ 200 {"current":"1.5.0","previous":"1.4.2","pending":"","state":"idle|staged|activating|rolling_back"}
-```
-
-`current`/`previous` are the targets of `/usr/lib/csd/current` and `/usr/lib/csd/previous`.
-
-### `POST system/update/trust` (optional, `update.TrustUpdater`)
-
-```json
-{"add_keys":["RWQ…base64 minisign public key…"],"revoke_keys":["8A1B2C3D4E5F6071"]} → 200 {}
-```
-
-Called after a bundle that announces a key rotation has been committed. Before writing, the agent
-re-derives the rotation itself from the committed bundle (`TrustStore.Rotation(verified)`) and only
-applies keys/revocations that are present there; then `TrustStore.Apply("/etc/csd/trusted-keys", r)`.
-
-### `GET system/packages/updates` (`update.OSPackages.Upgradable`)
-
-`→ 200 [{"name":"openssl","current":"3.0.15-1","candidate":"3.0.16-1","security":true}]`, parsed from
-`apt-get -s -o Debug::NoLocking=1 upgrade` (dry run; needs network or a local mirror).
-
-### `POST system/packages/upgrade` (`update.OSPackages.Upgrade`)
-
-```json
-{"packages":["openssl"]}   // empty = all upgradable
-→ 200 {"upgraded":["openssl"],"reboot_required":false,"log":"<last 16 KiB of apt output>"}
-```
-
-Run as a transient unit (`systemd-run --unit=csd-os-update --wait --collect -E DEBIAN_FRONTEND=noninteractive
-apt-get -y -o Dpkg::Options::=--force-confold install --only-upgrade <pkgs>` or `upgrade`), because the
-agent's `ProtectSystem=strict` sandbox forbids writing `/usr`. Package names are validated by the app
-(`^[a-z0-9][a-z0-9+.-]*$`) and must be re-validated by the agent. `reboot_required` = `/run/reboot-required`
-exists. The adapter may also poll an op id if the agent prefers a 202 + `GET ops/{id}` model.
-
-### Images (optional, `update.ImageLoader`)
-
-Container profile only: `POST system/images/load {"component":"csd-app","path":"/var/lib/csd/updates/images/…oci.tar"}`
-→ `docker load -i` / `podman load -i`. Without a loader the update job reports the command for the
-operator and the archive stays in `/var/lib/csd/updates/images/`.
+- `GET system/packages/updates` returns the bare array of upgradable packages
+  (`[{"name","current","candidate","security"}]`; `GET system/packages/upgradable[?refresh=1]` is
+  the paged form).
+- `POST system/packages/upgrade {"packages":[…],"confirm":true}` → 202 job (`result
+  {"reboot_required","reboot_packages"}`). **Gap:** `updatewire.AgentPackages.Upgrade` still sends
+  `{"packages"}` without `confirm` and expects a synchronous `{"upgraded","reboot_required","log"}`
+  reply, so OS upgrades from the app do not work against the current agent.
 
 ## Filesystem contract
 
 | Path | Owner | Notes |
 |---|---|---|
-| `/var/lib/csd/updates/` | csd:csd 0750 | created by the installer (`ensure_dirs`); uploads, tmp, images, backups, `jobs.json` |
+| `/var/lib/csd/updates/` | csd:csd 0750 | `uploads/<id>.csdb` + `<id>.json`, `tmp/`, `images/`, `backups/`, `jobs.json` |
+| `/var/lib/csd/system/` | root 0700 | agent only: `bundles/`, `staged/<ver>/`, `releases/<ver>.json`, `jobs.json`, `update-state.json` |
 | `/var/lib/csd/acme/` | csd:csd 0700 | ACME account key and certificate (internal/app/acme) |
-| `/var/lib/csd/updates/staging/` | root | agent only |
 | `/var/lib/csd/vendor-profiles/` | csd:csd 0750 | `releases/<v>/`, `current` symlink |
 | `/etc/csd/trusted-keys/` | root:root 0755, keys 0644 | `*.pub` (minisign), `revoked` |

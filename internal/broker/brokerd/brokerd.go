@@ -353,14 +353,7 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		return err
 	}
 	addr := ln.Addr().String()
-	_ = health.Register("api", func(ctx context.Context) error {
-		var d net.Dialer
-		c, err := d.DialContext(ctx, "tcp", dialAddr(addr))
-		if err != nil {
-			return err
-		}
-		return c.Close()
-	})
+	_ = health.Register("api", listenerCheck(addr, tm.probeTLS()))
 	log.Info("broker listening", "addr", addr, "agent", s.AgentURL, "tls", tm.server != nil, "config", s.Config.Path(),
 		"state_dir", s.StateDir, "serial_over_ip", sols.Count())
 
