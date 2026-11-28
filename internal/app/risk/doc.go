@@ -65,6 +65,7 @@
 //     resend is outstanding the hold stays; the first request from the same
 //     client with identical bytes clears it and is allowed. On deny/expiry
 //     the hold is cleared and nothing is sent.
+//
 //   - Automation sources (MCP, REST, MACRO, WORKFLOW, TRIGGER, SYSTEM): the
 //     payload is split into lines and every line is checked before any byte
 //     is sent. If any line blocks, nothing is sent. If any line needs
@@ -73,6 +74,7 @@
 //     is decided. Automation payloads are not auto-sent: after approval the
 //     caller (which may Store.Wait) resubmits the identical payload, which
 //     consumes a one-shot grant valid for Config.GrantTTL.
+//
 //   - Lines whose reconstruction is uncertain (TAB completion, history recall,
 //     cursor editing) are additionally evaluated against the device's echoed
 //     display line tracked from RX (ObserveRX), and the most severe verdict
