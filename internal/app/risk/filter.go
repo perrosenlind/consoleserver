@@ -230,7 +230,7 @@ func blockedPending(h *hold, reason string) (Decision, error) {
 // Check implements the broker TX filter hook. err is nil for Allow and a
 // *contracts.Error (risk_blocked, approval_required, resource_limit,
 // unavailable) otherwise; nothing of a non-allowed request may be sent.
-func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contracts.TXRequest) (Decision, error) {
+func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contracts.TXRequest) (dec Decision, rerr error) {
 	var tgt Target
 	if f.cfg.Resolve != nil {
 		t, err := f.cfg.Resolve(ctx, sess)
@@ -248,10 +248,16 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 	s := f.session(sess.ID, true)
 	s.mu.Lock()
 	var post []func()
+	var pc *pendingCreate
 	defer func() {
+		// Store calls happen outside s.mu: the store may notify
+		// subscribers (onDecided locks s.mu) from inside Create/Deny.
 		s.mu.Unlock()
 		for _, fn := range post {
 			fn()
+		}
+		if pc != nil {
+			dec, rerr = f.finishCreate(ctx, s, pc)
 		}
 	}()
 
@@ -307,7 +313,11 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 			clear(contrib)
 		default:
 			ed.feed(c)
-			contrib[src] = true
+			if len(ed.buf) == 0 && !ed.uncertain {
+				clear(contrib) // line erased (^U, BS): earlier typists no longer contribute
+			} else {
+				contrib[src] = true
+			}
 		}
 		lastCR = c == '\r'
 	}
@@ -402,26 +412,65 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 			"session":     sess.Title,
 		},
 	}
-	created, err := f.cfg.Store.Create(ctx, a)
-	if err != nil {
-		d := Decision{Verdict: Block, RuleID: worst.RuleID, Reason: "approval required but could not be queued: " + err.Error()}
-		if ce, ok := err.(*contracts.Error); ok {
-			return d, ce
-		}
-		return d, contracts.Errf(contracts.ErrInternal, d.Reason)
-	}
-	h := &hold{approvalID: created.ID, ck: ck, key: key, expires: created.ExpiresAt,
+	// Placeholder hold (no id yet) keeps the session/client held while the
+	// approval is created outside the session lock.
+	h := &hold{ck: ck, key: key, expires: now.Add(f.cfg.ApprovalTTL),
 		req: contracts.TXRequest{Data: append([]byte(nil), req.Data...), Principal: req.Principal, BroadcastID: req.BroadcastID}}
 	if interactive {
 		s.webHold = h
 	} else {
 		s.holds[ck] = h
 	}
+	pc = &pendingCreate{a: a, h: h, sid: sess.ID, d: worst}
+	return worst, nil // replaced by finishCreate in the deferred function
+}
+
+type pendingCreate struct {
+	a   contracts.Approval
+	h   *hold
+	sid string
+	d   Decision
+}
+
+// finishCreate creates the approval for a placeholder hold. Called without
+// s.mu held.
+func (f *TXFilter) finishCreate(ctx context.Context, s *filterSession, pc *pendingCreate) (Decision, error) {
+	h := pc.h
+	stillHeld := func() bool { return s.webHold == h || s.holds[h.ck] == h }
+	created, err := f.cfg.Store.Create(ctx, pc.a)
+	if err != nil {
+		s.mu.Lock()
+		if s.webHold == h {
+			s.webHold = nil
+		}
+		if s.holds[h.ck] == h {
+			delete(s.holds, h.ck)
+		}
+		s.mu.Unlock()
+		d := Decision{Verdict: Block, RuleID: pc.d.RuleID, Reason: "approval required but could not be queued: " + err.Error()}
+		if ce, ok := err.(*contracts.Error); ok {
+			return d, ce
+		}
+		return d, contracts.Errf(contracts.ErrInternal, d.Reason)
+	}
 	f.mu.Lock()
-	f.pending[created.ID] = sess.ID
+	f.pending[created.ID] = pc.sid
 	f.mu.Unlock()
-	worst.ApprovalID = created.ID
-	return worst, worst.Err()
+	s.mu.Lock()
+	h.approvalID = created.ID
+	h.expires = created.ExpiresAt
+	held := stillHeld()
+	s.mu.Unlock()
+	if !held {
+		// withdrawn (or session state reset) while being created
+		f.untrack(created.ID)
+		_, _ = f.cfg.Store.Deny(context.WithoutCancel(ctx), created.ID, "withdrawn:"+h.ck.client)
+	} else if cur, err := f.cfg.Store.Get(ctx, created.ID); err == nil && cur.State != contracts.ApprovalPending {
+		f.onDecided(cur) // decided before we registered it
+	}
+	d := pc.d
+	d.ApprovalID = created.ID
+	return d, d.Err()
 }
 
 func (f *TXFilter) untrack(id string) {
@@ -611,6 +660,9 @@ func (g *ActionGuard) Check(ctx context.Context, r ActionRequest) (Decision, err
 	g.mu.Lock()
 	g.pending[a.ID] = key
 	g.mu.Unlock()
+	if cur, err := g.store.Get(ctx, a.ID); err == nil && cur.State != contracts.ApprovalPending {
+		g.onDecided(cur) // decided before we registered it
+	}
 	d.ApprovalID = a.ID
 	return d, d.Err()
 }

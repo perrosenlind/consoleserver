@@ -289,4 +289,3 @@ func promptSplit(s string) string {
 	}
 	return s[best+2:]
 }
-
