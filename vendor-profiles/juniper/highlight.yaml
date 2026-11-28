@@ -1,12 +1,17 @@
-# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, named groups or lookaround; use `flags: i`).
+# `group: N` colours only capture group N (the rest is context). Generic rules in common.yaml follow these.
 rules:
   - {class: prompt, pattern: '^[\w.-]+@[A-Za-z0-9][\w.-]*[>#] ?'}
-  - {class: prompt, pattern: '^\{(primary|secondary|master|backup|linecard|hold)(:node\d+|:\d+)?\}$'}
+  - {class: prompt, pattern: '^\{(?:primary|secondary|master|backup|linecard|hold)(?::node\d+|:\d+)?\}$'}
   - {class: prompt, pattern: '^\[edit[^\]]*\]$'}
-  - {class: error, pattern: '^(error|syntax error|unknown command)[:.].*$', flags: i}
-  - {class: error, pattern: 'missing mandatory statement.*|commit failed.*|configuration check-out failed'}
+  - {class: error, pattern: '^(?:error|syntax error|unknown command)[:.].*$', flags: i}
+  - {class: error, pattern: 'missing mandatory statement.*|commit failed.*|configuration check-out failed|error: .*'}
   - {class: warning, pattern: '^warning:.*$', flags: i}
-  - {class: success, pattern: '^(commit complete|configuration check succeeds)$'}
-  - {class: keyword, pattern: '^\s*(set|delete|deactivate|activate|edit|show|commit|rollback|load|request|monitor|clear|run|top|up|exit)\b'}
-  - {class: interface, pattern: '\b((ge|xe|et|fe|so|ae|gr|ip|lt|st|irb|vlan|lo|em|fxp|me|reth|fab|swfab)-?\d*(/\d+){0,3}(\.\d+)?)\b'}
-  - {class: comment, pattern: '^\s*(#|/\*).*$'}
+  - {class: success, pattern: '^(?:commit complete|configuration check succeeds)$'}
+  - {class: comment, pattern: '^\s*(?:##|#|/\*).*$'}
+  - {class: section, pattern: '^(?:[\w.-]+@[\w.-]+[>#] *)?\s*(?:set|delete|deactivate|activate|edit|show|annotate|insert)\s+([a-z][\w-]*)', group: 1}
+  - {class: section, pattern: '^\s*([a-z][a-z0-9-]*)(?: [^{};\n]{1,80})? \{\s*$', group: 1}
+  - {class: key, pattern: '^\s*([a-z][a-z0-9-]*)(?: [^{};\n]{1,100})?;\s*$', group: 1}
+  - {class: keyword, pattern: '^(?:[\w.-]+@[\w.-]+[>#] *)?\s*((?:set|delete|deactivate|activate|edit|show|commit|rollback|load|request|monitor|clear|run|top|up|exit|configure|annotate|insert|rename|copy|protect|unprotect|quit|save|update|test|ping|traceroute|file|start shell)(?: check| confirmed)?)\b', group: 1}
+  - {class: interface, pattern: '\b(?:(?:ge|xe|et|fe|so|ae|gr|ip|lt|st|lo|em|fxp|me|reth|fab|swfab)-?\d+(?:\/\d+){0,3}|irb|vlan)(?:\.\d+)?\b'}
+  - {class: disabled, pattern: '\b(?:disable|disabled|down|inactive|Down|Dn)\b'}

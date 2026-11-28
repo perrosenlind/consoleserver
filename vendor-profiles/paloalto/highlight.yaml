@@ -1,10 +1,12 @@
-# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, named groups or lookaround; use `flags: i`).
+# `group: N` colours only capture group N (the rest is context). Generic rules in common.yaml follow these.
 rules:
-  - {class: prompt, pattern: '^[\w.-]+@[A-Za-z0-9][\w.-]*(\([\w-]+\))?[>#] ?'}
+  - {class: prompt, pattern: '^[\w.-]+@[A-Za-z0-9][\w.-]*(?:\([\w-]+\))?[>#] ?'}
   - {class: prompt, pattern: '^\[edit[^\]]*\]$'}
-  - {class: error, pattern: '^(Invalid syntax|Unknown command|Server error|Validation Error|Commit failed).*$', flags: i}
+  - {class: error, pattern: '^(?:Invalid syntax|Unknown command|Server error|Validation Error|Commit failed).*$', flags: i}
   - {class: warning, pattern: '^\s*Warning:.*$', flags: i}
-  - {class: success, pattern: '\b(Configuration committed successfully|Commit job \d+ is in progress)\b'}
-  - {class: keyword, pattern: '^\s*(set|delete|edit|show|commit|validate|load|save|revert|request|debug|test|clear|configure|exit|top|up)\b'}
-  - {class: interface, pattern: '\b(ethernet\d+/\d+(\.\d+)?|ae\d+(\.\d+)?|tunnel(\.\d+)?|loopback(\.\d+)?|vlan(\.\d+)?|mgmt|ha\d-[ab])\b'}
+  - {class: success, pattern: '\b(?:Configuration committed successfully|Commit job \d+ is in progress)\b'}
   - {class: comment, pattern: '^\s*#.*$'}
+  - {class: section, pattern: '^(?:[\w.-]+@[\w.-]+(?:\([\w-]+\))?[>#] *)?\s*(?:set|delete|edit|show)\s+([a-z][\w-]*(?: [a-z][\w-]*)?)', group: 1}
+  - {class: keyword, pattern: '^(?:[\w.-]+@[\w.-]+(?:\([\w-]+\))?[>#] *)?\s*((?:set|delete|edit|show|commit|validate|load|save|revert|request|debug|test|clear|configure|exit|top|up|ping|traceroute|tail|less|grep|find))\b', group: 1}
+  - {class: interface, pattern: '\b(?:ethernet\d+/\d+(?:\.\d+)?|ae\d+(?:\.\d+)?|tunnel(?:\.\d+)?|loopback(?:\.\d+)?|vlan(?:\.\d+)?|mgmt|ha\d-[ab])\b'}

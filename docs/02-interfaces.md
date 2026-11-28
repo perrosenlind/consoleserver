@@ -374,3 +374,29 @@ Full MCP: [07-mcp](07-mcp.md). Proposed additions to this contract, not yet acce
 - `X-CSD-Mgmt-Peers` / `MgmtContext` ([ADR-027](decisions/ADR-027-container-internal-reachability-and-mgmt-peers.md));
 - `X-CSD-Client` required on state-changing requests ([ADR-026](decisions/ADR-026-no-auth-web-hardening-and-listener-safety.md));
 - recovery activation, and port 8443 in recovery mode ([ADR-016](decisions/ADR-016-recovery-independence.md)).
+
+## 9. Terminal highlight rules (`GET /vendors/{id}/highlight`)
+
+`{vendor, rules:[{class, pattern, flags?, group?}]}`: vendor rules first, then the shared `common.yaml` rules
+(the same list is the web `GENERIC_RULES` fallback). `pattern` is valid in RE2 and JavaScript (no inline flags,
+named groups, lookaround or backreferences; `flags` is `i` or empty). `group` (added; optional, 1-9) colours only
+that capture group, the rest of the match is context. Overlaps: earliest start, then earlier rule, then longer.
+Text the device already coloured is never recoloured.
+
+| class | palette slot (theme maps Light/Dark) | meaning |
+|---|---|---|
+| prompt | 2 green bold | device prompt |
+| keyword | 4 blue bold | config verbs (`config edit set unset next end show get diagnose`, `no shutdown`, ...) |
+| section | 6 cyan bold | config path after `config`, first Junos path word, block headers |
+| key | 14 bright cyan | attribute after `set`/`unset`, `Key: value` labels |
+| string | 10 bright green | `"quoted"` |
+| number | 11 bright yellow | plain numbers |
+| range | 11 bright yellow bold | `1,200-201,4088-4094`, `10-20` |
+| ip / cidr / ipv6 | 5 magenta (cidr bold) | addresses |
+| mac | 4 blue | MAC addresses |
+| interface | 6 cyan | `port19`, `Gi0/1`, `ge-0/0/0` |
+| enabled / disabled | 2 green bold / 1 red | `enable up active` / `disable down err-disabled` |
+| success | 2 green | explicit OK messages |
+| warning | 3 yellow bold | warnings |
+| error | 9 bright red bold | `Login incorrect`, `Command fail`, `% Invalid input` |
+| comment | 8 bright black | `#` / `!` comment lines |

@@ -1,8 +1,13 @@
-# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, no named groups).
+# Patterns must be valid in both Go RE2 and JavaScript (no inline flags, named groups or lookaround; use `flags: i`).
+# `group: N` colours only capture group N (the rest is context). Generic rules in common.yaml follow these.
 rules:
-  - {class: prompt, pattern: '^[A-Za-z0-9][\w.-]* (\([\w.-]+\) )?[#$] ?'}
-  - {class: error, pattern: '(Command fail\. Return code -?\d+|command parse error.*|Unknown action \d+|entry not found in datasource|node_check_object fail!.*)'}
-  - {class: keyword, pattern: '^\s*(config|edit|set|unset|append|select|unselect|next|end|abort|show|get|execute|diagnose)\b'}
-  - {class: interface, pattern: '\b(port\d+|wan\d?|lan\d?|dmz|internal\d*|mgmt\d?|ha\d?|x\d+|s\d+|vw\d+|npu\d+_vlink\d+|fortilink|ssl\.root|a\d|b\d)\b'}
-  - {class: warning, pattern: '\b(Warning|Attention):'}
-  - {class: comment, pattern: '^#.*$'}
+  - {class: prompt, pattern: '^([A-Za-z0-9][\w.-]*(?: \([^)]*\))* [#$])(?: |$)', group: 1}
+  - {class: prompt, pattern: '^[\w.-]+ login: ?|^Password: ?'}
+  - {class: error, pattern: '(Command fail(?:ed)?\. Return code -?\d+|command parse error.*|value parse error.*|Unknown action \d+|entry not found in datasource|node_check_object fail!.*|object (?:set|check) operator error.*|Login incorrect|Login failed|Permission denied|Attribute .{1,64} MUST be set.*)'}
+  - {class: warning, pattern: '^\s*(?:Warning|Attention|WARN)\b.*$'}
+  - {class: comment, pattern: '^\s*#.*$'}
+  - {class: section, pattern: '^(?:[A-Za-z0-9][\w.-]*(?: \([^)]*\))* [#$] *)?\s*config\s+([a-z][\w-]*(?: [\w-]+)*)\s*$', group: 1}
+  - {class: section, pattern: '^(?:[A-Za-z0-9][\w.-]*(?: \([^)]*\))* [#$] *)?\s*(?:get|show|diagnose|execute|exec)\s+([a-z][\w-]*(?: [a-z][\w-]*)*)', group: 1}
+  - {class: keyword, pattern: '^(?:[A-Za-z0-9][\w.-]*(?: \([^)]*\))* [#$] *)?\s*((?:config|edit|set|unset|append|unappend|select|unselect|next|end|abort|show|get|diagnose|execute|exec|exit|clone|rename|purge|move|delete|unset)(?: full-configuration)?)\b', group: 1}
+  - {class: key, pattern: '^(?:[A-Za-z0-9][\w.-]*(?: \([^)]*\))* [#$] *)?\s*(?:set|unset|append|unappend|select|unselect)\s+([A-Za-z][\w-]*)', group: 1}
+  - {class: interface, pattern: '\b(?:port\d+|wan\d?|lan\d?|dmz|internal\d*|mgmt\d?|ha\d?|x\d+|s\d+|vw\d+|npu\d+_vlink\d+|fortilink|ssl\.root|a\d|b\d|trunk\d*|lag\d*|vlan\d+|_FlInK[A-Za-z0-9_]*)\b'}

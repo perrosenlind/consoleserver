@@ -20,6 +20,8 @@ export interface HighlightRule {
   pattern: string;
   /** JS regex flags (i, m, s, u). g/y are managed by the highlighter. */
   flags?: string;
+  /** Colour only this capture group of the match (the rest is context). */
+  group?: number;
 }
 
 export interface HighlightRuleSet {

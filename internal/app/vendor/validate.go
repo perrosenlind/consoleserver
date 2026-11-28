@@ -228,7 +228,7 @@ func checkTemplate(t string) error {
 }
 
 // jsUnportable lists RE2 constructs that are not valid (or differ) in JavaScript.
-var jsUnportable = []string{"(?i", "(?s", "(?m", "(?U", "(?P<", "(?:i", `\A`, `\z`, `\Q`, `\E`, "[[:", `\pL`, `\pN`}
+var jsUnportable = []string{"(?i", "(?s", "(?m", "(?U", "(?P<", "(?<", `\A`, `\z`, `\Q`, `\E`, "[[:", `\pL`, `\pN`}
 
 // compileHighlight validates highlight rules: known class, RE2-compilable and
 // free of constructs that JavaScript does not support.
@@ -253,8 +253,13 @@ func compileHighlight(h HighlightSpec, owner string) error {
 		}
 		if re, err := regexp.Compile(pat); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", where, err))
-		} else if re.MatchString("") {
-			errs = append(errs, fmt.Sprintf("%s: pattern matches the empty string", where))
+		} else {
+			if re.MatchString("") {
+				errs = append(errs, fmt.Sprintf("%s: pattern matches the empty string", where))
+			}
+			if r.Group < 0 || r.Group > re.NumSubexp() {
+				errs = append(errs, fmt.Sprintf("%s: group %d out of range (pattern has %d capture groups)", where, r.Group, re.NumSubexp()))
+			}
 		}
 	}
 	if len(errs) > 0 {

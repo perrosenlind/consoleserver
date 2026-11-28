@@ -15,6 +15,7 @@
 //   - never recolours text the device already coloured (fg, bg or inverse set).
 
 import type { HighlightRule } from '../api';
+import { GENERIC_RULES } from './generic-rules';
 
 /** Palette index (0-15) based style; palette colours follow the terminal theme. */
 export interface HighlightStyle {
@@ -23,38 +24,62 @@ export interface HighlightStyle {
   underline?: boolean;
 }
 
+/**
+ * Token class -> palette style. Indices are the 16 ANSI palette slots, which the
+ * terminal theme maps (app.css --ansi-*) for Light and Dark, so contrast is the
+ * theme's job; slots were picked to stay readable in both (0 black, 7 white and
+ * the light-theme bright blue/magenta/white are avoided).
+ *
+ *   class      slot            look                    used for
+ *   prompt     2 green  bold   device prompt
+ *   keyword    4 blue   bold   config verbs: config edit set next end show get ...
+ *   section    6 cyan   bold   config path after `config` / first Junos path word
+ *   key        14 br.cyan      attribute after set/unset, "Key: value" labels
+ *   string     10 br.green     "quoted strings"
+ *   number     11 br.yellow    plain numbers
+ *   range      11 br.yellow bold  1,200-201,4088-4094 and 10-20 lists/ranges
+ *   ip         5 magenta       IPv4 address
+ *   cidr       5 magenta bold  IPv4 with /prefix
+ *   ipv6       5 magenta       IPv6 address
+ *   mac        4 blue          MAC address
+ *   interface  6 cyan          port19, Gi0/1, ge-0/0/0 ...
+ *   enabled    2 green  bold   enable / up / active ...
+ *   disabled   1 red           disable / down / err-disabled ...
+ *   success    2 green         explicit "ok" messages from vendor rules
+ *   warning    3 yellow bold   warnings
+ *   error      9 br.red bold   Login incorrect, Command fail, % Invalid input ...
+ *   comment    8 br.black      # and ! comment lines
+ */
 export const DEFAULT_STYLES: Readonly<Record<string, HighlightStyle>> = {
   prompt: { fg: 2, bold: true },
   error: { fg: 9, bold: true },
-  warning: { fg: 3 },
+  warning: { fg: 3, bold: true },
   interface: { fg: 6 },
   ip: { fg: 5 },
+  cidr: { fg: 5, bold: true },
+  ipv6: { fg: 5 },
   mac: { fg: 4 },
-  keyword: { bold: true },
+  keyword: { fg: 4, bold: true },
+  section: { fg: 6, bold: true },
+  key: { fg: 14 },
+  string: { fg: 10 },
+  number: { fg: 11 },
+  range: { fg: 11, bold: true },
+  enabled: { fg: 2, bold: true },
+  disabled: { fg: 1 },
   success: { fg: 2 },
+  comment: { fg: 8 },
 };
 
-const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
-
-/** Vendor-neutral fallback rules (used until /vendors/{id}/highlight is known). */
-export const GENERIC_RULES: HighlightRule[] = [
-  { class: 'prompt', pattern: '^[\\w.\\-]+(?:\\s?\\([^)\\r\\n]*\\))?\\s?[#>$](?=\\s|$)' },
-  { class: 'error', pattern: '\\b(?:error|errors|failed|failure|fatal|panic|crash(?:ed)?|denied|invalid|unreachable|down)\\b|^%\\s.*', flags: 'i' },
-  { class: 'warning', pattern: '\\b(?:warn(?:ing)?|deprecated|timeout|timed out|retrying)\\b', flags: 'i' },
-  { class: 'ip', pattern: `(?<![\\w.])${OCTET}(?:\\.${OCTET}){3}(?:/\\d{1,2})?(?![\\w.]*\\d)` },
-  { class: 'mac', pattern: '\\b(?:[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{4}\\.[0-9a-f]{4}\\.[0-9a-f]{4})\\b', flags: 'i' },
-  {
-    class: 'interface',
-    pattern: '\\b(?:GigabitEthernet|TenGigabitEthernet|FastEthernet|Ethernet|Port-channel|Vlan|Loopback|Gi|Te|Fa|Eth|Po|Lo|ge-|xe-|et-|port)\\d+(?:[/.:]\\d+)*\\b',
-    flags: 'i',
-  },
-  { class: 'keyword', pattern: '\\b(?:up|enabled|established|connected|active)\\b', flags: 'i' },
-];
+/** Vendor-neutral fallback rules (see generic-rules.ts; identical to vendor-profiles/common.yaml). */
+export { GENERIC_RULES };
 
 export interface CompiledRule {
   cls: string;
   re: RegExp;
   style: HighlightStyle;
+  /** Capture group to colour (0 = the whole match). */
+  group: number;
 }
 
 export interface RuleError {
@@ -73,14 +98,28 @@ export function compileRules(rules: readonly HighlightRule[], styles: Readonly<R
       errors.push({ index, rule, message: `no style for class "${rule.class}"` });
       return;
     }
-    const flags = [...new Set(((rule.flags ?? '') + 'g').replace(/[gy]/g, '') + 'g')].join('');
+    const flags = [...new Set(((rule.flags ?? '') + 'g').replace(/[gyd]/g, '') + 'g')].join('');
+    const group = rule.group ?? 0;
     try {
-      const re = new RegExp(rule.pattern, flags);
+      // Group rules ask for match indices ("d") so the group span is exact; engines
+      // without it fall back to locating the group text inside the match.
+      let re: RegExp;
+      try {
+        re = new RegExp(rule.pattern, group ? flags + 'd' : flags);
+      } catch (e) {
+        if (!group) throw e;
+        re = new RegExp(rule.pattern, flags);
+      }
       if (re.test('')) {
         errors.push({ index, rule, message: 'pattern matches the empty string' });
         return;
       }
-      compiled.push({ cls: rule.class, re, style });
+      if (!Number.isInteger(group) || group < 0 || group > new RegExp(rule.pattern + '|').exec('')!.length - 1) {
+        errors.push({ index, rule, message: `group ${group} out of range` });
+        return;
+      }
+      re.lastIndex = 0;
+      compiled.push({ cls: rule.class, re, style, group });
     } catch (e) {
       errors.push({ index, rule, message: (e as Error).message });
     }
@@ -490,16 +529,31 @@ class HighlighterImpl implements Highlighter {
     const off = this.ctx.length;
     const spans: { s: number; e: number; r: number; style: HighlightStyle }[] = [];
     for (let r = 0; r < this.rules.length; r++) {
-      const { re, style } = this.rules[r]!;
-      re.lastIndex = off;
+      const { re, style, group } = this.rules[r]!;
+      // Whole-match rules only look at the new text; group rules re-scan the line
+      // (context before `off` is what makes `set <key>` / `^prompt verb` work when
+      // a line arrives in pieces) and keep spans that start in the new text.
+      re.lastIndex = group ? 0 : off;
       let m: RegExpExecArray | null;
       while ((m = re.exec(hay)) !== null) {
-        const len = m[0].length;
-        if (len === 0) {
+        let s0 = m.index;
+        let len = m[0].length;
+        if (group) {
+          const txt = m[group];
+          if (!txt) {
+            re.lastIndex = m.index + Math.max(len, 1);
+            continue;
+          }
+          const ind = (m as RegExpExecArray & { indices?: ([number, number] | undefined)[] }).indices?.[group];
+          s0 = ind ? ind[0] : m.index + m[0].indexOf(txt);
+          len = txt.length;
+          re.lastIndex = s0 + len; // resume right after the group: adjacent matches share the separator
+          if (s0 < off) continue;
+        } else if (len === 0) {
           re.lastIndex++;
           continue;
         }
-        spans.push({ s: m.index - off, e: m.index - off + len, r, style });
+        spans.push({ s: s0 - off, e: s0 - off + len, r, style });
         if (spans.length >= MAX_SPANS) break;
       }
     }
