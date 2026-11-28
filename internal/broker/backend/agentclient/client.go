@@ -124,10 +124,22 @@ func (c *Client) Health(ctx context.Context) (contracts.Health, error) {
 	return h, err
 }
 
-// Events long-polls agent host events after since.
-func (c *Client) Events(ctx context.Context, since uint64) ([]contracts.HostEvent, error) {
+// Events long-polls agent host events after since, waiting up to wait
+// (0: agent default 25s; negative: return immediately).
+func (c *Client) Events(ctx context.Context, since uint64, wait time.Duration) ([]contracts.HostEvent, error) {
+	path := "/agent/v1/events?since=" + strconv.FormatUint(since, 10)
+	switch {
+	case wait < 0:
+		path, wait = path+"&wait=0s", 0
+	case wait > 0:
+		path += "&wait=" + wait.String()
+	default:
+		wait = 25 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait+10*time.Second) // do() would otherwise impose 15s
+	defer cancel()
 	var evs []contracts.HostEvent
-	err := c.do(ctx, http.MethodGet, "/agent/v1/events?since="+strconv.FormatUint(since, 10), nil, &evs)
+	err := c.do(ctx, http.MethodGet, path, nil, &evs)
 	return evs, err
 }
 
