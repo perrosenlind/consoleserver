@@ -4,7 +4,7 @@ import { attempt, toast } from '../../state/toasts';
 import { timeZoneOptions } from '../../util/format';
 import { useLoad } from '../policy/lib/hooks';
 import { ErrorCallout, SectionHead, Toggle } from '../policy/lib/ui';
-import { settingsApi, type GeneralSettings } from './api';
+import { settingsApi, type GeneralSettings, type InventorySettings } from './api';
 
 const DEFAULT: GeneralSettings = { timezone: 'UTC', display_ms: false, scrollback_default: 10000 };
 
@@ -13,6 +13,24 @@ export function validateGeneral(g: GeneralSettings, zones: string[]): string | n
   if (!Number.isInteger(g.scrollback_default) || g.scrollback_default < SCROLLBACK_MIN || g.scrollback_default > SCROLLBACK_MAX)
     return `Scrollback must be ${SCROLLBACK_MIN}–${SCROLLBACK_MAX} lines`;
   return null;
+}
+
+/** Device auto-identification switch (saved immediately). */
+export function AutoIdentifySection() {
+  const ld = useLoad(async () => ({ ...(await settingsApi.getInventory()) }) as InventorySettings, { auto_create_devices: true });
+  const toggle = async (v: boolean) => {
+    const r = await attempt(() => settingsApi.putInventory({ auto_create_devices: v }).then((x) => x ?? { auto_create_devices: v }), 'Save identification settings');
+    if (r) ld.set(r);
+  };
+  return (
+    <section class="card">
+      <SectionHead title="Device identification" sub="Consoles are identified passively from the prompt and boot text they print (vendor, platform, hostname, serial)." />
+      <ErrorCallout error={ld.error} what="identification settings" />
+      <label class="check">
+        <Toggle checked={ld.data.auto_create_devices} label="Create devices automatically" onChange={toggle} /> Create and link a device when an adapter without one is identified
+      </label>
+    </section>
+  );
 }
 
 export function GeneralTab() {
@@ -31,6 +49,7 @@ export function GeneralTab() {
     toast('General settings saved', 'success');
   };
   return (
+    <>
     <section class="card">
       <SectionHead title="General" sub="Server-wide defaults. Storage is always UTC; this sets the display time zone (§53)." />
       <ErrorCallout error={ld.error} what="general settings" />
@@ -71,5 +90,7 @@ export function GeneralTab() {
         </button>
       </div>
     </section>
+    <AutoIdentifySection />
+    </>
   );
 }

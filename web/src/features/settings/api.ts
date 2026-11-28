@@ -55,6 +55,11 @@ export interface GeneralSettings {
   scrollback_default: number;
 }
 
+export interface InventorySettings {
+  /** Fingerprinting may create and link a device for an adapter that has none. */
+  auto_create_devices: boolean;
+}
+
 export type SoipProtocol = 'raw' | 'rfc2217';
 
 export interface SerialOverIp {
@@ -111,6 +116,8 @@ export function listenersOf(r: ListenersResponse | Listener[] | null | undefined
 }
 
 export const settingsApi = {
+  getInventory: () => get<InventorySettings>('/inventory/settings'),
+  putInventory: (s: InventorySettings) => put<InventorySettings>('/inventory/settings', s),
   getListeners: () => get<ListenersResponse | Listener[]>('/settings/listeners'),
   putListeners: (listeners: Listener[], confirmWithin?: string) =>
     put<ListenersResponse>('/settings/listeners', confirmWithin ? { listeners, confirm_within: confirmWithin } : { listeners }),

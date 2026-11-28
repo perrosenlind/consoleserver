@@ -83,6 +83,17 @@ describe('general', () => {
     await waitFor(() => expect(serverTimeZone.value).toBe('UTC'));
   });
 
+  it('toggles automatic device creation', async () => {
+    be.on('GET', '/settings/general', () => ({ timezone: 'UTC', display_ms: false, scrollback_default: 5000 }));
+    be.on('GET', '/inventory/settings', () => ({ auto_create_devices: true }));
+    be.on('PUT', '/inventory/settings', (b) => b);
+    page('general');
+    const sw = await screen.findByLabelText('Create devices automatically');
+    await waitFor(() => expect((sw as HTMLInputElement).checked ?? sw.getAttribute('aria-checked') === 'true').toBe(true));
+    fireEvent.click(sw);
+    await waitFor(() => expect(be.calls.find((c) => c.method === 'PUT' && c.path.includes('/inventory/settings'))!.body).toEqual({ auto_create_devices: false }));
+  });
+
   it('shows load errors', async () => {
     be.on('GET', '/settings/general', () => ({ status: 503, body: { error: { code: 'unavailable', message: 'down' } } }));
     page('general');
