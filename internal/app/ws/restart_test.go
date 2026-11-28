@@ -6,12 +6,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/perrosenlind/consoleserver/internal/app/api/apitest"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 // restartBroker hands out subscriptions the test ends without an EvClosed
@@ -36,7 +36,7 @@ func TestStreamInterruptedAsksReconnect(t *testing.T) {
 	c := dial(t, srv, "/api/v1/sessions/"+sid+"/stream")
 	read(t, c) // hello
 	close(rb.sub.ch)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testutil.Timeout(t))
 	defer cancel()
 	_, _, err := c.Read(ctx)
 	if websocket.CloseStatus(err) != websocket.StatusTryAgainLater || !strings.Contains(err.Error(), "reconnect") {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/perrosenlind/consoleserver/internal/app/files"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -53,8 +54,8 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	t.Cleanup(func() { sm.Close(context.Background()); cancel() })
+	ctx := testutil.Context(t)
+	t.Cleanup(func() { sm.Close(context.Background()) })
 	return &env{t: t, srvRoot: srvRoot, local: lm, localDir: localDir, sm: sm, ctx: ctx, creds: creds,
 		client: &Client{Creds: creds, Store: FilesStore{M: lm}}}
 }
@@ -108,12 +109,14 @@ func payload(n int) []byte {
 	return b
 }
 
-// tempEntries counts leftover upload temp files, giving the server a moment
-// to finish aborting (the client may see the error first).
+// tempEntries counts leftover upload temp files, waiting (up to a deadline
+// derived from -timeout) for the server to finish aborting: the client may
+// see the error first.
 func tempEntries(t *testing.T, dir string) int {
+	deadline := time.Now().Add(testutil.Timeout(t))
 	n := countTemp(dir)
-	for i := 0; i < 40 && n != 0; i++ {
-		time.Sleep(50 * time.Millisecond)
+	for n != 0 && time.Now().Before(deadline) {
+		time.Sleep(testutil.Poll)
 		n = countTemp(dir)
 	}
 	return n
@@ -274,10 +277,14 @@ func TestUploadPolicyAndQuota(t *testing.T) {
 				Users: users, Persistent: true, AllowUpload: true, UploadQuota: 1000, MaxFileSize: 800})
 			e.writeLocal("misc/small.bin", payload(600))
 			e.writeLocal("misc/big.bin", payload(900))
+			// Not testutil.Timeout: for TFTP the idle timeout also sets the
+			// retransmit interval (idle/5), and a huge one turns one late
+			// datagram under load into a minutes-long stall. 10s = 2s
+			// retransmits, tolerant of a loaded CI host.
 			mk := func(st ServiceStatus, local string) Request {
 				h, p := hostPort(t, st.Listening[0])
 				return Request{Protocol: proto.cli, Direction: Put, Host: h, Port: p, RemotePath: "/" + strings.TrimPrefix(local, "misc/"),
-					LocalPath: local, CredentialRef: "vault:alice", InsecureIgnoreHostKey: true, IdleTimeout: contracts.Duration(3 * time.Second)}
+					LocalPath: local, CredentialRef: "vault:alice", InsecureIgnoreHostKey: true, IdleTimeout: contracts.Duration(10 * time.Second)}
 			}
 			if _, err := e.client.Run(e.ctx, mk(ro, "misc/small.bin"), nil); err == nil {
 				t.Error("upload to read-only service succeeded")
@@ -287,6 +294,17 @@ func TestUploadPolicyAndQuota(t *testing.T) {
 			}
 			if _, err := e.client.Run(e.ctx, mk(rw, "misc/big.bin"), nil); err == nil {
 				t.Error("oversize upload succeeded")
+			}
+			if proto.srv == SrvTFTP {
+				// The server discards the upload before it sends ERROR, so by
+				// the time the client sees the rejection the quota is free
+				// and the temp file gone (no waiting needed).
+				if st, _ := e.sm.Get("rw"); st.BytesUploaded != 0 {
+					t.Errorf("rejected upload still holds %d quota bytes", st.BytesUploaded)
+				}
+				if n := countTemp(e.srvFile("misc")); n != 0 {
+					t.Errorf("rejected upload left %d temp files", n)
+				}
 			}
 			if _, err := e.client.Run(e.ctx, mk(rw, "misc/small.bin"), nil); err != nil {
 				t.Fatalf("small upload: %v", err)

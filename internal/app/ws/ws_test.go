@@ -18,6 +18,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/app/api/apitest"
 	"github.com/perrosenlind/consoleserver/internal/app/api/authz"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 func setup(t *testing.T, opts Options) (*apitest.FakeBroker, *httptest.Server) {
@@ -31,7 +32,7 @@ func setup(t *testing.T, opts Options) (*apitest.FakeBroker, *httptest.Server) {
 
 func dial(t *testing.T, srv *httptest.Server, path string) *websocket.Conn {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testutil.Timeout(t))
 	defer cancel()
 	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+path, nil)
 	if err != nil {
@@ -43,7 +44,7 @@ func dial(t *testing.T, srv *httptest.Server, path string) *websocket.Conn {
 
 func read(t *testing.T, c *websocket.Conn) ServerMsg {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testutil.Timeout(t))
 	defer cancel()
 	_, b, err := c.Read(ctx)
 	if err != nil {
@@ -66,6 +67,30 @@ func readUntil(t *testing.T, c *websocket.Conn, typ string) ServerMsg {
 	}
 	t.Fatalf("no %q message", typ)
 	return ServerMsg{}
+}
+
+// settle is a barrier: it sends a message the server rejects and waits for
+// the error reply. The server handles client messages one at a time, in
+// order, so when the reply arrives every earlier message has been fully
+// processed. A pong alone proves nothing about a ping's heartbeat: the pong
+// is queued before the heartbeat runs.
+func settle(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	send(t, c, ClientMsg{T: "test-barrier"})
+	readUntil(t, c, "error")
+}
+
+// readLockEv skips messages until the lock_changed event emitted by the
+// fake broker's lock operation op arrives. Frames reach the browser in
+// order, so by then the bridge has processed every earlier event too.
+func readLockEv(t *testing.T, c *websocket.Conn, op string) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		if m := read(t, c); m.T == "ev" && m.Ev != nil && m.Ev.Type == contracts.EvLockChanged && m.Ev.Message == op {
+			return
+		}
+	}
+	t.Fatalf("no lock_changed event for %s", op)
 }
 
 func send(t *testing.T, c *websocket.Conn, v any) {
@@ -152,7 +177,7 @@ func TestStreamProtocol(t *testing.T) {
 	if m := readUntil(t, c, "ev"); m.Ev.Type != contracts.EvClosed {
 		t.Fatalf("closed ev %+v", m)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testutil.Timeout(t))
 	defer cancel()
 	// Control replies (pong/error) travel on a separate queue from data
 	// frames, so one may still arrive after the closed event: drain them
@@ -236,6 +261,10 @@ func TestStreamRejections(t *testing.T) {
 	}
 }
 
+// Every step is event-driven (settle / readLockEv), so the exact heartbeat
+// counts hold on any scheduler. CI once failed here when the heartbeat of the
+// first ping ran only after the lock was acquired (its pong had already been
+// read), which made the count jump from 0 to 2 so "== 1" was never seen.
 func TestPingHeartbeatsLock(t *testing.T) {
 	fb, srv := setup(t, Options{})
 	sid := fb.AddSession(contracts.KindSerial, "a1")
@@ -249,9 +278,14 @@ func TestPingHeartbeatsLock(t *testing.T) {
 		return n
 	}
 	c := dial(t, srv, "/api/v1/sessions/"+sid+"/stream?client_id=locker")
+	ping := func() {
+		t.Helper()
+		send(t, c, ClientMsg{T: "ping"})
+		readUntil(t, c, "pong")
+		settle(t, c)
+	}
 	read(t, c)
-	send(t, c, ClientMsg{T: "ping"})
-	readUntil(t, c, "pong")
+	ping()
 	if n := countHB(); n != 0 {
 		t.Fatalf("heartbeat without lock: %d", n)
 	}
@@ -259,25 +293,26 @@ func TestPingHeartbeatsLock(t *testing.T) {
 	if _, err := fb.AcquireConfigLock(context.Background(), sid, contracts.Principal{ClientID: "locker"}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	readUntil(t, c, "ev") // lock_changed resets the hint
-	send(t, c, ClientMsg{T: "ping"})
-	readUntil(t, c, "pong")
-	waitFor(t, func() bool { return countHB() == 1 })
-	send(t, c, ClientMsg{T: "ping"})
-	readUntil(t, c, "pong")
-	waitFor(t, func() bool { return countHB() >= 2 })
+	readLockEv(t, c, "AcquireConfigLock") // lock_changed resets the hint
+	ping()
+	if n := countHB(); n != 1 {
+		t.Fatalf("heartbeats after first ping with lock: %d, want 1", n)
+	}
+	ping()
+	if n := countHB(); n != 2 {
+		t.Fatalf("heartbeats after second ping with lock: %d, want 2", n)
+	}
 
-	// someone else takes over: heartbeat fails, hint flips to not-held
+	// someone else takes over: the next heartbeat fails, hint flips to not-held
 	_, _ = fb.ForceTakeoverConfigLock(context.Background(), sid, contracts.Principal{ClientID: "other"}, time.Minute)
-	readUntil(t, c, "ev")
-	send(t, c, ClientMsg{T: "ping"})
-	readUntil(t, c, "pong")
-	before := countHB()
-	send(t, c, ClientMsg{T: "ping"})
-	readUntil(t, c, "pong")
-	time.Sleep(50 * time.Millisecond)
-	if countHB() != before {
-		t.Fatal("kept heartbeating a lock it does not hold")
+	readLockEv(t, c, "ForceTakeoverConfigLock")
+	ping()
+	if n := countHB(); n != 3 {
+		t.Fatalf("heartbeats after takeover: %d, want 3 (one failed attempt)", n)
+	}
+	ping()
+	if n := countHB(); n != 3 {
+		t.Fatalf("kept heartbeating a lock it does not hold: %d", n)
 	}
 }
 
@@ -291,19 +326,16 @@ func TestHelloShowsHeldLock(t *testing.T) {
 	}
 	send(t, c, ClientMsg{T: "ping"})
 	readUntil(t, c, "pong")
-	waitFor(t, func() bool { return slices.Contains(fb.Calls(), "HeartbeatConfigLock") })
+	settle(t, c)
+	if !slices.Contains(fb.Calls(), "HeartbeatConfigLock") {
+		t.Fatal("held lock not heartbeated on ping")
+	}
 }
 
+// waitFor polls cond with a deadline derived from the test's -timeout.
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("condition not met")
+	testutil.Eventually(t, "condition", cond)
 }
 
 // chanSub is a Subscription the test controls.
@@ -342,7 +374,7 @@ func TestSlowClientDropsWithGap(t *testing.T) {
 	for i := 1; i <= n; i++ {
 		select {
 		case sub.ch <- contracts.Frame{Seq: uint64(i), Dir: contracts.DirRX, Data: []byte(payload)}:
-		case <-time.After(2 * time.Second):
+		case <-time.After(testutil.Timeout(t)):
 			t.Fatalf("producer blocked at frame %d: pump is stuck behind the browser", i)
 		}
 	}

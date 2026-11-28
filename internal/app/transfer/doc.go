@@ -38,6 +38,34 @@
 //     (constant-time compare) and, for SFTP/SCP, authorized public keys. The
 //     SSH host key is generated once (ed25519) and persisted under StateDir.
 //
+// # TFTP single-port mode and the patched pin/tftp
+//
+// The TFTP server runs github.com/pin/tftp/v3 in single-port mode: every
+// transfer is answered from the bound service socket, so no per-transfer
+// socket is ever opened. Standard TFTP (a new ephemeral socket per
+// transfer) was rejected because the library binds that socket to the
+// destination address reported by IP_PKTINFO and silently falls back to
+// the wildcard address when the control message is missing or the request
+// came in on a broadcast address, which would break the explicit-bind rule
+// above; it also breaks link-local binds (no zone) and starts a second
+// transfer for every retransmitted request.
+//
+// Upstream v3.2.0 single-port mode has a crash bug: the dispatcher looked
+// up a transfer's channel under the server lock, released the lock and only
+// then sent the packet, while chanConnection.close (called under the lock
+// at the end of every transfer: success, abort, timeout) closed that
+// channel. A client retransmitting a request or packet as its transfer
+// ended (for example an upload rejected by policy or quota) could make the
+// server panic with "send on closed channel" and take csd-app down.
+// Avoiding our own abort path would not help (normal ends close the
+// channel too), and recovering is not possible (the panic is in the
+// library's serve loop). The module is therefore replaced (go.mod
+// `replace`) by third_party/pin-tftp, v3.2.0 with a minimal patch: the
+// non-blocking send happens while the lock is held, and close is
+// idempotent. TestTFTPRejectedRequestFlood reproduces the race under -race
+// against upstream and guards the fix. Drop the copy once an upstream
+// release fixes it (third_party/pin-tftp/PATCHED.md).
+//
 // # Privileged ports
 //
 // The protocol default ports are privileged (TFTP 69, FTP 21, SSH 22, HTTP
