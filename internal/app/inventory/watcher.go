@@ -1,0 +1,290 @@
+package inventory
+
+import (
+	"context"
+	"strings"
+	"sync"
+
+	"github.com/perrosenlind/consoleserver/internal/app/vendor"
+	"github.com/perrosenlind/consoleserver/internal/contracts"
+)
+
+// principal is the identity of the runtime's attachments and probes.
+func principal(sessionID string) contracts.Principal {
+	return contracts.Principal{Name: "inventory", Source: contracts.SourceSystem, ClientID: "inventory:" + sessionID}
+}
+
+// watcher fingerprints one session.
+type watcher struct {
+	s         *Service
+	sessionID string
+	deviceID  string
+	adapterID string
+	stream    *vendor.Stream
+
+	runMu     sync.Mutex // serialises start/stop
+	runCancel context.CancelFunc
+	runDone   chan struct{}
+
+	mu        sync.Mutex
+	inv       contracts.DeviceInventory // cached device inventory
+	last      vendor.FingerprintResult
+	lastKey   string
+	bytes     int64 // RX bytes fed in the current run
+	changedAt int64 // bytes at the last result change
+	state     string
+}
+
+func (s *Service) newWatcher(sess contracts.Session, devID, adID string, inv contracts.DeviceInventory) *watcher {
+	return &watcher{
+		s: s, sessionID: sess.ID, deviceID: devID, adapterID: adID, inv: inv, state: StateStopped,
+		stream: s.o.Registry().NewStream(vendor.StreamOptions{Window: s.o.Window, MaxBytes: s.o.MaxBytes}),
+	}
+}
+
+func (w *watcher) running() bool {
+	if w.runDone == nil {
+		return false
+	}
+	select {
+	case <-w.runDone:
+		return false
+	default:
+		return true
+	}
+}
+
+// start attaches and begins a new fingerprint run (no-op while running).
+func (w *watcher) start() error {
+	w.runMu.Lock()
+	defer w.runMu.Unlock()
+	if w.running() {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(w.s.base)
+	sub, err := w.s.o.Sessions.Attach(ctx, w.sessionID, principal(w.sessionID), 0, false)
+	if err != nil {
+		cancel()
+		w.setState(StateStopped)
+		return err
+	}
+	w.s.mu.Lock()
+	if w.s.closed {
+		w.s.mu.Unlock()
+		cancel()
+		_ = sub.Close()
+		return contracts.Errf(contracts.ErrUnavailable, "inventory service closed")
+	}
+	w.s.wg.Add(1)
+	w.s.mu.Unlock()
+	w.stream.Reset()
+	w.mu.Lock()
+	w.state, w.bytes, w.changedAt, w.lastKey, w.last = StateWatching, 0, 0, "", vendor.FingerprintResult{}
+	w.mu.Unlock()
+	done := make(chan struct{})
+	w.runCancel, w.runDone = cancel, done
+	go func() {
+		defer w.s.wg.Done()
+		defer close(done)
+		defer cancel()
+		defer sub.Close()
+		w.run(ctx, sub)
+	}()
+	return nil
+}
+
+// stop ends the current run and waits for it.
+func (w *watcher) stop() {
+	w.runMu.Lock()
+	defer w.runMu.Unlock()
+	if w.runCancel != nil {
+		w.runCancel()
+		<-w.runDone
+	}
+}
+
+// restart discards evidence and starts a fresh run.
+func (w *watcher) restart() error {
+	w.stop()
+	return w.start()
+}
+
+func (w *watcher) setState(st string) {
+	w.mu.Lock()
+	w.state = st
+	w.mu.Unlock()
+}
+
+func (w *watcher) setInventory(inv contracts.DeviceInventory) {
+	w.mu.Lock()
+	w.inv = inv
+	w.mu.Unlock()
+}
+
+func (w *watcher) result() vendor.FingerprintResult {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.last
+}
+
+func (w *watcher) info() VendorInfo {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	vi := VendorInfo{SessionID: w.sessionID, DeviceID: w.deviceID, State: w.state, Bytes: w.bytes}
+	vi.Vendor, vi.Platform, vi.Confidence, vi.Source = selectVendor(w.inv, w.last, w.s.o.MinConfidence)
+	return vi
+}
+
+func (w *watcher) run(ctx context.Context, sub contracts.Subscription) {
+	t := w.s.o.Clock.NewTicker(w.s.o.EvalInterval)
+	defer t.Stop()
+	dirty := false
+	frames := sub.Frames()
+	for {
+		select {
+		case <-ctx.Done():
+			w.setState(StateStopped)
+			return
+		case f, ok := <-frames:
+			if !ok {
+				if dirty {
+					w.evaluate(ctx)
+				}
+				w.setState(StateStopped)
+				return
+			}
+			switch f.Dir {
+			case contracts.DirRX:
+				if len(f.Data) == 0 {
+					continue
+				}
+				_, _ = w.stream.Write(f.Data)
+				w.mu.Lock()
+				w.bytes = min(w.bytes+int64(len(f.Data)), w.s.o.MaxBytes)
+				w.mu.Unlock()
+				dirty = true
+			case contracts.DirEvent:
+				if f.Event == nil {
+					continue
+				}
+				switch f.Event.Type {
+				case contracts.EvDeviceBack:
+					// The adapter came back: the equipment behind it may differ.
+					w.stream.Reset()
+					w.mu.Lock()
+					w.bytes, w.changedAt, w.lastKey, w.last = 0, 0, "", vendor.FingerprintResult{}
+					w.mu.Unlock()
+					dirty = false
+				case contracts.EvClosed:
+					if dirty {
+						w.evaluate(ctx)
+					}
+					w.setState(StateStopped)
+					return
+				}
+			}
+			if w.stream.Exhausted() {
+				w.evaluate(ctx)
+				w.setState(StateExhausted)
+				return
+			}
+		case <-t.C():
+			if !dirty {
+				continue
+			}
+			dirty = false
+			if w.evaluate(ctx) {
+				w.setState(StateStable)
+				return
+			}
+		}
+	}
+}
+
+// signature identifies the applicable content of a result.
+func signature(res vendor.FingerprintResult, minConf float64) string {
+	if res.Vendor == "" {
+		return ""
+	}
+	parts := []string{res.Vendor, ""}
+	if res.PlatformConfidence >= minConf {
+		parts[1] = res.Platform
+	}
+	for _, f := range []string{vendor.FieldHostname, vendor.FieldModel, vendor.FieldSerial, vendor.FieldVersion, vendor.FieldHARole} {
+		parts = append(parts, res.Fields[f].Value)
+	}
+	return strings.Join(parts, "\x00")
+}
+
+// evaluate refreshes the live result, applies it when it changed and reports
+// whether the result is confident and stable (the run may end).
+func (w *watcher) evaluate(ctx context.Context) bool {
+	minConf := w.s.o.MinConfidence
+	res := w.stream.Result()
+	key := signature(res, minConf)
+	w.mu.Lock()
+	w.last = res
+	changed := key != w.lastKey
+	if changed {
+		w.lastKey, w.changedAt = key, w.bytes
+	}
+	stable := res.Vendor != "" && res.Confidence >= minConf && w.bytes-w.changedAt >= w.s.o.StableBytes
+	w.mu.Unlock()
+	if changed && key != "" && res.Confidence >= minConf {
+		if !w.apply(ctx, res) {
+			w.mu.Lock()
+			w.lastKey = "" // retry on the next evaluation
+			w.mu.Unlock()
+			return false
+		}
+	}
+	return stable
+}
+
+// apply merges res into the device inventory. It returns false on store errors.
+func (w *watcher) apply(ctx context.Context, res vendor.FingerprintResult) bool {
+	log := w.s.o.Logger
+	dev, err := w.s.o.Devices.Get(ctx, w.deviceID)
+	if err != nil {
+		log.Warn("inventory: load device", "device", w.deviceID, "err", err)
+		return false
+	}
+	w.setInventory(dev.Inventory)
+	if ov, _ := override(dev.Inventory); ov != "" && ov != res.Vendor {
+		// Manual vendor override: fields detected for another vendor are
+		// not trusted.
+		return true
+	}
+	merged, changed := vendor.ApplyInventory(dev.Inventory, res, w.s.o.MinConfidence)
+	if len(changed) == 0 {
+		return true
+	}
+	var fp contracts.DeviceInventory
+	fields := make(map[string]any, len(changed))
+	for _, name := range changed {
+		src, dst := fieldPtr(&merged, name), fieldPtr(&fp, name)
+		if src == nil || dst == nil {
+			continue
+		}
+		*dst = *src
+		fields[name] = src.Value
+	}
+	out, err := w.s.o.Devices.ApplyFingerprint(ctx, w.deviceID, fp)
+	if err != nil {
+		log.Warn("inventory: apply fingerprint", "device", w.deviceID, "err", err)
+		return false
+	}
+	for _, o := range w.s.watchersFor(w.deviceID) {
+		o.setInventory(out.Inventory)
+	}
+	w.s.publish(ctx, contracts.Event{
+		Severity: "info", Category: EventCategory, Type: EventUpdated,
+		Message:   "inventory of " + out.Name + " updated by fingerprinting (" + strings.Join(changed, ", ") + ")",
+		SessionID: w.sessionID, AdapterID: w.adapterID, DeviceID: w.deviceID, Source: contracts.SourceSystem,
+		Data: map[string]any{
+			"origin": SourceFingerprint, "changed": changed, "fields": fields,
+			"vendor": res.Vendor, "platform": res.Platform, "confidence": res.Confidence,
+		},
+	})
+	return true
+}
