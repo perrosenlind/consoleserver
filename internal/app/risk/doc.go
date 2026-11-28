@@ -1,0 +1,84 @@
+// Package risk is the TX/action policy engine, approval queue and broker TX
+// filter (§43 risk rules, §44 approval queue, §45 maintenance windows).
+//
+// # Rules and scopes
+//
+// Rules (contracts.RiskRule wrapped in Rule) are regexes evaluated against
+// either an assembled TX line (MatchLine) or an action name such as
+// "config.apply" (MatchAction; a contract rule whose Pattern starts with
+// "action:" is an action rule). Scopes, from least to most specific:
+// global < vendor:<id> < profile:<id> < device:<id>. A rule applies when its
+// scope matches the Target, it is Enabled, its Sources include the request
+// source (empty = all), and — if MaintenanceWindow is set — that window is
+// open now.
+//
+// # Precedence
+//
+//  1. Among matching rules, the most specific scope that has any match wins;
+//     less specific scopes are ignored (a device-scoped allow can explicitly
+//     allow automation for a command that is blocked globally).
+//  2. Within that scope: block > approval > allow; ties go to the rule listed
+//     first in the policy.
+//  3. Window-gated allow rules (Action=allow with MaintenanceWindow set) are
+//     pre-authorizations, not ordinary allows: while their window is open they
+//     turn an *approval* decision into allow when their scope is the same as or
+//     more specific than the deciding scope. They never override a block, and
+//     outside the window they have no effect (the decision reverts).
+//  4. PreAuthorization entries (e.g. "workflow nightly-* may run rule
+//     fgt.reboot inside window W") turn approval into allow when all their
+//     conditions hold; with OverrideBlock they also override block.
+//  5. No match: Policy.Default (Allow unless configured).
+//
+// # Maintenance windows
+//
+// A Window is a set of recurring weekly spans ("Sat 22:00–Sun 06:00" is
+// written Days=[Sat], Start=22:00, End=06:00: End<=Start means overnight)
+// and one-off absolute spans, evaluated in the window's IANA time zone using
+// wall-clock times. On DST days a span keeps its wall-clock bounds, so it is
+// one hour shorter in spring and longer in autumn; a wall-clock bound that
+// falls in a spring-forward gap is normalized by time.Date (02:30 → 03:30).
+// The binary relies on system tzdata (Debian: tzdata package); tests import
+// time/tzdata.
+//
+// # TX filtering and ordering semantics
+//
+// TXFilter implements the broker hook Check(ctx, session, req). It keeps one
+// line assembler per session (not per client: the device has one input line,
+// so WEB "rebo" + MCP "ot\r" is evaluated as "reboot"). Evaluation is
+// transactional: bytes are fed to a copy of the assembler and committed only
+// when the whole request is allowed, so a blocked/held request never desyncs
+// the assembler from the device.
+//
+//   - Interactive sources (WEB, RFC2217, TCP): keystrokes without a line
+//     terminator are forwarded immediately. The request that carries the
+//     terminator (CR, LF, ^Z) is held until a decision: allow → forwarded;
+//     block → nothing of the request is sent, Check returns ErrRiskBlocked
+//     (the typed text stays on the device's line, and the assembler keeps it
+//     too); approval → an Approval is created, Check returns
+//     ErrApprovalRequired with details.approval_id, and the session enters a
+//     session-wide hold: every TX on the session from any source is refused
+//     (ErrRiskBlocked, details.pending_approval_id) so nothing can be appended
+//     to the held line. The holding client may send ^C or ^U to withdraw the
+//     request (the approval is denied with decided_by "withdrawn:<client>").
+//     On approval the held request is handed to Config.Resubmit exactly once;
+//     the broker must enqueue it at the tail of the session's FIFO. While the
+//     resend is outstanding the hold stays; the first request from the same
+//     client with identical bytes clears it and is allowed. On deny/expiry
+//     the hold is cleared and nothing is sent.
+//   - Automation sources (MCP, REST, MACRO, WORKFLOW, TRIGGER, SYSTEM): the
+//     payload is split into lines and every line is checked before any byte
+//     is sent. If any line blocks, nothing is sent. If any line needs
+//     approval, nothing is sent, one Approval covers the payload and that
+//     client's subsequent sends on the session are refused until the approval
+//     is decided. Automation payloads are not auto-sent: after approval the
+//     caller (which may Store.Wait) resubmits the identical payload, which
+//     consumes a one-shot grant valid for Config.GrantTTL.
+//   - Lines whose reconstruction is uncertain (TAB completion, history recall,
+//     cursor editing) are additionally evaluated against the device's echoed
+//     display line tracked from RX (ObserveRX), and the most severe verdict
+//     wins.
+//
+// Grants are bound to (session, source, client, the assembler state before
+// the request, request bytes): an approval for "reboot\r" cannot be reused
+// for a different line.
+package risk
