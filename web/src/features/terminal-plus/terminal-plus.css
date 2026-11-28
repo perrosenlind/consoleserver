@@ -1,0 +1,237 @@
+/* terminal-plus: CLI assist popup, CLI library panel, replay player, log search, export. Uses app.css tokens. */
+
+.tp-assist {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 20;
+  min-width: 260px;
+  max-width: min(560px, 90%);
+  max-height: 240px;
+  overflow: auto;
+  background: var(--bg-2);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.tp-assist-anchored {
+  bottom: auto;
+}
+.tp-assist-item {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tp-assist-item.sel {
+  background: var(--accent-soft);
+}
+.tp-assist-item.param .tp-assist-text {
+  font-style: italic;
+  color: var(--fg-2);
+}
+.tp-assist-text {
+  font-weight: 600;
+}
+.tp-assist-tpl,
+.tp-assist-desc {
+  color: var(--fg-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tp-assist-desc {
+  font-family: var(--font-ui);
+}
+.tp-assist-foot {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 3px 8px;
+  border-top: 1px solid var(--border);
+  color: var(--fg-3);
+  font-family: var(--font-ui);
+  font-size: 11px;
+}
+.tp-assist-vendor {
+  margin-left: auto;
+}
+
+.tp-lib,
+.tp-search,
+.tp-replay {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  color: var(--fg);
+}
+.tp-lib {
+  padding: 8px;
+  background: var(--bg-2);
+  border-left: 1px solid var(--border);
+  overflow: auto;
+}
+.tp-lib-head,
+.tp-replay-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tp-close {
+  margin-left: auto;
+}
+.tp-lib-search {
+  width: 100%;
+}
+.tp-lib-results,
+.tp-search-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tp-lib-results > li {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 6px;
+}
+.tp-lib-results > li.open {
+  border-color: var(--accent);
+}
+.tp-lib-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tp-lib-tpl {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+.tp-lib-desc {
+  color: var(--fg-2);
+  font-size: 12px;
+  margin-top: 2px;
+}
+.tp-lib-preview {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--bg-3);
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 4px 0;
+}
+.tp-lib-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tp-risk-high,
+.tp-risk-critical {
+  font-weight: 600;
+}
+
+.tp-replay-term {
+  height: min(60vh, 520px);
+  min-height: 200px;
+  background: var(--term-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.tp-replay-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tp-replay-track {
+  position: relative;
+  flex: 1;
+  min-width: 160px;
+  display: flex;
+  align-items: center;
+}
+.tp-replay-track input[type='range'] {
+  width: 100%;
+}
+.tp-replay-mark {
+  position: absolute;
+  top: -6px;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--warn);
+  cursor: pointer;
+}
+.tp-replay-time,
+.tp-replay-elapsed,
+.tp-hit-ts {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tp-search-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tp-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.tp-search-row input[type='search'] {
+  flex: 1;
+  min-width: 200px;
+}
+.tp-hit {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 6px;
+}
+.tp-hit-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+.tp-hit-head .btn {
+  margin-left: auto;
+}
+.tp-hit-ctx {
+  margin: 4px 0 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.tp-hit-ctx .ctx {
+  color: var(--fg-3);
+}
+.tp-hit-ctx mark {
+  background: var(--warn-bg);
+  color: inherit;
+  outline: 1px solid var(--warn);
+}
