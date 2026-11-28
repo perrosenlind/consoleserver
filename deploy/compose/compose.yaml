@@ -1,0 +1,111 @@
+# csd container profile (requirements §2/§3B). Works with `docker compose` and `podman-compose`
+# (rootful Podman recommended, see README.md).
+#
+#   cp deploy/compose/csd.container.yaml /etc/csd/csd.yaml   # then edit
+#   CSD_MGMT_ADDRESS=192.0.2.10 CSD_UID=$(id -u csd) CSD_GID=$(id -g csd) docker compose -f deploy/compose/compose.yaml up -d
+#
+# Topology:
+#   * csd-agent runs natively on the host (systemd, preferred) or as the optional privileged
+#     `agent` service below (profile "host-agent", network_mode: host).
+#   * broker and app are unprivileged (uid from CSD_UID, read-only rootfs, all caps dropped).
+#   * `backend`: internal network (no egress, no published ports) for app <-> broker.
+#   * `hostlink`: bridge used only to reach the host agent at the bridge gateway
+#     (${CSD_HOSTLINK_GATEWAY}:7443). The agent must listen on that address (agent.listen).
+#   * Only `app` publishes a port, and only on ${CSD_MGMT_ADDRESS} (required; never 0.0.0.0).
+
+name: csd
+
+x-csd-common: &csd-common
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  user: "${CSD_UID:-65532}:${CSD_GID:-65532}"
+  tmpfs:
+    - /tmp:size=16m,mode=1777
+  volumes:
+    - ${CSD_CONFIG_DIR:-/etc/csd}:/etc/csd:ro
+    - ${CSD_STATE_DIR:-/var/lib/csd}:/var/lib/csd
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  broker:
+    <<: *csd-common
+    image: ${CSD_IMAGE_PREFIX:-ghcr.io/perrosenlind/consoleserver}/csd-broker:${CSD_VERSION:-latest}
+    environment:
+      CSD_CONFIG: /etc/csd/csd.yaml
+      GOMEMLIMIT: 96MiB
+    networks:
+      backend:
+        aliases: [broker]
+      hostlink: {}
+    mem_limit: 120m
+    healthcheck:
+      test: ["CMD", "/usr/bin/csd-broker", "--config", "/etc/csd/csd.yaml", "--healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  app:
+    <<: *csd-common
+    image: ${CSD_IMAGE_PREFIX:-ghcr.io/perrosenlind/consoleserver}/csd-app:${CSD_VERSION:-latest}
+    environment:
+      CSD_CONFIG: /etc/csd/csd.yaml
+      GOMEMLIMIT: 170MiB
+    networks:
+      backend: {}
+      hostlink: {}
+    # The ONLY published port. Required variable: compose fails instead of binding all interfaces.
+    ports:
+      - "${CSD_MGMT_ADDRESS:?set CSD_MGMT_ADDRESS to the management IP}:${CSD_MGMT_PORT:-443}:8443"
+    # Start ordering only: a broker restart never restarts the app and vice versa.
+    depends_on:
+      broker:
+        condition: service_started
+    mem_limit: 200m
+    healthcheck:
+      test: ["CMD", "/usr/bin/csd-app", "--config", "/etc/csd/csd.yaml", "--healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # OPTIONAL: containerised host agent. Prefer the native agent (installer/install.sh).
+  # Enable with: docker compose --profile host-agent up -d
+  agent:
+    profiles: ["host-agent"]
+    image: ${CSD_IMAGE_PREFIX:-ghcr.io/perrosenlind/consoleserver}/csd-agent:${CSD_VERSION:-latest}
+    restart: always
+    privileged: true
+    network_mode: host
+    user: "0:0"
+    environment:
+      CSD_CONFIG: /etc/csd/csd.yaml
+    volumes:
+      - ${CSD_CONFIG_DIR:-/etc/csd}:/etc/csd
+      - ${CSD_STATE_DIR:-/var/lib/csd}:/var/lib/csd
+      - /dev:/dev
+      - /run/udev:/run/udev:ro
+      - /lib/modules:/lib/modules:ro
+    healthcheck:
+      test: ["CMD", "/usr/bin/csd-agent", "--config", "/etc/csd/csd.yaml", "--healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+networks:
+  backend:
+    internal: true
+  hostlink:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${CSD_HOSTLINK_SUBNET:-172.29.250.0/24}
+          gateway: ${CSD_HOSTLINK_GATEWAY:-172.29.250.1}

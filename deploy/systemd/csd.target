@@ -1,0 +1,11 @@
+# csd console server stack. `systemctl restart csd.target` restarts agent, broker and app
+# (they are PartOf=csd.target). csd-recovery is pulled in but deliberately NOT PartOf: it must
+# survive stack restarts (requirements §82).
+[Unit]
+Description=csd console server stack
+Documentation=https://github.com/perrosenlind/consoleserver/blob/main/deploy/README.md
+Wants=csd-agent.service csd-broker.service csd-app.service csd-recovery.service
+After=network.target
+
+[Install]
+WantedBy=multi-user.target

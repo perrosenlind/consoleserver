@@ -1,0 +1,6 @@
+# Podman quadlet: bridge used only to reach the native csd-agent at the gateway address.
+# csd.yaml: agent.listen / *.agent_url = 172.29.250.1:7443 (rootful Podman; see compose README).
+[Network]
+NetworkName=csd-hostlink
+Subnet=172.29.250.0/24
+Gateway=172.29.250.1

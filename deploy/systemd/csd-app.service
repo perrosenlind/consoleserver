@@ -1,0 +1,67 @@
+# csd application: Web UI, /api/v1, /mcp, workflows, files, secrets, vendors, plugins.
+# Binds the management address chosen at install (never 0.0.0.0 by default), so it waits for
+# network-online.target. Restarting it never touches the broker (broker does not depend on app).
+[Unit]
+Description=csd application (Web UI, REST API, MCP)
+Documentation=https://github.com/perrosenlind/consoleserver/blob/main/deploy/README.md
+After=network-online.target csd-broker.service csd-agent.service
+Wants=network-online.target csd-broker.service
+PartOf=csd.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+OnFailure=csd-escalate@%N.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=csd
+Group=csd
+ExecStart=/usr/lib/csd/current/bin/csd-app --config /etc/csd/csd.yaml
+Restart=always
+RestartSec=2s
+TimeoutStartSec=90s
+TimeoutStopSec=20s
+WatchdogSec=30s
+Environment=CSD_CONFIG=/etc/csd/csd.yaml
+Environment=GOMEMLIMIT=170MiB
+MemoryHigh=180M
+MemoryMax=200M
+OOMScoreAdjust=-100
+RuntimeDirectory=csd/app
+RuntimeDirectoryMode=0750
+UMask=0027
+
+# Only privilege: bind 443 on the management interface.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+# DAC confines writes to csd-owned subdirectories (db, logs, files, vault, pki/app).
+ReadWritePaths=/var/lib/csd
+InaccessiblePaths=-/var/lib/csd/pki/ca -/var/lib/csd/pki/agent -/var/lib/csd/pki/broker -/var/lib/csd/pki/recovery -/var/lib/csd/backups
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# wazero compiles WASM plugins to native code (needs W+X pages), so MemoryDenyWriteExecute is
+# off. If wazero runs in interpreter mode, set it to yes in a drop-in.
+MemoryDenyWriteExecute=no
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=csd.target
