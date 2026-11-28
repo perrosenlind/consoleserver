@@ -134,14 +134,14 @@ func listenersEnv(t *testing.T, ap *fakeApplier) *env {
 
 func TestGetListenersInitialAndEmpty(t *testing.T) {
 	e := listenersEnv(t, nil)
-	var ls []Listener
+	var out listenersResp
 	r := e.do("GET", "/api/v1/settings/listeners", nil, "")
-	r.decode(t, &ls)
-	if r.code != 200 || len(ls) != 2 {
+	r.decode(t, &out)
+	if r.code != 200 || len(out.Listeners) != 2 || out.Pending != nil || strings.Contains(string(r.body), "pending") {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 	e2 := newEnv(t, nil)
-	if r := e2.do("GET", "/api/v1/settings/listeners", nil, ""); r.code != 200 || strings.TrimSpace(string(r.body)) != "[]" {
+	if r := e2.do("GET", "/api/v1/settings/listeners", nil, ""); r.code != 200 || strings.TrimSpace(string(r.body)) != `{"listeners":[]}` {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 }

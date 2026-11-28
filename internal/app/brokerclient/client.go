@@ -117,6 +117,11 @@ func sessPath(id string, suffix string) string {
 
 // do performs a JSON control call. A nil out discards the response body.
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	return c.doQ(ctx, method, path, nil, in, out)
+}
+
+// doQ is do with a query string.
+func (c *Client) doQ(ctx context.Context, method, path string, q url.Values, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -125,7 +130,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.url(path, nil), body)
+	req, err := http.NewRequestWithContext(ctx, method, c.url(path, q), body)
 	if err != nil {
 		return contracts.Errf(contracts.ErrInternal, err.Error())
 	}
@@ -382,6 +387,20 @@ func (c *Client) DecideApproval(ctx context.Context, sessionID, approvalID, deci
 		Decision string `json:"decision"`
 	}{decision}
 	return c.do(ctx, http.MethodPost, sessPath(sessionID, "/approvals/"+url.PathEscape(approvalID)), body, nil)
+}
+
+// ListApprovals lists approvals held by the broker's TX policy
+// (GET /broker/v1/approvals?state=), e.g. interactive input waiting for a
+// human decision.
+func (c *Client) ListApprovals(ctx context.Context, state contracts.ApprovalState) ([]contracts.Approval, error) {
+	q := url.Values{}
+	if state != "" {
+		q.Set("state", string(state))
+	}
+	q.Set("limit", "256")
+	var p contracts.Page[contracts.Approval]
+	err := c.doQ(ctx, http.MethodGet, "/broker/v1/approvals", q, nil, &p)
+	return p.Items, err
 }
 
 // Health returns the broker's health report.

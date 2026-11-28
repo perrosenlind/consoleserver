@@ -138,7 +138,7 @@ type errBody struct {
 
 func TestRiskRuleCRUDAndReload(t *testing.T) {
 	e := newEnv(t)
-	var r ruleResp
+	var r ruleView
 	if c := e.do("POST", "/api/v1/risk-rules", map[string]any{"name": "reboot", "pattern": "^reboot", "action": "block", "priority": 5, "description": "no reboots"}, &r); c != 201 {
 		t.Fatalf("create %d", c)
 	}
@@ -151,9 +151,9 @@ func TestRiskRuleCRUDAndReload(t *testing.T) {
 	if err := json.Unmarshal(d.Body, &rr); err != nil || rr.ID != r.ID || rr.Pattern != "^reboot" || !rr.Enabled {
 		t.Fatalf("db body %s %v", d.Body, err)
 	}
-	var act ruleResp
+	var act ruleView
 	e.do("POST", "/api/v1/risk-rules", map[string]any{"name": "apply", "pattern": "action:config\\.apply", "action": "approval"}, &act)
-	if act.Kind != risk.MatchAction || act.Pattern != `config\.apply` {
+	if act.Kind != risk.MatchAction || act.Pattern != `action:config\.apply` {
 		t.Fatalf("action rule %+v", act)
 	}
 	for _, bad := range []map[string]any{
@@ -258,7 +258,7 @@ func TestRiskRuleCRUDAndReload(t *testing.T) {
 	}
 	// Reload failure is a warning, not an error.
 	e.rl.err = errors.New("broker down")
-	var w ruleResp
+	var w ruleView
 	if c := e.do("POST", "/api/v1/risk-rules", map[string]any{"name": "n", "pattern": "x", "action": "block"}, &w); c != 201 || !strings.Contains(w.Warning, "broker down") {
 		t.Fatalf("warning %d %q", c, w.Warning)
 	}
@@ -270,7 +270,7 @@ func TestRiskRuleCRUDAndReload(t *testing.T) {
 
 func TestEvaluate(t *testing.T) {
 	e := newEnv(t)
-	var r ruleResp
+	var r ruleView
 	e.do("POST", "/api/v1/risk-rules", map[string]any{"name": "erase", "pattern": "^erase", "action": "block"}, &r)
 	e.do("POST", "/api/v1/risk-rules", map[string]any{"name": "dev-allow", "pattern": "^erase", "action": "allow", "scope": "device:d9"}, nil)
 	e.do("POST", "/api/v1/risk-rules", map[string]any{"name": "mcp-only", "pattern": "^show", "action": "approval", "sources": []string{"MCP"}}, nil)
@@ -345,7 +345,7 @@ func TestWindowsAndGating(t *testing.T) {
 	}
 	// Rule gated by the open window pre-authorizes an approval rule.
 	e.do("POST", "/api/v1/risk-rules", map[string]any{"name": "reboot", "pattern": "^reboot", "action": "approval"}, nil)
-	var gate ruleResp
+	var gate ruleView
 	e.do("POST", "/api/v1/risk-rules", map[string]any{"name": "mw", "pattern": "^reboot", "action": "allow", "maintenance_window": open.ID}, &gate)
 	var res EvalResult
 	e.do("POST", "/api/v1/risk-rules/evaluate", map[string]any{"text": "reboot"}, &res)
@@ -485,8 +485,8 @@ func TestApprovalsHTTP(t *testing.T) {
 		t.Fatal("mcp deny")
 	}
 	e.src = ""
-	var ar approvalResp
-	if c := e.do("POST", "/api/v1/approvals/"+a.ID+"/approve", map[string]any{"comment": "go"}, &ar); c != 200 || ar.State != contracts.ApprovalApproved || ar.DecidedBy != "anonymous@WEB" || ar.Context["comment"] != "go" {
+	var ar approvalView
+	if c := e.do("POST", "/api/v1/approvals/"+a.ID+"/approve", map[string]any{"comment": "go"}, &ar); c != 200 || ar.State != contracts.ApprovalApproved || ar.DecidedBy != "anonymous@WEB" || ar.Comment != "go" || ar.DecidedAt == nil || ar.Context != nil {
 		t.Fatalf("approve %d %+v", c, ar)
 	}
 	if c := e.do("POST", "/api/v1/approvals/"+a.ID+"/deny", nil, nil); c != 409 {

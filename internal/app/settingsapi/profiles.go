@@ -2,6 +2,7 @@ package settingsapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -33,110 +34,134 @@ var (
 	kindTelnet = profileKind{name: "telnet", table: db.TableTelnetProfiles, defaultPort: 23}
 )
 
-// Profile is an SSH or Telnet connection profile. Credentials are vault
-// secret references only (ADR-011); KeyRef is SSH-only.
+// Profile is an SSH or Telnet connection profile. Credentials are bare vault
+// secret ids only (ADR-011); the key fields are SSH-only.
+//
+// Wire names are password_secret_id, private_key_secret_id and
+// key_passphrase_secret_id; the legacy password_ref and key_ref are emitted
+// too and accepted on input. A "vault:" prefix on input is stripped.
 type Profile struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Host          string    `json:"host"`
-	Port          int       `json:"port"`
-	Username      string    `json:"username"`
-	PasswordRef   string    `json:"password_ref"`
-	KeyRef        string    `json:"key_ref,omitempty"`
-	BindInterface string    `json:"bind_interface"`
-	DeviceID      string    `json:"device_id"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Host             string    `json:"host"`
+	Port             int       `json:"port"`
+	Username         string    `json:"username"`
+	PasswordRef      string    `json:"password_secret_id,omitempty"`
+	KeyRef           string    `json:"private_key_secret_id,omitempty"`
+	KeyPassphraseRef string    `json:"key_passphrase_secret_id,omitempty"`
+	BindInterface    string    `json:"bind_interface"`
+	DeviceID         string    `json:"device_id"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// MarshalJSON adds the legacy password_ref / key_ref aliases.
+func (p Profile) MarshalJSON() ([]byte, error) {
+	type plain Profile
+	return json.Marshal(struct {
+		plain
+		LegacyPasswordRef string `json:"password_ref"`
+		LegacyKeyRef      string `json:"key_ref,omitempty"`
+	}{plain(p), p.PasswordRef, p.KeyRef})
 }
 
 // profileBody is the stored document body (name lives in the row).
 type profileBody struct {
-	Host          string `json:"host"`
-	Port          int    `json:"port"`
-	Username      string `json:"username,omitempty"`
-	PasswordRef   string `json:"password_ref,omitempty"`
-	KeyRef        string `json:"key_ref,omitempty"`
-	BindInterface string `json:"bind_interface,omitempty"`
-	DeviceID      string `json:"device_id,omitempty"`
+	Host             string `json:"host"`
+	Port             int    `json:"port"`
+	Username         string `json:"username,omitempty"`
+	PasswordRef      string `json:"password_ref,omitempty"`
+	KeyRef           string `json:"key_ref,omitempty"`
+	KeyPassphraseRef string `json:"key_passphrase_ref,omitempty"`
+	BindInterface    string `json:"bind_interface,omitempty"`
+	DeviceID         string `json:"device_id,omitempty"`
 }
 
-// sshInput / telnetInput are the strict request bodies: any field not
-// listed (notably password, key, private_key) is rejected with 400.
-type sshInput struct {
-	Name          string `json:"name"`
-	Host          string `json:"host"`
-	Port          int    `json:"port"`
-	Username      string `json:"username"`
-	PasswordRef   string `json:"password_ref"`
-	KeyRef        string `json:"key_ref"`
-	BindInterface string `json:"bind_interface"`
-	DeviceID      string `json:"device_id"`
+// profileInput is the strict request body (PUT/POST; PATCH uses the same
+// shape with nil = unchanged). Any field not listed (notably password, key,
+// private_key) is rejected with 400. Telnet rejects the key fields.
+type profileInput struct {
+	Name                  *string `json:"name"`
+	Host                  *string `json:"host"`
+	Port                  *int    `json:"port"`
+	Username              *string `json:"username"`
+	PasswordSecretID      *string `json:"password_secret_id"`
+	PasswordRef           *string `json:"password_ref"`
+	PrivateKeySecretID    *string `json:"private_key_secret_id"`
+	KeyRef                *string `json:"key_ref"`
+	KeyPassphraseSecretID *string `json:"key_passphrase_secret_id"`
+	BindInterface         *string `json:"bind_interface"`
+	DeviceID              *string `json:"device_id"`
 }
 
-type telnetInput struct {
-	Name          string `json:"name"`
-	Host          string `json:"host"`
-	Port          int    `json:"port"`
-	Username      string `json:"username"`
-	PasswordRef   string `json:"password_ref"`
-	BindInterface string `json:"bind_interface"`
-	DeviceID      string `json:"device_id"`
+type telnetProfileInput struct {
+	Name             *string `json:"name"`
+	Host             *string `json:"host"`
+	Port             *int    `json:"port"`
+	Username         *string `json:"username"`
+	PasswordSecretID *string `json:"password_secret_id"`
+	PasswordRef      *string `json:"password_ref"`
+	BindInterface    *string `json:"bind_interface"`
+	DeviceID         *string `json:"device_id"`
 }
 
-type sshPatch struct {
-	Name          *string `json:"name"`
-	Host          *string `json:"host"`
-	Port          *int    `json:"port"`
-	Username      *string `json:"username"`
-	PasswordRef   *string `json:"password_ref"`
-	KeyRef        *string `json:"key_ref"`
-	BindInterface *string `json:"bind_interface"`
-	DeviceID      *string `json:"device_id"`
-}
-
-type telnetPatch struct {
-	Name          *string `json:"name"`
-	Host          *string `json:"host"`
-	Port          *int    `json:"port"`
-	Username      *string `json:"username"`
-	PasswordRef   *string `json:"password_ref"`
-	BindInterface *string `json:"bind_interface"`
-	DeviceID      *string `json:"device_id"`
-}
-
-// decodeFull strictly decodes a full profile body for kind k.
-func decodeFull(w http.ResponseWriter, r *http.Request, k profileKind) (Profile, bool) {
-	if k.hasKey {
-		var in sshInput
-		if !restx.Decode(w, r, &in, false) {
-			return Profile{}, false
-		}
-		return Profile{Name: in.Name, Host: in.Host, Port: in.Port, Username: in.Username, PasswordRef: in.PasswordRef,
-			KeyRef: in.KeyRef, BindInterface: in.BindInterface, DeviceID: in.DeviceID}, true
+// StripVaultPrefix returns a bare vault secret id: a legacy "vault:" prefix
+// and surrounding space are removed.
+func StripVaultPrefix(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if rest, ok := strings.CutPrefix(ref, "vault:"); ok {
+		return strings.TrimSpace(rest)
 	}
-	var in telnetInput
-	if !restx.Decode(w, r, &in, false) {
-		return Profile{}, false
-	}
-	return Profile{Name: in.Name, Host: in.Host, Port: in.Port, Username: in.Username, PasswordRef: in.PasswordRef,
-		BindInterface: in.BindInterface, DeviceID: in.DeviceID}, true
+	return ref
 }
 
-// decodePatch strictly decodes a merge patch for kind k and applies it to p.
-func decodePatch(w http.ResponseWriter, r *http.Request, k profileKind, p *Profile) bool {
-	var in sshPatch
+// refField merges a new-style field and its legacy alias; both set with
+// different values is an error.
+func refField(name string, cur, alias *string) (*string, error) {
+	if cur != nil && alias != nil && StripVaultPrefix(*cur) != StripVaultPrefix(*alias) {
+		return nil, restx.InvalidField(name, "conflicts with its legacy alias")
+	}
+	if cur == nil {
+		cur = alias
+	}
+	if cur != nil {
+		v := StripVaultPrefix(*cur)
+		cur = &v
+	}
+	return cur, nil
+}
+
+// decodeInput strictly decodes a profile body for kind k.
+func decodeInput(w http.ResponseWriter, r *http.Request, k profileKind) (profileInput, bool) {
+	var in profileInput
 	if k.hasKey {
 		if !restx.Decode(w, r, &in, false) {
-			return false
+			return in, false
 		}
 	} else {
-		var t telnetPatch
+		var t telnetProfileInput
 		if !restx.Decode(w, r, &t, false) {
-			return false
+			return in, false
 		}
-		in = sshPatch{Name: t.Name, Host: t.Host, Port: t.Port, Username: t.Username, PasswordRef: t.PasswordRef,
-			BindInterface: t.BindInterface, DeviceID: t.DeviceID}
+		in = profileInput{Name: t.Name, Host: t.Host, Port: t.Port, Username: t.Username, PasswordSecretID: t.PasswordSecretID,
+			PasswordRef: t.PasswordRef, BindInterface: t.BindInterface, DeviceID: t.DeviceID}
 	}
+	var err error
+	if in.PasswordSecretID, err = refField("password_secret_id", in.PasswordSecretID, in.PasswordRef); err == nil {
+		in.PrivateKeySecretID, err = refField("private_key_secret_id", in.PrivateKeySecretID, in.KeyRef)
+	}
+	if err == nil {
+		in.KeyPassphraseSecretID, err = refField("key_passphrase_secret_id", in.KeyPassphraseSecretID, nil)
+	}
+	if err != nil {
+		restx.WriteError(w, err)
+		return in, false
+	}
+	return in, true
+}
+
+// apply sets every non-nil field of in on p.
+func (in profileInput) apply(p *Profile) {
 	set := func(dst *string, v *string) {
 		if v != nil {
 			*dst = *v
@@ -145,14 +170,34 @@ func decodePatch(w http.ResponseWriter, r *http.Request, k profileKind, p *Profi
 	set(&p.Name, in.Name)
 	set(&p.Host, in.Host)
 	set(&p.Username, in.Username)
-	set(&p.PasswordRef, in.PasswordRef)
-	set(&p.KeyRef, in.KeyRef)
+	set(&p.PasswordRef, in.PasswordSecretID)
+	set(&p.KeyRef, in.PrivateKeySecretID)
+	set(&p.KeyPassphraseRef, in.KeyPassphraseSecretID)
 	set(&p.BindInterface, in.BindInterface)
 	set(&p.DeviceID, in.DeviceID)
 	if in.Port != nil {
 		p.Port = *in.Port
 	}
-	return true
+}
+
+// decodeFull strictly decodes a full profile body for kind k.
+func decodeFull(w http.ResponseWriter, r *http.Request, k profileKind) (Profile, bool) {
+	in, ok := decodeInput(w, r, k)
+	if !ok {
+		return Profile{}, false
+	}
+	var p Profile
+	in.apply(&p)
+	return p, true
+}
+
+// decodePatch strictly decodes a merge patch for kind k and applies it to p.
+func decodePatch(w http.ResponseWriter, r *http.Request, k profileKind, p *Profile) bool {
+	in, ok := decodeInput(w, r, k)
+	if ok {
+		in.apply(p)
+	}
+	return ok
 }
 
 // normalize trims, applies the default port and validates p.
@@ -176,9 +221,13 @@ func (k profileKind) normalize(p *Profile) error {
 	case len(p.Username) > maxUsername || hasControl(p.Username):
 		return restx.InvalidField("username", "at most 128 printable characters")
 	case !validRef(p.PasswordRef):
-		return restx.InvalidField("password_ref", "must be a vault secret id")
+		return restx.InvalidField("password_secret_id", "must be a vault secret id")
 	case !validRef(p.KeyRef):
-		return restx.InvalidField("key_ref", "must be a vault secret id")
+		return restx.InvalidField("private_key_secret_id", "must be a vault secret id")
+	case !validRef(p.KeyPassphraseRef):
+		return restx.InvalidField("key_passphrase_secret_id", "must be a vault secret id")
+	case p.KeyPassphraseRef != "" && p.KeyRef == "":
+		return restx.InvalidField("key_passphrase_secret_id", "needs private_key_secret_id")
 	case !validIfName(p.BindInterface):
 		return restx.InvalidField("bind_interface", "must be an interface name")
 	case len(p.DeviceID) > maxDeviceID || hasControl(p.DeviceID) || strings.ContainsAny(p.DeviceID, " /"):
@@ -207,7 +256,7 @@ func validIfName(s string) bool {
 
 func toBody(p Profile) profileBody {
 	return profileBody{Host: p.Host, Port: p.Port, Username: p.Username, PasswordRef: p.PasswordRef, KeyRef: p.KeyRef,
-		BindInterface: p.BindInterface, DeviceID: p.DeviceID}
+		KeyPassphraseRef: p.KeyPassphraseRef, BindInterface: p.BindInterface, DeviceID: p.DeviceID}
 }
 
 func fromDoc(d db.Doc) (Profile, error) {
@@ -216,7 +265,7 @@ func fromDoc(d db.Doc) (Profile, error) {
 		return Profile{}, err
 	}
 	return Profile{ID: d.ID, Name: d.Name, Host: b.Host, Port: b.Port, Username: b.Username, PasswordRef: b.PasswordRef,
-		KeyRef: b.KeyRef, BindInterface: b.BindInterface, DeviceID: b.DeviceID, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt}, nil
+		KeyRef: b.KeyRef, KeyPassphraseRef: b.KeyPassphraseRef, BindInterface: b.BindInterface, DeviceID: b.DeviceID, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt}, nil
 }
 
 func resourceFor(k profileKind, id string) string { return k.name + "_profile:" + id }

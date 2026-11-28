@@ -28,9 +28,24 @@ const SecretKindTLSKey = "tls_private_key"
 // CertificateInfo describes an uploaded certificate (never the key).
 type CertificateInfo struct {
 	Subject           string    `json:"subject"`
+	Issuer            string    `json:"issuer,omitempty"`
 	SANs              []string  `json:"sans"`
+	NotBefore         time.Time `json:"not_before,omitzero"`
 	NotAfter          time.Time `json:"not_after"`
 	FingerprintSHA256 string    `json:"fingerprint_sha256"`
+}
+
+// uploadResp is the POST /settings/tls/upload response: UploadedTLS plus the
+// certificate fields flattened to the top level (the web UI's CertInfo:
+// subject, issuer, sans, not_before, not_after, fingerprint).
+type uploadResp struct {
+	UploadedTLS
+	Subject     string    `json:"subject"`
+	Issuer      string    `json:"issuer,omitempty"`
+	SANs        []string  `json:"sans"`
+	NotBefore   time.Time `json:"not_before,omitzero"`
+	NotAfter    time.Time `json:"not_after"`
+	Fingerprint string    `json:"fingerprint"`
 }
 
 // UploadedTLS is the response of POST /settings/tls/upload and the value
@@ -75,7 +90,8 @@ func (h *Handler) uploadTLS(w http.ResponseWriter, r *http.Request) {
 	}
 	sum := sha256.Sum256(leaf.Raw)
 	fp := hex.EncodeToString(sum[:])
-	info := CertificateInfo{Subject: leaf.Subject.String(), SANs: sans(leaf), NotAfter: leaf.NotAfter.UTC(), FingerprintSHA256: fp}
+	info := CertificateInfo{Subject: leaf.Subject.String(), Issuer: leaf.Issuer.String(), SANs: sans(leaf),
+		NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(), FingerprintSHA256: fp}
 
 	h.tmu.Lock()
 	defer h.tmu.Unlock()
@@ -98,7 +114,8 @@ func (h *Handler) uploadTLS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Info("TLS certificate uploaded", "fingerprint_sha256", fp, "not_after", info.NotAfter)
-	restx.WriteJSON(w, http.StatusOK, out)
+	restx.WriteJSON(w, http.StatusOK, uploadResp{UploadedTLS: out, Subject: info.Subject, Issuer: info.Issuer, SANs: info.SANs,
+		NotBefore: info.NotBefore, NotAfter: info.NotAfter, Fingerprint: fp})
 }
 
 // readPEMParts reads exactly the multipart fields cert and key, each at

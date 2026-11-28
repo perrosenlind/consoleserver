@@ -246,6 +246,7 @@ func TestEveryRouteChecksAuthz(t *testing.T) {
 	routes := []struct{ m, p string }{
 		{"GET", "/api/v1/settings/listeners"}, {"PUT", "/api/v1/settings/listeners"},
 		{"GET", "/api/v1/settings/listeners/pending"}, {"POST", "/api/v1/settings/listeners/confirm"},
+		{"POST", "/api/v1/settings/listeners/revert"},
 		{"POST", "/api/v1/settings/tls/upload"}, {"GET", "/api/v1/settings/acme"}, {"PUT", "/api/v1/settings/acme"},
 		{"GET", "/api/v1/settings/general"}, {"PUT", "/api/v1/settings/general"},
 		{"GET", "/api/v1/adapters/a1/serial-over-ip"}, {"PUT", "/api/v1/adapters/a1/serial-over-ip"},

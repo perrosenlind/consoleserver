@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/redact"
@@ -14,12 +16,8 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
-// Response wrappers carrying the non-fatal broker warning.
-type ruleResp struct {
-	RiskRule
-	Warning string `json:"warning,omitempty"`
-}
-
+// Response wrappers carrying the non-fatal broker warning (risk rules and
+// approvals use ruleView / approvalView in web.go).
 type windowResp struct {
 	Window
 	Warning string `json:"warning,omitempty"`
@@ -27,11 +25,6 @@ type windowResp struct {
 
 type redactionResp struct {
 	RedactionRule
-	Warning string `json:"warning,omitempty"`
-}
-
-type approvalResp struct {
-	contracts.Approval
 	Warning string `json:"warning,omitempty"`
 }
 
@@ -81,6 +74,20 @@ func page[T any](w http.ResponseWriter, r *http.Request, items []T, key func(T) 
 	q, ok := restx.ParsePage(w, r)
 	if !ok {
 		return
+	}
+	restx.WriteJSON(w, http.StatusOK, restx.Paginate(items, key, q))
+}
+
+// pageAll is page for the in-memory policy sets (bounded by MaxRows): without
+// ?limit it returns up to restx.MaxPageSize items, so clients reading only
+// the first page (the web UI) see every rule.
+func pageAll[T any](w http.ResponseWriter, r *http.Request, items []T, key func(T) string) {
+	q, ok := restx.ParsePage(w, r)
+	if !ok {
+		return
+	}
+	if r.URL.Query().Get("limit") == "" {
+		q.Limit = restx.MaxPageSize
 	}
 	restx.WriteJSON(w, http.StatusOK, restx.Paginate(items, key, q))
 }
@@ -141,7 +148,7 @@ func (s *Service) listRules(w http.ResponseWriter, r *http.Request) {
 		}
 		rules = out
 	}
-	page(w, r, rules, func(x RiskRule) string { return x.ID })
+	pageAll(w, r, viewRules(rules), func(x ruleView) string { return x.ID })
 }
 
 func (s *Service) getRule(w http.ResponseWriter, r *http.Request) {
@@ -154,24 +161,24 @@ func (s *Service) getRule(w http.ResponseWriter, r *http.Request) {
 		restx.WriteError(w, err)
 		return
 	}
-	restx.WriteJSON(w, http.StatusOK, rule)
+	restx.WriteJSON(w, http.StatusOK, viewRule(rule, ""))
 }
 
 func (s *Service) createRule(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.allow(w, r, "risk_rules.create", ""); !ok {
 		return
 	}
-	in := RiskRule{}
+	in := ruleInput{}
 	in.Enabled = true
 	if !restx.Decode(w, r, &in, false) {
 		return
 	}
-	out, warn, err := s.CreateRule(r.Context(), in)
+	out, warn, err := s.CreateRule(r.Context(), in.RiskRule)
 	if err != nil {
 		restx.WriteError(w, err)
 		return
 	}
-	restx.WriteJSON(w, http.StatusCreated, ruleResp{out, warn})
+	restx.WriteJSON(w, http.StatusCreated, viewRule(out, warn))
 }
 
 func (s *Service) putRule(w http.ResponseWriter, r *http.Request) {
@@ -179,12 +186,12 @@ func (s *Service) putRule(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.allow(w, r, "risk_rules.update", id); !ok {
 		return
 	}
-	var in RiskRule
+	var in ruleInput
 	if !restx.Decode(w, r, &in, false) {
 		return
 	}
 	in.ID = id
-	s.finishRuleUpdate(w, r, id, in)
+	s.finishRuleUpdate(w, r, id, in.RiskRule)
 }
 
 func (s *Service) finishRuleUpdate(w http.ResponseWriter, r *http.Request, id string, in RiskRule) {
@@ -193,7 +200,7 @@ func (s *Service) finishRuleUpdate(w http.ResponseWriter, r *http.Request, id st
 		restx.WriteError(w, err)
 		return
 	}
-	restx.WriteJSON(w, http.StatusOK, ruleResp{out, warn})
+	restx.WriteJSON(w, http.StatusOK, viewRule(out, warn))
 }
 
 func (s *Service) patchRule(w http.ResponseWriter, r *http.Request) {
@@ -206,21 +213,28 @@ func (s *Service) patchRule(w http.ResponseWriter, r *http.Request) {
 		restx.WriteError(w, err)
 		return
 	}
-	var in RiskRule
+	var in ruleInput
 	keys, ok := mergePatch(w, r, cur, &in)
 	if !ok {
 		return
 	}
+	// The web UI marks action rules by the "action:" pattern prefix only:
+	// a new pattern without it (and no explicit kind) is a line rule.
+	if _, hasPat := keys["pattern"]; hasPat {
+		if _, hasKind := keys["kind"]; !hasKind && !strings.HasPrefix(in.Pattern, risk.ActionPrefix) {
+			in.Kind = risk.MatchLine
+		}
+	}
 	if cur.Origin != OriginUser {
 		for k := range keys {
-			if k != "enabled" {
+			if k != "enabled" && !viewOnlyRuleKeys[k] {
 				restx.WriteError(w, restx.InvalidField(k, cur.Origin+" rules: only enabled is patchable"))
 				return
 			}
 		}
 	}
 	in.ID = id
-	s.finishRuleUpdate(w, r, id, in)
+	s.finishRuleUpdate(w, r, id, in.RiskRule)
 }
 
 func (s *Service) deleteRule(w http.ResponseWriter, r *http.Request) {
@@ -266,7 +280,7 @@ func (s *Service) listRedaction(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.allow(w, r, "redaction_rules.list", ""); !ok {
 		return
 	}
-	page(w, r, s.RedactionRules(), func(x RedactionRule) string { return x.ID })
+	pageAll(w, r, s.RedactionRules(), func(x RedactionRule) string { return x.ID })
 }
 
 func (s *Service) getRedaction(w http.ResponseWriter, r *http.Request) {
@@ -346,15 +360,22 @@ func (s *Service) deleteRedaction(w http.ResponseWriter, r *http.Request) {
 	writeDeleted(w, warn, err)
 }
 
+// redactTestReq is POST /redaction-rules/test. Rules are optional unsaved
+// rules tested together with the saved set.
 type redactTestReq struct {
-	Text    string `json:"text"`
-	Vendor  string `json:"vendor,omitempty"`
-	Profile string `json:"profile,omitempty"`
+	Text    string          `json:"text"`
+	Vendor  string          `json:"vendor,omitempty"`
+	Profile string          `json:"profile,omitempty"`
+	Rules   []RedactionRule `json:"rules,omitempty"`
 }
 
+// redactTestResp: text and redacted both carry the masked text; count is
+// the number of masks inserted.
 type redactTestResp struct {
+	Text     string `json:"text"`
 	Redacted string `json:"redacted"`
 	Changed  bool   `json:"changed"`
+	Count    int    `json:"count"`
 }
 
 func (s *Service) testRedaction(w http.ResponseWriter, r *http.Request) {
@@ -369,8 +390,12 @@ func (s *Service) testRedaction(w http.ResponseWriter, r *http.Request) {
 		restx.WriteError(w, restx.InvalidField("text", "too long"))
 		return
 	}
-	out := s.RedactText(in.Text, redact.Target{Vendor: in.Vendor, Profile: in.Profile})
-	restx.WriteJSON(w, http.StatusOK, redactTestResp{Redacted: out, Changed: out != in.Text})
+	out, n, err := s.RedactTest(in.Text, redact.Target{Vendor: in.Vendor, Profile: in.Profile}, in.Rules)
+	if err != nil {
+		restx.WriteError(w, err)
+		return
+	}
+	restx.WriteJSON(w, http.StatusOK, redactTestResp{Text: out, Redacted: out, Changed: out != in.Text, Count: n})
 }
 
 // ---- maintenance windows ----
@@ -379,14 +404,14 @@ func (s *Service) listWindows(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.allow(w, r, "maintenance_windows.list", ""); !ok {
 		return
 	}
-	page(w, r, s.Windows(), func(x Window) string { return x.ID })
+	pageAll(w, r, s.Windows(), func(x Window) string { return x.ID })
 }
 
 func (s *Service) activeWindows(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.allow(w, r, "maintenance_windows.list", "active"); !ok {
 		return
 	}
-	page(w, r, s.ActiveWindows(), func(x Window) string { return x.ID })
+	pageAll(w, r, s.ActiveWindows(), func(x Window) string { return x.ID })
 }
 
 func (s *Service) getWindow(w http.ResponseWriter, r *http.Request) {
@@ -479,12 +504,35 @@ func (s *Service) listApprovals(w http.ResponseWriter, r *http.Request) {
 		restx.WriteError(w, restx.InvalidField("state", "unknown state"))
 		return
 	}
+	order := q.Get("order")
+	if order != "" && order != "asc" && order != "desc" {
+		restx.WriteError(w, restx.InvalidField("order", "must be asc or desc"))
+		return
+	}
 	as, err := s.ListApprovals(r.Context(), f, q.Get("device_id"))
 	if err != nil {
 		restx.WriteError(w, err)
 		return
 	}
-	page(w, r, as, func(a contracts.Approval) string { return a.ID })
+	vs := s.viewApprovals(as)
+	if order == "asc" {
+		page(w, r, vs, func(a approvalView) string { return a.ID })
+		return
+	}
+	// Default newest first, so a client reading one page (the web UI asks
+	// for 200 of up to MaxPending+MaxHistory) sees the latest approvals.
+	slices.Reverse(vs)
+	page(w, r, vs, func(a approvalView) string { return descKey(a.ID) })
+}
+
+// descKey maps an id to a key whose ascending order is the id's descending
+// order (ids of equal length), for cursor pagination of newest-first lists.
+func descKey(id string) string {
+	b := []byte(id)
+	for i, c := range b {
+		b[i] = 0xff - c
+	}
+	return string(b)
 }
 
 func (s *Service) getApproval(w http.ResponseWriter, r *http.Request) {
@@ -497,7 +545,7 @@ func (s *Service) getApproval(w http.ResponseWriter, r *http.Request) {
 		restx.WriteError(w, err)
 		return
 	}
-	restx.WriteJSON(w, http.StatusOK, a)
+	restx.WriteJSON(w, http.StatusOK, viewApproval(a, s.ruleName(a.RuleID), ""))
 }
 
 type decideReq struct {
@@ -526,7 +574,7 @@ func (s *Service) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		restx.WriteError(w, err)
 		return
 	}
-	restx.WriteJSON(w, http.StatusOK, approvalResp{a, warn})
+	restx.WriteJSON(w, http.StatusOK, viewApproval(a, s.ruleName(a.RuleID), warn))
 }
 
 func (s *Service) keepalive() time.Duration {
@@ -568,7 +616,7 @@ func (s *Service) streamApprovals(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case a := <-sub.ch:
-			b, _ := json.Marshal(a)
+			b, _ := json.Marshal(viewApproval(a, s.ruleName(a.RuleID), ""))
 			if _, err := fmt.Fprintf(w, "event: approval\nid: %s\ndata: %s\n\n", a.ID, b); err != nil {
 				return
 			}
@@ -579,7 +627,7 @@ func (s *Service) streamApprovals(w http.ResponseWriter, r *http.Request) {
 			for {
 				select {
 				case a := <-sub.ch:
-					b, _ := json.Marshal(a)
+					b, _ := json.Marshal(viewApproval(a, s.ruleName(a.RuleID), ""))
 					fmt.Fprintf(w, "event: approval\nid: %s\ndata: %s\n\n", a.ID, b)
 				default:
 					break drain

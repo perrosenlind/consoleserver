@@ -1,7 +1,9 @@
 package settingsapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -113,6 +115,30 @@ func (h *Handler) Listeners(ctx context.Context) ([]Listener, error) {
 	return ls, nil
 }
 
+// Bounds of the confirm_within request field.
+const (
+	MinConfirmWithin = 10 * time.Second
+	MaxConfirmWithin = 10 * time.Minute
+)
+
+// pendingView is the wire form of a pending change inside listener
+// responses ({id, revert_at}; change_id is the legacy alias).
+type pendingView struct {
+	ID       string    `json:"id"`
+	ChangeID string    `json:"change_id"`
+	RevertAt time.Time `json:"revert_at"`
+}
+
+func (p *pendingChange) view() *pendingView {
+	return &pendingView{ID: p.ID, ChangeID: p.ID, RevertAt: p.RevertAt}
+}
+
+// listenersResp is GET /settings/listeners: {listeners, pending?}.
+type listenersResp struct {
+	Listeners []Listener   `json:"listeners"`
+	Pending   *pendingView `json:"pending,omitempty"`
+}
+
 func (h *Handler) getListeners(w http.ResponseWriter, r *http.Request) {
 	if !h.allow(w, r, "listeners.read", "listeners") {
 		return
@@ -122,16 +148,97 @@ func (h *Handler) getListeners(w http.ResponseWriter, r *http.Request) {
 		restx.WriteError(w, err)
 		return
 	}
-	restx.WriteJSON(w, http.StatusOK, ls)
+	out := listenersResp{Listeners: ls}
+	h.lmu.Lock()
+	if h.pending != nil {
+		out.Pending = h.pending.view()
+	}
+	h.lmu.Unlock()
+	restx.WriteJSON(w, http.StatusOK, out)
+}
+
+// decodeListenersPut accepts either a bare listener array (legacy) or
+// {listeners, confirm_within?}. confirm_within is a Go duration string
+// ("120s") or a number of seconds, bounded to MinConfirmWithin..MaxConfirmWithin;
+// zero means Deps.RevertAfter.
+func decodeListenersPut(w http.ResponseWriter, r *http.Request) ([]Listener, time.Duration, bool) {
+	var raw json.RawMessage
+	if !restx.Decode(w, r, &raw, false) {
+		return nil, 0, false
+	}
+	strict := func(b []byte, dst any) error {
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.DisallowUnknownFields()
+		return dec.Decode(dst)
+	}
+	b := bytes.TrimSpace(raw)
+	if len(b) > 0 && b[0] == '[' {
+		var ls []Listener
+		if err := strict(b, &ls); err != nil {
+			restx.WriteError(w, restx.Invalid("invalid JSON: "+err.Error()))
+			return nil, 0, false
+		}
+		return ls, 0, true
+	}
+	var in struct {
+		Listeners     []Listener      `json:"listeners"`
+		ConfirmWithin json.RawMessage `json:"confirm_within"`
+	}
+	if err := strict(b, &in); err != nil {
+		restx.WriteError(w, restx.Invalid("invalid JSON: "+err.Error()))
+		return nil, 0, false
+	}
+	d, err := parseConfirmWithin(in.ConfirmWithin)
+	if err != nil {
+		restx.WriteError(w, err)
+		return nil, 0, false
+	}
+	return in.Listeners, d, true
+}
+
+func parseConfirmWithin(raw json.RawMessage) (time.Duration, error) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || string(t) == "null" {
+		return 0, nil
+	}
+	bad := restx.InvalidField("confirm_within", fmt.Sprintf("must be a duration between %s and %s", MinConfirmWithin, MaxConfirmWithin))
+	var d time.Duration
+	var s string
+	var n float64
+	switch {
+	case json.Unmarshal(t, &s) == nil:
+		if s == "" {
+			return 0, nil
+		}
+		v, err := time.ParseDuration(s)
+		if err != nil {
+			return 0, bad
+		}
+		d = v
+	case json.Unmarshal(t, &n) == nil:
+		if n > MaxConfirmWithin.Seconds() || n < 0 {
+			return 0, bad
+		}
+		d = time.Duration(n * float64(time.Second))
+	default:
+		return 0, bad
+	}
+	if d < MinConfirmWithin || d > MaxConfirmWithin {
+		return 0, bad
+	}
+	return d, nil
 }
 
 func (h *Handler) putListeners(w http.ResponseWriter, r *http.Request) {
 	if !h.allow(w, r, "listeners.update", "listeners") {
 		return
 	}
-	var ls []Listener
-	if !restx.Decode(w, r, &ls, false) {
+	ls, within, ok := decodeListenersPut(w, r)
+	if !ok {
 		return
+	}
+	if within == 0 {
+		within = h.d.RevertAfter
 	}
 	if err := ValidateListeners(ls); err != nil {
 		restx.WriteError(w, err)
@@ -142,7 +249,7 @@ func (h *Handler) putListeners(w http.ResponseWriter, r *http.Request) {
 	defer h.lmu.Unlock()
 	if h.pending != nil {
 		restx.WriteError(w, &contracts.Error{Code: contracts.ErrConflict, Message: "a listener change is pending confirmation",
-			Details: map[string]any{"change_id": h.pending.ID}})
+			Details: map[string]any{"change_id": h.pending.ID, "id": h.pending.ID}})
 		return
 	}
 	prev, err := h.Listeners(ctx)
@@ -177,12 +284,12 @@ func (h *Handler) putListeners(w http.ResponseWriter, r *http.Request) {
 		restx.WriteJSON(w, http.StatusOK, map[string]any{"listeners": ls, "restart_required": false})
 		return
 	}
-	p := &pendingChange{ID: db.NewID(), RevertAt: h.d.Now().Add(h.d.RevertAfter).UTC(), Previous: prev, Proposed: ls}
-	p.timer = h.d.AfterFunc(h.d.RevertAfter, func() { h.revert(p.ID) })
+	p := &pendingChange{ID: db.NewID(), RevertAt: h.d.Now().Add(within).UTC(), Previous: prev, Proposed: ls}
+	p.timer = h.d.AfterFunc(within, func() { h.revert(p.ID) })
 	h.pending = p
 	h.log.Info("listener change pending confirmation", "change_id", p.ID, "revert_at", p.RevertAt)
 	restx.WriteJSON(w, http.StatusAccepted, map[string]any{"change_id": p.ID, "requires_confirm": true,
-		"revert_at": p.RevertAt, "listeners": ls})
+		"revert_at": p.RevertAt, "listeners": ls, "pending": p.view()})
 }
 
 // reapply restores ls on the running server after a failed change.
@@ -202,8 +309,15 @@ func (h *Handler) revert(id string) {
 	if p == nil || p.ID != id {
 		return
 	}
-	h.pending = nil
 	h.log.Warn("listener change not confirmed; reverting", "change_id", id)
+	h.revertLocked(p)
+}
+
+// revertLocked (h.lmu held) drops the pending change p and restores its
+// previous listener set on the running server and in the settings.
+func (h *Handler) revertLocked(p *pendingChange) {
+	h.pending = nil
+	p.timer.Stop()
 	h.reapply(p.Previous)
 	ctx, cancel := context.WithTimeout(context.Background(), applyTimeout)
 	defer cancel()
@@ -229,16 +343,14 @@ func (h *Handler) confirmListeners(w http.ResponseWriter, r *http.Request) {
 	if !h.allow(w, r, "listeners.confirm", "listeners") {
 		return
 	}
-	var in struct {
-		ChangeID string `json:"change_id"`
-	}
-	if !restx.Decode(w, r, &in, false) {
+	id, ok := decodeChangeID(w, r)
+	if !ok {
 		return
 	}
 	h.lmu.Lock()
 	defer h.lmu.Unlock()
-	if h.pending == nil || h.pending.ID != in.ChangeID {
-		restx.WriteError(w, restx.NotFound("listener change", in.ChangeID))
+	if h.pending == nil || h.pending.ID != id {
+		restx.WriteError(w, restx.NotFound("listener change", id))
 		return
 	}
 	// ADR-026: the confirmation must arrive through a new listener, proving
@@ -247,14 +359,57 @@ func (h *Handler) confirmListeners(w http.ResponseWriter, r *http.Request) {
 	if !arrivedOn(h.pending.Proposed, r) {
 		restx.WriteError(w, &contracts.Error{Code: contracts.ErrConflict,
 			Message: "confirm through one of the new listener addresses",
-			Details: map[string]any{"change_id": in.ChangeID}})
+			Details: map[string]any{"change_id": id}})
 		return
 	}
 	h.pending.timer.Stop()
 	ls := h.pending.Proposed
 	h.pending = nil
-	h.log.Info("listener change confirmed", "change_id", in.ChangeID)
-	restx.WriteJSON(w, http.StatusOK, map[string]any{"confirmed": true, "change_id": in.ChangeID, "listeners": ls})
+	h.log.Info("listener change confirmed", "change_id", id)
+	restx.WriteJSON(w, http.StatusOK, map[string]any{"confirmed": true, "change_id": id, "id": id, "listeners": ls})
+}
+
+// decodeChangeID reads {id} (or the legacy {change_id}) from a confirm or
+// revert body.
+func decodeChangeID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var in struct {
+		ID       string `json:"id"`
+		ChangeID string `json:"change_id"`
+	}
+	if !restx.Decode(w, r, &in, false) {
+		return "", false
+	}
+	if in.ID != "" && in.ChangeID != "" && in.ID != in.ChangeID {
+		restx.WriteError(w, restx.InvalidField("id", "id and change_id differ"))
+		return "", false
+	}
+	if in.ID == "" {
+		in.ID = in.ChangeID
+	}
+	return in.ID, true
+}
+
+// revertListeners is POST /settings/listeners/revert {id}: it re-applies the
+// previous listener set at once. Unlike confirm it may arrive on any
+// listener (reverting never strands the operator).
+func (h *Handler) revertListeners(w http.ResponseWriter, r *http.Request) {
+	if !h.allow(w, r, "listeners.update", "listeners") {
+		return
+	}
+	id, ok := decodeChangeID(w, r)
+	if !ok {
+		return
+	}
+	h.lmu.Lock()
+	defer h.lmu.Unlock()
+	p := h.pending
+	if p == nil || p.ID != id {
+		restx.WriteError(w, restx.NotFound("listener change", id))
+		return
+	}
+	h.log.Info("listener change reverted by request", "change_id", id)
+	h.revertLocked(p)
+	restx.WriteJSON(w, http.StatusOK, map[string]any{"reverted": true, "id": id, "change_id": id, "listeners": p.Previous})
 }
 
 // arrivedOn reports whether r was accepted by one of the listeners in ls.

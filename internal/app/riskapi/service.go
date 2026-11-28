@@ -98,6 +98,7 @@ type snapshot struct {
 	matchers  []matcher            // enabled rules, policy order
 	windows   []Window
 	redaction []RedactionRule
+	compiled  []contracts.RedactionRule // DB + vendor rules compiled into rs (defaults excluded)
 }
 
 // New builds the service and compiles the initial policy.
@@ -263,6 +264,7 @@ func (s *Service) rebuildLocked(ctx context.Context) error {
 	}
 	winIDs := map[string]bool{}
 	var pw []risk.Window
+	var pre []risk.PreAuthorization
 	for _, d := range docs {
 		w, err := windowFromDoc(d)
 		if err == nil {
@@ -276,6 +278,13 @@ func (s *Service) rebuildLocked(ctx context.Context) error {
 		winIDs[w.ID] = true
 		if w.Enabled {
 			pw = append(pw, w.Window)
+			if pa, ok := w.PreAuthorization(); ok {
+				if err := checkPreAuth(w); err != nil {
+					s.log.Warn("riskapi: skipping invalid window pre-authorization", "id", d.ID, "err", err)
+				} else {
+					pre = append(pre, pa)
+				}
+			}
 		} else {
 			pw = append(pw, risk.Window{ID: w.ID, Name: w.Name})
 		}
@@ -353,7 +362,7 @@ func (s *Service) rebuildLocked(ctx context.Context) error {
 	}
 	all := append(append([]RiskRule(nil), sn.user...), sn.source...)
 	sort.SliceStable(all, func(i, j int) bool { return all[i].Priority > all[j].Priority })
-	pol := risk.Policy{Windows: pw, Default: s.d.Default}
+	pol := risk.Policy{Windows: pw, PreAuth: pre, Default: s.d.Default}
 	for _, r := range all {
 		if !r.Enabled {
 			continue
@@ -383,7 +392,9 @@ func (s *Service) rebuildLocked(ctx context.Context) error {
 			continue
 		}
 		sn.redaction = append(sn.redaction, r)
-		red = append(red, r.RedactionRule)
+		if r.Enabled {
+			red = append(red, r.RedactionRule)
+		}
 	}
 	if s.d.VendorRedaction != nil {
 		if vr, err := s.d.VendorRedaction(ctx); err != nil {
@@ -400,6 +411,7 @@ func (s *Service) rebuildLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	sn.compiled = red
 	s.rs.Store(rs)
 	s.snap.Store(sn)
 	return nil
@@ -718,7 +730,7 @@ func checkWindow(w Window) error {
 	if _, err := risk.WindowActive(w.Window, time.Time{}); err != nil {
 		return restInvalid("window", err.Error())
 	}
-	return nil
+	return checkPreAuth(w)
 }
 
 func windowBody(w Window) Window {
@@ -728,6 +740,7 @@ func windowBody(w Window) Window {
 
 // CreateWindow stores a new window.
 func (s *Service) CreateWindow(ctx context.Context, w Window) (Window, string, error) {
+	normalizeWindow(&w)
 	if err := checkWindow(w); err != nil {
 		return Window{}, "", err
 	}
@@ -753,6 +766,7 @@ func (s *Service) UpdateWindow(ctx context.Context, id string, w Window) (Window
 		return Window{}, "", err
 	}
 	w.ID = id
+	normalizeWindow(&w)
 	if err := checkWindow(w); err != nil {
 		return Window{}, "", err
 	}
@@ -810,7 +824,7 @@ func redactionBody(r RedactionRule) RedactionRule {
 // CreateRedaction stores a new redaction rule.
 func (s *Service) CreateRedaction(ctx context.Context, r RedactionRule) (RedactionRule, string, error) {
 	r = redactionBody(r)
-	if err := checkRedaction(r.RedactionRule); err != nil {
+	if err := checkRedactionRule(r); err != nil {
 		return RedactionRule{}, "", err
 	}
 	warn, err := s.commit(ctx, func() error {
@@ -836,7 +850,7 @@ func (s *Service) UpdateRedaction(ctx context.Context, id string, r RedactionRul
 	}
 	r = redactionBody(r)
 	r.ID = id
-	if err := checkRedaction(r.RedactionRule); err != nil {
+	if err := checkRedactionRule(r); err != nil {
 		return RedactionRule{}, "", err
 	}
 	warn, err := s.commit(ctx, func() error {
@@ -1053,7 +1067,7 @@ func (s *Service) Decide(ctx context.Context, id string, approve bool, p contrac
 	return a, warn, nil
 }
 
-// ListApprovals filters approvals (creation order).
+// ListApprovals filters approvals (creation order; GET /approvals serves them newest first unless ?order=asc).
 func (s *Service) ListApprovals(ctx context.Context, f risk.ListFilter, deviceID string) ([]contracts.Approval, error) {
 	limit := f.Limit
 	if deviceID != "" {

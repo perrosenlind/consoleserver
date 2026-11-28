@@ -99,7 +99,8 @@ func TestGeneralValidate(t *testing.T) {
 		{General{Timezone: "Local", ScrollbackDefault: 1000}, "timezone"},
 		{General{Timezone: strings.Repeat("a", 65), ScrollbackDefault: 1000}, "timezone"},
 		{General{Timezone: "UTC", ScrollbackDefault: 99}, "scrollback_default"},
-		{General{Timezone: "UTC", ScrollbackDefault: 100001}, "scrollback_default"},
+		{General{Timezone: "UTC", ScrollbackDefault: 200000}, ""},
+		{General{Timezone: "UTC", ScrollbackDefault: 200001}, "scrollback_default"},
 	}
 	for _, c := range cases {
 		err := c.g.Validate()

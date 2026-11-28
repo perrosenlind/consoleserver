@@ -262,11 +262,12 @@ func (s *DBStore) Decide(ctx context.Context, id string, st contracts.ApprovalSt
 		return a, e
 	}
 	a.State, a.DecidedBy = st, decidedBy
+	if a.Context == nil {
+		a.Context = map[string]any{}
+	}
+	a.Context[ctxDecidedAt] = s.cfg.Clock().UTC().Format(time.RFC3339Nano)
 	if comment != "" {
-		if a.Context == nil {
-			a.Context = map[string]any{}
-		}
-		a.Context["comment"] = comment
+		a.Context[ctxComment] = comment
 	}
 	if _, err := s.repo.Update(ctx, id, approvalName(a), a, false); err != nil {
 		s.mu.Unlock()

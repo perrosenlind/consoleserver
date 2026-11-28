@@ -148,6 +148,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/settings/listeners", h.putListeners)
 	mux.HandleFunc("GET /api/v1/settings/listeners/pending", h.getPending)
 	mux.HandleFunc("POST /api/v1/settings/listeners/confirm", h.confirmListeners)
+	mux.HandleFunc("POST /api/v1/settings/listeners/revert", h.revertListeners)
 	mux.HandleFunc("POST /api/v1/settings/tls/upload", h.uploadTLS)
 	mux.HandleFunc("GET /api/v1/settings/acme", h.getACME)
 	mux.HandleFunc("PUT /api/v1/settings/acme", h.putACME)

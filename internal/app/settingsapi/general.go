@@ -19,7 +19,7 @@ const (
 	MaxACMEDomains      = 50
 	maxACMEURLLen       = 2048
 	MinScrollback       = 100
-	MaxScrollback       = 100000
+	MaxScrollback       = 200000 // matches the web UI bound
 	DefaultScrollback   = 10000
 	maxTimezoneNameSize = 64
 )

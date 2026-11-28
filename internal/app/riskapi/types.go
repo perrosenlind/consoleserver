@@ -43,8 +43,14 @@ func (r RiskRule) Rule() risk.Rule { return risk.Rule{RiskRule: r.RiskRule, Kind
 
 // RedactionRule is the redaction_rules table body (superset of
 // contracts.RedactionRule).
+//
+// Kind and Replacement are stored for the web UI; the redact engine applies
+// one global mask (redact.Options.Replacement), so a per-rule Replacement is
+// informational only.
 type RedactionRule struct {
 	contracts.RedactionRule
+	Kind        string    `json:"kind,omitempty"`
+	Replacement string    `json:"replacement,omitempty"`
 	Description string    `json:"description,omitempty"`
 	CreatedAt   time.Time `json:"created_at,omitzero"`
 	UpdatedAt   time.Time `json:"updated_at,omitzero"`
@@ -52,13 +58,21 @@ type RedactionRule struct {
 
 // Window is the maintenance_windows table body: a risk.Window plus enabled.
 // A disabled window is never open.
+//
+// The pre_authorized_* fields become one risk.PreAuthorization (id
+// "window:<id>", gated by this window) when rule ids or actions are set:
+// while the window is open, approval verdicts of those rules (or action
+// globs), optionally only for the listed sources, turn into allow.
 type Window struct {
 	risk.Window
-	Enabled     bool      `json:"enabled"`
-	Description string    `json:"description,omitempty"`
-	Active      bool      `json:"active"` // computed on read
-	CreatedAt   time.Time `json:"created_at,omitzero"`
-	UpdatedAt   time.Time `json:"updated_at,omitzero"`
+	Enabled              bool               `json:"enabled"`
+	PreAuthorizedRuleIDs []string           `json:"pre_authorized_rule_ids,omitempty"`
+	PreAuthorizedActions []string           `json:"pre_authorized_actions,omitempty"`
+	PreAuthorizedSources []contracts.Source `json:"pre_authorized_sources,omitempty"`
+	Description          string             `json:"description,omitempty"`
+	Active               bool               `json:"active"` // computed on read
+	CreatedAt            time.Time          `json:"created_at,omitzero"`
+	UpdatedAt            time.Time          `json:"updated_at,omitzero"`
 }
 
 // RuleSource supplies extra (vendor-profile, plugin) risk rules. Rule ids

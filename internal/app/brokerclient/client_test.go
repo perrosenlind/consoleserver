@@ -124,6 +124,12 @@ func (fb *fakeBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "log:"+r.URL.RawQuery)
 	case strings.HasSuffix(p, "/port-state"):
 		writeJSON(w, 200, map[string]any{"settings": contracts.DefaultSerialSettings(), "lines": contracts.ModemLines{DTR: true, RTS: true}})
+	case p == "/broker/v1/approvals":
+		if r.URL.Query().Get("state") != "pending" || r.URL.Query().Get("limit") != "256" {
+			writeJSON(w, 400, map[string]any{"error": contracts.Errf(contracts.ErrInvalid, "query")})
+			return
+		}
+		writeJSON(w, 200, contracts.Page[contracts.Approval]{Items: []contracts.Approval{{ID: "ba1", SessionID: "s1", State: contracts.ApprovalPending}}})
 	case p == "/broker/v1/health":
 		writeJSON(w, 200, contracts.Health{Component: "broker", Status: "ok"})
 	default:
@@ -209,6 +215,9 @@ func TestPolicyAndPortState(t *testing.T) {
 	st, l, err := c.PortState(ctx, "s1")
 	if err != nil || !l.DTR || !l.RTS || st.Baud != 9600 {
 		t.Fatal(st, l, err)
+	}
+	if as, err := c.ListApprovals(ctx, contracts.ApprovalPending); err != nil || len(as) != 1 || as[0].ID != "ba1" {
+		t.Fatal(as, err)
 	}
 	if err := c.ReloadPolicy(ctx); err != nil {
 		t.Fatal(err)
