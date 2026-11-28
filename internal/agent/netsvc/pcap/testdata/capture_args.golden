@@ -1,0 +1,3 @@
+minimal: tcpdump -i eth0 -n -U -Z root -w /files/pcap/c1.pcap
+full: tcpdump -i eth1.20 -n -U -Z root -s 128 -c 500 -w /files/pcap/c2.pcap -- tcp port 22
+dash-filter: tcpdump -i any -n -U -Z root -w /files/pcap/c3.pcap -- -w /etc/passwd

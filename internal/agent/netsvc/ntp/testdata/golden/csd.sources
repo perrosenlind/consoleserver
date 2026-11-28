@@ -1,0 +1,4 @@
+# Managed by csd-agent. Do not edit.
+server 192.0.2.1 iburst prefer
+pool pool.example.net iburst
+server 198.51.100.5
