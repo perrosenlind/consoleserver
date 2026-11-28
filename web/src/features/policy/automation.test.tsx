@@ -74,7 +74,7 @@ describe('triggers tab', () => {
   it('builds a trigger with tester, scope, limits and actions incl. pcap/macro/workflow', async () => {
     let list: Trigger[] = [
       { ...emptyTrigger(), id: 'trg_1', name: 'kernel panic', builtin: true, condition: { type: 'regex', pattern: 'panic', case_insensitive: true }, stats: { matches: 2, fired: 1, suppressed: 0, action_errors: 0, last_fired: T0 } },
-      { ...emptyTrigger(), id: 'trg_2', name: 'link', condition: { type: 'literal', pattern: 'link down' }, actions: [{ type: 'create_event' }, { type: 'ntfy', params: { target: 'ntg_phone' } }] },
+      { ...emptyTrigger(), id: 'trg_2', name: 'link', condition: { type: 'literal', pattern: 'link down' }, actions: [{ type: 'create_event' }, { type: 'ntfy', params: { target: 'ntg_phone' } }], stats: { matches: 0, fired: 0, suppressed: 0, action_errors: 0, last_fired: '0001-01-01T00:00:00Z' } },
     ];
     be.on('GET', '/triggers', () => ({ items: list }));
     be.on('GET', '/notifications/targets', () => ({ items: TARGETS }));
@@ -94,6 +94,9 @@ describe('triggers tab', () => {
     be.on('PUT', '/triggers/trg_1', (b) => ({ ...list[0]!, ...(b as object) }));
     withDialogs(<TriggersTab />);
     await screen.findByText('kernel panic');
+    // never-fired triggers (Go zero time) read "never", not 0001-01-01
+    expect(screen.getByText('never')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('0001-01-01');
     expect(screen.getByText('Create event → ntfy')).toBeTruthy();
     expect(screen.queryByLabelText('Delete kernel panic')).toBeNull();
 

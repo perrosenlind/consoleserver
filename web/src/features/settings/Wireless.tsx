@@ -15,6 +15,7 @@ import { act } from '../policy/lib/http';
 import { EmptyRow, ErrorCallout, SectionHead, StringList, Toggle } from '../policy/lib/ui';
 import { settingsApi, type SecretMeta } from './api';
 import { followPending, PendingChangesBanner, txnChange } from './pending';
+import { AP_SECURITY, AP_SECURITY_LABEL, apIdFor, durationSeconds, FALLBACK_LIMITS, type FallbackConfig, type RoamingSecret } from './wifiWire';
 import {
   EDITABLE_SECURITY,
   SECURITY_LABEL,
@@ -158,7 +159,7 @@ export function NetworkEditor({
           <label class="field">
             <span>Interface</span>
             <select value={p.interface} aria-label="Interface" onChange={(e) => up({ interface: e.currentTarget.value })}>
-              <option value="">— choose —</option>
+              <option value="">{existing?.any_interface ? 'any Wi-Fi device' : '— choose —'}</option>
               {ifaces
                 .filter((i) => i.capabilities?.sta !== false)
                 .map((i) => (
@@ -295,8 +296,11 @@ function ImportBox({ iface, onDone }: { iface: string; onDone: () => void }) {
             const r = await attempt(() => wifiApi.bulk(good.map((g) => g.input!)), 'Import networks');
             setText('');
             if (!r) return;
-            const errs = r.errors ?? [];
-            toast(`Imported ${r.created ?? r.profiles?.length ?? good.length - errs.length} network(s)${errs.length ? `, ${errs.length} rejected` : ''}`, errs.length ? 'warning' : 'success');
+            const errs = r.errors;
+            toast(
+              `Imported ${r.created} network(s)${errs.length ? `, ${errs.length} rejected: ${errs.slice(0, 3).map((e) => `${e.name || `#${e.index + 1}`} (${e.error})`).join('; ')}${errs.length > 3 ? '…' : ''}` : ''}`,
+              errs.length ? 'warning' : 'success',
+            );
             onDone();
           }}
         >
@@ -307,8 +311,8 @@ function ImportBox({ iface, onDone }: { iface: string; onDone: () => void }) {
   );
 }
 
-export function downloadText(name: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+export function downloadText(name: string, text: string, type = 'text/csv'): void {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement('a');
   a.href = url;
   a.download = name;
@@ -336,7 +340,7 @@ export function WirelessTab() {
   for (const s of scan.data) if (!bestSignal.has(s.ssid) || s.signal > bestSignal.get(s.ssid)!) bestSignal.set(s.ssid, s.signal);
   const winners = wouldConnect(ordered, inRange);
   const mgmtIface = status.data.management_interface ?? profiles.data.find((p) => p.is_management)?.interface;
-  const lastSeen = roaming.data?.status?.last_seen ?? {};
+  const lastSeen = new Map((roaming.data?.candidates ?? []).filter((c) => c.last_seen).map((c) => [c.id, c.last_seen!]));
   const defaultIface = ifaces.data.find((i) => i.capabilities?.sta !== false)?.name ?? '';
   const reloadAll = async () => {
     await Promise.all([profiles.reload(), status.reload(), roaming.reload()]);
@@ -401,7 +405,18 @@ export function WirelessTab() {
             Import…
           </button>
           <button class="btn btn-sm" disabled={profiles.data.length === 0} onClick={() => downloadText('wifi-networks.csv', exportProfiles(profiles.data))}>
-            <Icon name="download" /> Export
+            <Icon name="download" /> Export CSV
+          </button>
+          <button
+            class="btn btn-sm"
+            disabled={profiles.data.every((p) => p.csd_managed === false)}
+            title="csd-managed networks as importable JSON (no passphrases)"
+            onClick={async () => {
+              const ex = await attempt(() => wifiApi.exportProfiles(), 'Export networks');
+              if (ex) downloadText('wifi-networks.json', JSON.stringify(ex, null, 2) + '\n', 'application/json');
+            }}
+          >
+            <Icon name="download" /> Export JSON
           </button>
           <button class="btn btn-sm btn-primary" onClick={() => setEditing({ init: emptyNetwork(defaultIface) })}>
             <Icon name="plus" /> Add network
@@ -426,7 +441,7 @@ export function WirelessTab() {
           <tbody>
             {ordered.map((p, i) => {
               const here = inRange.has(p.ssid);
-              const seen = lastSeen[p.ssid];
+              const seen = lastSeen.get(p.id);
               const wins = winners.get(p.interface) === p.id;
               const ro = p.csd_managed === false || isEnterprise(p.security);
               return (
@@ -468,7 +483,10 @@ export function WirelessTab() {
                     {SECURITY_LABEL[p.security] ?? p.security}
                     {needsPassphrase(p.security) && <div class="muted">{p.has_passphrase ? 'passphrase stored' : <span class="err">no passphrase</span>}</div>}
                   </td>
-                  <td class="mono small">{p.interface}</td>
+                  <td class="mono small" title={p.any_interface ? 'Not bound to a device: any Wi-Fi device may use it' : undefined}>
+                    {p.interface || <span class="muted">any</span>}
+                    {p.any_interface && p.interface && <span class="muted"> (any)</span>}
+                  </td>
                   <td>{here ? <Bars signal={bestSignal.get(p.ssid)} /> : <span class="muted small">no</span>}</td>
                   <td class="small" title={seen ? formatDateTime(seen, tz) : undefined}>
                     {seen ? relativeTime(seen) : '—'}
@@ -490,7 +508,7 @@ export function WirelessTab() {
                     <Toggle checked={p.autoconnect} disabled={ro} label={`Autoconnect ${p.ssid}`} onChange={(v) => toggleAuto(p, v)} />
                   </td>
                   <td class="actions nowrap">
-                    {p.csd_managed === false && (
+                    {p.csd_managed === false && !profiles.data.some((o) => o.csd_managed && o.ssid === p.ssid) && (
                       <button class="btn btn-xs btn-primary" aria-label={`Adopt ${p.ssid}`} title="Managed outside csd (netplan / NetworkManager): read-only until adopted" onClick={() => adopt(p)}>
                         Adopt
                       </button>
@@ -600,7 +618,7 @@ export function WirelessTab() {
 
       <RadiosCard ifaces={ifaces.data} status={status.data} mgmtIface={mgmtIface} />
       <ApProfilesCard aps={aps.data} ifaces={ifaces.data} secrets={secrets.data} mgmtIface={mgmtIface} reload={aps.reload} />
-      {roaming.data && <FallbackCard cfg={roaming.data} aps={aps.data} ifaces={ifaces.data} reload={roaming.reload} />}
+      {roaming.data && <FallbackCard key={JSON.stringify(roaming.data.config)} cfg={roaming.data} aps={aps.data} ifaces={ifaces.data} secrets={secrets.data} reload={roaming.reload} />}
     </div>
   );
 }
@@ -650,7 +668,11 @@ export function RadiosCard({ ifaces, status, mgmtIface }: { ifaces: WifiInterfac
 }
 
 export function emptyAp(iface: string): ApProfileInput {
-  return { name: '', interface: iface, ssid: '', security: 'wpa2-psk', channel: 6, band: '2.4GHz', hidden: false, address_cidr: '192.0.2.1/24' };
+  return { name: '', interface: iface, ssid: '', security: 'wpa2-psk', channel: 6, hidden: false, country: '' };
+}
+
+export function apInput(a: ApProfile): ApProfileInput {
+  return { name: a.name, interface: a.interface, ssid: a.ssid, security: a.security, channel: a.channel, hidden: a.hidden, country: a.country ?? '', persistent: a.persistent, passphrase_ref: a.passphrase_ref };
 }
 
 function ApEditor({ initial, existing, ifaces, secrets, onSave, onCancel }: { initial: ApProfileInput; existing?: ApProfile; ifaces: WifiInterface[]; secrets: SecretMeta[]; onSave: (p: ApProfileInput) => Promise<boolean>; onCancel: () => void }) {
@@ -672,8 +694,8 @@ function ApEditor({ initial, existing, ifaces, secrets, onSave, onCancel }: { in
     >
       <div class="form-grid">
         <label class="field">
-          <span>Profile name</span>
-          <input value={p.name} aria-label="AP name" onInput={(e) => up({ name: e.currentTarget.value })} />
+          <span>Profile name{existing ? ' (id)' : ''}</span>
+          <input value={p.name} aria-label="AP name" readOnly={!!existing} onInput={(e) => up({ name: e.currentTarget.value })} />
         </label>
         <label class="field">
           <span>Radio</span>
@@ -693,14 +715,14 @@ function ApEditor({ initial, existing, ifaces, secrets, onSave, onCancel }: { in
         <label class="field">
           <span>Security</span>
           <select value={p.security} aria-label="AP security" onChange={(e) => up({ security: e.currentTarget.value })}>
-            {EDITABLE_SECURITY.map((s) => (
-              <option value={s}>{SECURITY_LABEL[s]}</option>
+            {AP_SECURITY.map((s) => (
+              <option value={s}>{AP_SECURITY_LABEL[s]}</option>
             ))}
           </select>
         </label>
         {needsPassphrase(p.security) && (
           <label class="field">
-            <span>Passphrase (write-only){existing?.has_passphrase ? ' — leave empty to keep the stored one' : ''}</span>
+            <span>Passphrase (write-only){existing ? ' — leave empty to keep the stored one' : ''}</span>
             <input type="password" autoComplete="new-password" value={pass} aria-label="AP passphrase" onInput={(e) => setPass(e.currentTarget.value)} />
           </label>
         )}
@@ -722,8 +744,8 @@ function ApEditor({ initial, existing, ifaces, secrets, onSave, onCancel }: { in
           <input type="number" value={p.channel ?? ''} aria-label="AP channel" onInput={(e) => up({ channel: Number(e.currentTarget.value) || undefined })} />
         </label>
         <label class="field">
-          <span>AP address</span>
-          <input class="mono" value={p.address_cidr ?? ''} aria-label="AP address" onInput={(e) => up({ address_cidr: e.currentTarget.value })} />
+          <span>Country (regulatory domain)</span>
+          <input class="mono" maxLength={2} placeholder="SE" value={p.country ?? ''} aria-label="AP country" onInput={(e) => up({ country: e.currentTarget.value.toUpperCase() })} />
         </label>
       </div>
       {err && <div class="field-error">{err}</div>}
@@ -754,7 +776,9 @@ export function ApProfilesCard({ aps, ifaces, secrets, mgmtIface, reload }: { ap
   const save = async (p: ApProfileInput) => {
     const id = editing?.id;
     const ex = id ? aps.find((a) => a.id === id) : undefined;
-    const ok = await guarded(`Save AP ${p.name}`, !!ex?.active && ex.interface === mgmtIface, () => (id ? wifiApi.updateAp(id, p) : wifiApi.createAp(p)));
+    // No POST: a new profile is a PUT under a fresh id derived from its name (never overwriting an existing one).
+    const newId = id ?? apIdFor(p.name, aps.map((a) => a.id));
+    const ok = await guarded(`Save AP ${p.name}`, !!ex?.active && ex.interface === mgmtIface, () => (id ? wifiApi.updateAp(id, p) : wifiApi.createAp(newId, p)));
     if (ok) {
       setEditing(null);
       await reload();
@@ -795,8 +819,8 @@ export function ApProfilesCard({ aps, ifaces, secrets, mgmtIface, reload }: { ap
               <td class="mono small">{a.interface}</td>
               <td>{a.ssid}</td>
               <td class="small">
-                {SECURITY_LABEL[a.security] ?? a.security}
-                {needsPassphrase(a.security) && <div class="muted">{a.has_passphrase ? 'passphrase stored' : 'no passphrase'}</div>}
+                {AP_SECURITY_LABEL[a.security] ?? SECURITY_LABEL[a.security] ?? a.security}
+                {a.has_passphrase !== undefined && <div class="muted">{a.has_passphrase ? 'passphrase stored' : 'no passphrase'}</div>}
               </td>
               <td>{a.active ? <span class="state state-active">active</span> : <span class="muted">off</span>}</td>
               <td class="actions nowrap">
@@ -813,8 +837,7 @@ export function ApProfilesCard({ aps, ifaces, secrets, mgmtIface, reload }: { ap
                   class="icon-btn"
                   aria-label={`Edit AP ${a.name}`}
                   onClick={() => {
-                    const { id: _i, active: _a, has_passphrase: _h, ...rest } = a;
-                    setEditing({ id: a.id, init: rest });
+                    setEditing({ id: a.id, init: apInput(a) });
                   }}
                 >
                   <Icon name="edit" />
@@ -832,18 +855,57 @@ export function ApProfilesCard({ aps, ifaces, secrets, mgmtIface, reload }: { ap
   );
 }
 
-export function FallbackCard({ cfg, aps, ifaces, reload }: { cfg: RoamingConfig; aps: ApProfile[]; ifaces: WifiInterface[]; reload: () => Promise<void> }) {
-  const initial = { ...cfg.fallback, serve_ui: roamingServeUi(cfg) };
+const PHASE_LABEL: Record<string, string> = {
+  disabled: 'disabled',
+  client: 'client mode',
+  ap: 'fallback AP running',
+  probe: 'probing known networks',
+  suspended: 'suspended (change pending)',
+};
+
+/** Seconds input bound to a Go duration field. */
+function DurationField({ label, aria, value, def, onChange }: { label: string; aria: string; value?: string; def: number; onChange: (v: string) => void }) {
+  const n = durationSeconds(value);
+  return (
+    <label class="field">
+      <span>{label}</span>
+      <input type="number" min={1} value={Number.isFinite(n) ? n : def} aria-label={aria} onInput={(e) => onChange(`${Math.round(Number(e.currentTarget.value) || 0)}s`)} />
+    </label>
+  );
+}
+
+export function fallbackDefaults(f: FallbackConfig): FallbackConfig {
+  return {
+    ...f,
+    after: f.after ?? `${FALLBACK_LIMITS.after.def}s`,
+    retry_interval: f.retry_interval ?? `${FALLBACK_LIMITS.retry_interval.def}s`,
+    client_window: f.client_window ?? `${FALLBACK_LIMITS.client_window.def}s`,
+  };
+}
+
+export function FallbackCard({ cfg, aps, ifaces, secrets = [], reload }: { cfg: RoamingConfig; aps: ApProfile[]; ifaces: WifiInterface[]; secrets?: SecretMeta[]; reload: () => Promise<void> }) {
+  const initial: FallbackConfig = fallbackDefaults({ ...cfg.config.fallback, serve_ui: roamingServeUi(cfg) });
   const [f, setF] = useState(initial);
-  const up = (x: Partial<RoamingConfig['fallback']>) => setF((c) => ({ ...c, ...x }));
-  const ap = aps.find((a) => a.id === f.ap_profile_id);
-  const radio = ap ? ifaces.find((i) => i.name === ap.interface) : undefined;
-  const err = validateRoaming({ fallback: f }, aps);
-  const st = cfg.status;
-  const dirty = JSON.stringify(f) !== JSON.stringify(initial);
+  const [pass, setPass] = useState('');
+  const [ref, setRef] = useState('');
+  const up = (x: Partial<FallbackConfig>) => setF((c) => ({ ...c, ...x }));
+  const ap = aps.find((a) => a.id === f.ap_profile);
+  const radio = f.interface ? ifaces.find((i) => i.name === f.interface) : ap ? ifaces.find((i) => i.name === ap.interface) : undefined;
+  const err = validateRoaming(f, aps) ?? (pass && (pass.length < 8 || pass.length > 63) ? 'AP passphrase must be 8–63 characters' : null);
+  const dirty = JSON.stringify(f) !== JSON.stringify(initial) || !!pass || !!ref;
+  const secretKnown = cfg.has_ap_passphrase === true || ap?.has_passphrase === true || !!pass || !!ref;
+  const phase = cfg.phase ? (PHASE_LABEL[cfg.phase] ?? cfg.phase) : undefined;
+  const sub = [
+    phase && `now: ${phase}`,
+    cfg.fallback_active && cfg.fallback_address && `AP at ${cfg.fallback_address}${cfg.fallback_interface ? ` on ${cfg.fallback_interface}` : ''}`,
+    cfg.would_win && `next: ${cfg.candidates?.find((c) => c.id === cfg.would_win)?.ssid ?? cfg.would_win}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   return (
     <section class="card" aria-label="Fallback access point">
-      <SectionHead title="Fallback access point" sub={st?.state ? `now: ${st.state === 'client' ? 'connected as client' : st.state === 'fallback_ap' ? 'fallback AP running' : 'searching'}${st.candidate ? ` · candidate ${st.candidate}` : ''}` : undefined} />
+      <SectionHead title="Fallback access point" sub={sub || undefined} />
+      {cfg.last_error && <div class="callout callout-warn small">Last error: {cfg.last_error}</div>}
       <label class="check">
         <Toggle checked={f.enabled} label="Enable fallback access point" onChange={(enabled) => up({ enabled })} /> If no known network connects, start an access point so the device stays reachable (off by default)
       </label>
@@ -851,25 +913,53 @@ export function FallbackCard({ cfg, aps, ifaces, reload }: { cfg: RoamingConfig;
         <>
           <div class="pa-row">
             <label class="field">
-              <span>AP profile (must have a passphrase)</span>
-              <select value={f.ap_profile_id ?? ''} aria-label="Fallback AP profile" onChange={(e) => up({ ap_profile_id: e.currentTarget.value || undefined })}>
+              <span>Client radio</span>
+              <select value={f.interface ?? ''} aria-label="Fallback interface" onChange={(e) => up({ interface: e.currentTarget.value || undefined })}>
+                <option value="">— choose —</option>
+                {ifaces.map((i) => (
+                  <option value={i.name}>{i.name}</option>
+                ))}
+              </select>
+            </label>
+            <label class="field">
+              <span>AP profile (WPA2/WPA3)</span>
+              <select value={f.ap_profile ?? ''} aria-label="Fallback AP profile" onChange={(e) => up({ ap_profile: e.currentTarget.value || undefined })}>
                 <option value="">— choose —</option>
                 {aps.map((a) => (
-                  <option value={a.id} disabled={!needsPassphrase(a.security) || !a.has_passphrase}>
-                    {a.name} ({a.ssid}){!a.has_passphrase ? ' — no passphrase' : ''}
+                  <option value={a.id} disabled={!needsPassphrase(a.security) && a.security !== 'wpa2-wpa3'}>
+                    {a.name} ({a.ssid})
                   </option>
                 ))}
               </select>
             </label>
             <label class="field">
-              <span>Start after (s) without a client connection</span>
-              <input type="number" min={30} value={f.timeout_s} aria-label="Fallback timeout" onInput={(e) => up({ timeout_s: Number(e.currentTarget.value) })} />
-            </label>
-            <label class="field">
-              <span>Retry known networks every (s)</span>
-              <input type="number" min={30} value={f.retry_interval_s} aria-label="Retry interval" onInput={(e) => up({ retry_interval_s: Number(e.currentTarget.value) })} />
+              <span>AP address (gateway)</span>
+              <input class="mono" placeholder="192.0.2.1/24" value={f.address ?? ''} aria-label="Fallback AP address" onInput={(e) => up({ address: e.currentTarget.value.trim() || undefined })} />
             </label>
           </div>
+          <div class="pa-row">
+            <DurationField label="Start after (s) without a client connection" aria="Fallback timeout" value={f.after} def={FALLBACK_LIMITS.after.def} onChange={(after) => up({ after })} />
+            <DurationField label="Retry known networks every (s)" aria="Retry interval" value={f.retry_interval} def={FALLBACK_LIMITS.retry_interval.def} onChange={(retry_interval) => up({ retry_interval })} />
+            <DurationField label="Client probe window (s)" aria="Client window" value={f.client_window} def={FALLBACK_LIMITS.client_window.def} onChange={(client_window) => up({ client_window })} />
+          </div>
+          <div class="pa-row">
+            <label class="field">
+              <span>AP passphrase (write-only){cfg.has_ap_passphrase ? ' — leave empty to keep the stored one' : ''}</span>
+              <input type="password" autoComplete="new-password" value={pass} aria-label="Fallback AP passphrase" onInput={(e) => setPass(e.currentTarget.value)} />
+            </label>
+            <label class="field">
+              <span>…or vault secret</span>
+              <select value={ref} aria-label="Fallback AP passphrase secret" onChange={(e) => setRef(e.currentTarget.value)}>
+                <option value="">—</option>
+                {secrets
+                  .filter((s) => s.kind === 'wifi_psk')
+                  .map((s) => (
+                    <option value={s.id}>{s.name}</option>
+                  ))}
+              </select>
+            </label>
+          </div>
+          {!secretKnown && <p class="pa-help warn-text">No AP passphrase is known yet. The server uses the AP profile's vault secret if it has one; otherwise enter one here.</p>}
           {radio && (
             <p class="pa-help">
               Radio <span class="mono">{radio.name}</span>:{' '}
@@ -896,7 +986,9 @@ export function FallbackCard({ cfg, aps, ifaces, reload }: { cfg: RoamingConfig;
           class="btn btn-primary"
           disabled={!!err || !dirty}
           onClick={async () => {
-            const r = await act(attempt, () => wifiApi.putRoaming({ fallback: f }), 'Save fallback AP');
+            const secret: RoamingSecret = pass ? { ap_passphrase: pass } : ref ? { ap_passphrase_ref: ref } : {};
+            const r = await act(attempt, () => wifiApi.putRoaming(f, secret), 'Save fallback AP');
+            setPass('');
             if (r !== undefined) {
               toast('Fallback access point saved', 'success');
               await reload();

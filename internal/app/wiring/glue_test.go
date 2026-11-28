@@ -274,3 +274,95 @@ func TestFallbackUIAndReplace(t *testing.T) {
 		t.Fatal(id1, id2, err)
 	}
 }
+
+func TestStackHealth(t *testing.T) {
+	d := openDB(t)
+	fb := &fakeBroker{FakeBroker: apitest.NewFakeBroker()}
+	if err := stackHealth(fb, d)(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fb.healthErr = contracts.Errf(contracts.ErrUnavailable, "down")
+	if err := stackHealth(fb, d)(context.Background()); err == nil {
+		t.Fatal("broker down must fail the gate")
+	}
+}
+
+func TestWaitApprovalForBrokerID(t *testing.T) {
+	a, _, _ := build(t)
+	st := a.Services.Risk.Approvals()
+	old := mirrorPoll
+	mirrorPoll = 5 * time.Millisecond
+	defer func() { mirrorPoll = old }()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res := make(chan contracts.ApprovalState, 1)
+	g := brokerAwareGate{inner: nil, st: st}
+	go func() {
+		s, _ := g.WaitApproval(ctx, "b-9") // broker id; mirror not created yet
+		res <- s
+	}()
+	time.Sleep(20 * time.Millisecond)
+	m, err := st.Create(ctx, contracts.Approval{Source: contracts.SourceMacro, Action: "send", RuleID: "r",
+		Context: map[string]any{ctxBrokerApproval: "b-9"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Approve(ctx, m.ID, "anonymous@WEB"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case s := <-res:
+		if s != contracts.ApprovalApproved {
+			t.Fatal(s)
+		}
+	case <-ctx.Done():
+		t.Fatal("waiter never saw the mirrored decision")
+	}
+	// already decided mirror returns at once; app ids wait directly
+	if s, err := waitApproval(ctx, st, "b-9"); err != nil || s != contracts.ApprovalApproved {
+		t.Fatal(s, err)
+	}
+	if s, err := (approvalWaiter{st}).WaitApproval(ctx, m.ID); err != nil || s != contracts.ApprovalApproved {
+		t.Fatal(s, err)
+	}
+	short, c2 := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer c2()
+	if _, err := waitApproval(short, st, "never"); err == nil {
+		t.Fatal("unknown id must end with ctx")
+	}
+}
+
+type flakyReload struct {
+	*fakeBroker
+	fails int
+}
+
+func (f *flakyReload) ReloadPolicy(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reloads++
+	if f.reloads <= f.fails {
+		return contracts.Errf(contracts.ErrUnavailable, "broker starting")
+	}
+	return nil
+}
+
+func TestReloadWhenReachable(t *testing.T) {
+	old := reloadBackoff
+	reloadBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	defer func() { reloadBackoff = old }()
+	f := &flakyReload{fakeBroker: &fakeBroker{FakeBroker: apitest.NewFakeBroker()}, fails: 2}
+	reloadWhenReachable(context.Background(), f, quiet())
+	if f.reloads != 3 {
+		t.Fatal(f.reloads)
+	}
+	f2 := &flakyReload{fakeBroker: &fakeBroker{FakeBroker: apitest.NewFakeBroker()}, fails: 99}
+	reloadWhenReachable(context.Background(), f2, quiet())
+	if f2.reloads != 3 {
+		t.Fatal("gave up after the backoff list", f2.reloads)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	reloadBackoff = []time.Duration{time.Hour}
+	reloadWhenReachable(ctx, &flakyReload{fakeBroker: &fakeBroker{FakeBroker: apitest.NewFakeBroker()}, fails: 99}, quiet())
+}

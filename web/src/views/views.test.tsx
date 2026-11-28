@@ -446,9 +446,8 @@ describe('workspaces view', () => {
 
 describe('placeholders & registry', () => {
   it('renders later-milestone placeholders and settings', () => {
-    const v = viewById('captures')!;
-    render(<Placeholder view={v} />);
-    expect(screen.getByText(/Coming in a later milestone \(M4\)/)).toBeTruthy();
+    render(<Placeholder view={{ id: 'y', label: 'Y', icon: 'info', section: 'later', milestone: 'M9' }} />);
+    expect(screen.getByText(/Coming in a later milestone \(M9\)/)).toBeTruthy();
     cleanup();
     render(<Placeholder view={{ id: 'x', label: 'X', icon: 'info', section: 'later' }} />);
     expect(screen.getByText('Coming in a later milestone')).toBeTruthy();
@@ -458,7 +457,13 @@ describe('placeholders & registry', () => {
     expect(settingsOpen.value).toBe(true);
     settingsOpen.value = false;
     expect(viewById('nope')).toBeUndefined();
-    expect(VIEWS.filter((x) => x.milestone).map((x) => x.id)).toEqual(['captures']);
+    expect(VIEWS.filter((x) => x.milestone).map((x) => x.id)).toEqual([]);
+    // Captures live on the Network page, Health on Operations (one health page)
+    expect(viewById('captures')!.id).toBe('network');
+    expect(VIEW_PROPS['captures']).toEqual({ tab: 'captures' });
+    expect(viewById('health')!.id).toBe('ops');
+    expect(VIEW_PROPS['health']).toEqual({ tab: 'health' });
+    expect(VIEWS.some((x) => x.section === 'later' || x.id === 'health' || x.id === 'captures')).toBe(false);
     expect(VIEWS.filter((x) => x.feature).map((x) => x.feature).sort()).toEqual([...FEATURE_NAMES].sort());
     expect(viewById('macros')!.id).toBe('workflows');
     expect(VIEW_PROPS['macros']).toEqual({ initialTab: 'macros' });

@@ -4,7 +4,7 @@ import { effectiveTimeZone } from '../../state/settings';
 import { attempt, toast } from '../../state/toasts';
 import { confirmDialog } from '../../ui/dialogs';
 import { Icon } from '../../ui/Icon';
-import { formatDateTime, parseGoDuration } from '../../util/format';
+import { formatDateTime, isZeroTime, parseGoDuration } from '../../util/format';
 import {
   createTrigger,
   deleteTrigger,
@@ -531,7 +531,7 @@ export function TriggersTab() {
                 </td>
                 <td class="small">{t.actions.map((a) => actionLabel(a.type)).join(' → ')}</td>
                 <td class="num">{t.stats?.fired ?? 0}</td>
-                <td class="small nowrap">{t.stats?.last_fired ? formatDateTime(t.stats.last_fired, tz) : '—'}</td>
+                <td class="small nowrap">{isZeroTime(t.stats?.last_fired) ? <span class="muted">never</span> : formatDateTime(t.stats!.last_fired, tz)}</td>
                 <td class="actions">
                   <button class="icon-btn" aria-label={`Edit ${t.name}`} onClick={() => setEditing({ id: t.id, init: toTriggerInput(t) })}>
                     <Icon name="edit" />

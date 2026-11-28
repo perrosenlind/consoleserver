@@ -313,8 +313,9 @@ export class ApiClient {
   forceTakeoverLock(id: string, ttl?: GoDuration) {
     return this.post<Lease>(`/sessions/${enc(id)}/config-lock/force-takeover`, ttl ? { ttl } : {});
   }
+  /** Returns the updated session (with `settings`) when the server sends it. */
   applySettings(id: string, s: SerialSettings) {
-    return this.put<void>(`/sessions/${enc(id)}/settings`, s);
+    return this.put<Session | undefined>(`/sessions/${enc(id)}/settings`, s);
   }
   setLines(id: string, lines: Pick<ModemLines, 'dtr' | 'rts'>) {
     return this.put<void>(`/sessions/${enc(id)}/lines`, { dtr: lines.dtr, rts: lines.rts });
@@ -322,8 +323,9 @@ export class ApiClient {
   sendBreak(id: string, duration: GoDuration = '250ms') {
     return this.post<void>(`/sessions/${enc(id)}/break`, { duration });
   }
+  /** Returns the session as the server sees it afterwards (logging may be forced on). */
   setLogging(id: string, enabled: boolean) {
-    return this.put<void>(`/sessions/${enc(id)}/logging`, { enabled });
+    return this.put<Session | undefined>(`/sessions/${enc(id)}/logging`, { enabled });
   }
   listBookmarks(id: string) {
     return this.listAll<Bookmark>(`/sessions/${enc(id)}/bookmarks`);

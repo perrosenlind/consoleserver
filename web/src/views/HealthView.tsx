@@ -54,39 +54,7 @@ export function HealthView() {
         </button>
       </header>
       {err && <div class="callout callout-err">Health endpoint unreachable: {err}</div>}
-      {info && (
-        <section class="card kv">
-          <div>
-            <span class="muted">Host</span> <span class="mono">{info.hostname}</span>
-          </div>
-          <div>
-            <span class="muted">Version</span> <span class="mono">{info.version}</span>
-          </div>
-          <div>
-            <span class="muted">Platform</span>{' '}
-            <span class="mono">
-              {info.platform}
-              {info.arch && !info.platform.includes(info.arch) ? ` (${info.arch})` : ''}
-            </span>
-          </div>
-          {info.started_at && (
-            <div>
-              <span class="muted">Started</span> <span class="mono">{formatDateTime(info.started_at, effectiveTimeZone())}</span>
-            </div>
-          )}
-          <div>
-            <span class="muted">Uptime</span> <span class="mono">{formatDuration(systemUptimeMs(info))}</span>
-          </div>
-          {info.timezone && (
-            <div>
-              <span class="muted">Timezone</span> <span class="mono">{info.timezone}</span>
-            </div>
-          )}
-          <div>
-            <span class="muted">API</span> <span>{backendOnline.value === false ? 'offline' : 'online'}</span>
-          </div>
-        </section>
-      )}
+      <SystemInfoCard />
       <div class="cards">
         {components.map((c) => (
           <section class="card" key={c.component}>
@@ -114,5 +82,44 @@ export function HealthView() {
       </div>
       <p class="muted small">CPU/RAM/temperature/storage and Pi power flags dashboard arrives with the system service (§76).</p>
     </div>
+  );
+}
+
+/** Host / version / platform / uptime from GET /system/info (also shown on Operations → Health). */
+export function SystemInfoCard() {
+  const info = systemInfo.value;
+  if (!info) return null;
+  return (
+    <section class="card kv">
+      <div>
+        <span class="muted">Host</span> <span class="mono">{info.hostname}</span>
+      </div>
+      <div>
+        <span class="muted">Version</span> <span class="mono">{info.version}</span>
+      </div>
+      <div>
+        <span class="muted">Platform</span>{' '}
+        <span class="mono">
+          {info.platform}
+          {info.arch && !info.platform.includes(info.arch) ? ` (${info.arch})` : ''}
+        </span>
+      </div>
+      {info.started_at && (
+        <div>
+          <span class="muted">Started</span> <span class="mono">{formatDateTime(info.started_at, effectiveTimeZone())}</span>
+        </div>
+      )}
+      <div>
+        <span class="muted">Uptime</span> <span class="mono">{formatDuration(systemUptimeMs(info))}</span>
+      </div>
+      {info.timezone && (
+        <div>
+          <span class="muted">Timezone</span> <span class="mono">{info.timezone}</span>
+        </div>
+      )}
+      <div>
+        <span class="muted">API</span> <span>{backendOnline.value === false ? 'offline' : 'online'}</span>
+      </div>
+    </section>
   );
 }

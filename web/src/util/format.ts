@@ -49,17 +49,25 @@ export function formatFrameTs(ns: number, tz?: TimeZoneSetting, ms = true): stri
 }
 
 /** RFC3339 or Date -> "YYYY-MM-DD HH:MM:SS[.mmm]". */
+/** Absent, unparseable or Go's zero time.Time ("0001-01-01T00:00:00Z"). */
+export function isZeroTime(v: string | Date | undefined | null): boolean {
+  if (!v) return true;
+  const d = typeof v === 'string' ? new Date(v) : v;
+  const t = d.getTime();
+  return Number.isNaN(t) || d.getUTCFullYear() <= 1;
+}
+
 export function formatDateTime(v: string | Date | undefined | null, tz?: TimeZoneSetting, ms = false): string {
   if (!v) return '—';
   const d = typeof v === 'string' ? new Date(v) : v;
-  if (Number.isNaN(d.getTime())) return '—';
+  if (Number.isNaN(d.getTime()) || isZeroTime(d)) return '—';
   return parts(d, resolveTimeZone(tz), true, ms);
 }
 
 export function relativeTime(v: string | Date | undefined | null, now: number = Date.now()): string {
   if (!v) return '—';
   const t = (typeof v === 'string' ? new Date(v) : v).getTime();
-  if (Number.isNaN(t)) return '—';
+  if (Number.isNaN(t) || isZeroTime(v)) return '—';
   const s = Math.round((now - t) / 1000);
   const fut = s < 0;
   const a = Math.abs(s);

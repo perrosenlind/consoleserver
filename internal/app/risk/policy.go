@@ -174,7 +174,7 @@ type PreAuthorization struct {
 	// Window, if set, must be open.
 	Window string `json:"window,omitempty"`
 	// NotAfter, if non-zero, ends the pre-authorization.
-	NotAfter time.Time `json:"not_after,omitempty"`
+	NotAfter time.Time `json:"not_after,omitzero"`
 	// OverrideBlock also turns block decisions into allow.
 	OverrideBlock bool `json:"override_block,omitempty"`
 }

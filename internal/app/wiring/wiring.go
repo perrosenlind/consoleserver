@@ -56,6 +56,8 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/app/timeline"
 	"github.com/perrosenlind/consoleserver/internal/app/transfer"
 	"github.com/perrosenlind/consoleserver/internal/app/trigger"
+	"github.com/perrosenlind/consoleserver/internal/app/update"
+	"github.com/perrosenlind/consoleserver/internal/app/updatewire"
 	"github.com/perrosenlind/consoleserver/internal/app/vendor"
 	"github.com/perrosenlind/consoleserver/internal/app/vendorapi"
 	"github.com/perrosenlind/consoleserver/internal/app/webui"
@@ -101,6 +103,10 @@ type Options struct {
 	MCPNetworkConfig   bool
 	// ScriptUser runs scripts as this unprivileged user (needs root).
 	ScriptUser string
+	// AgentURL + AgentHTTP (mTLS client, app identity) let the update
+	// service call the agent's update API; empty disables core/OS updates.
+	AgentURL  string
+	AgentHTTP *http.Client
 }
 
 // App is the assembled application.
@@ -150,6 +156,7 @@ type Services struct {
 	Timeline  *timeline.Timeline
 	Inventory *inventory.Service
 	Logs      *logsapi.Service
+	Updates   *update.Service
 	Health    *health.Monitor
 }
 
@@ -283,6 +290,9 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		return nil, fmt.Errorf("risk: %w", err)
 	}
 	a.onRun(func(ctx context.Context) { s.Risk.Run(ctx) })
+	// The app materializes vendor/plugin rules into the policy tables at
+	// start; tell the broker once it is reachable.
+	a.onRun(func(ctx context.Context) { reloadWhenReachable(ctx, o.Broker, log) })
 	a.onClose(func(context.Context) error { s.Risk.Close(); return nil })
 	approvals := s.Risk.Approvals()
 	if ba, ok := o.Broker.(BrokerApprovals); ok {
@@ -340,7 +350,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	wcfg := workflow.Config{Broker: o.Broker, Store: s.FlowStore.Runs, Events: sink, Devices: devs,
 		Macros: s.FlowStore.Macros, Scripts: scriptRunner{s.Scripts}, Transfers: transferRunner{s.Transfers},
 		Configs: configManager{svc: s.Config, read: s.Files.ReadText}, Notifier: workflowNotifier{s.Notify},
-		Approvals: riskapi.NewWorkflowApprovals(s.Risk), Definitions: s.FlowStore.Workflows,
+		Approvals: brokerAwareGate{inner: riskapi.NewWorkflowApprovals(s.Risk), st: approvals}, Definitions: s.FlowStore.Workflows,
 		Risk: riskapi.NewWorkflowRisk(s.Risk), Logger: log, MaxConcurrentRuns: defWorkflows}
 	if cons := consumer("workflow"); cons != nil {
 		wcfg.Secrets = adminapi.NewWorkflowSecrets(cons, mgr)
@@ -441,7 +451,14 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	}
 
 	// ---- backup, diagnostics ---------------------------------------------
-	reg, err := newBackupRegistry(o.DB)
+	reg, err := newBackupRegistry(o.DB, func(ctx context.Context) {
+		if err := s.Risk.Rebuild(ctx); err != nil {
+			log.Warn("policy rebuild after restore", "err", err)
+		}
+		if err := o.Broker.ReloadPolicy(ctx); err != nil {
+			log.Warn("broker policy reload after restore", "err", err)
+		}
+	})
 	if err != nil {
 		return nil, fmt.Errorf("backup registry: %w", err)
 	}
@@ -520,12 +537,21 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		&events.API{Store: s.Events}, s.Triggers, s.Notify, s.Scripts, s.Timeline, s.Files,
 		diff.NewHandler(s.Files), &transfer.Handler{Jobs: s.Transfers, Services: s.Servers}, s.Storage, s.Config,
 		s.Plugins, admin, s.Risk, s.Vendor, s.Flows, s.Network, s.Settings, s.Inventory, s.Health, ops, s.Logs,
-		// TODO(update agent): mount update.Register(mux) once internal/app/update lands on main.
 	}
+	upd, updRoutes, err := updatewire.NewUpdate(updatewire.UpdateDeps{StateDir: state, AgentURL: o.AgentURL, AgentHTTP: o.AgentHTTP,
+		Backup: s.Backup, Plugins: s.Plugins, Health: stackHealth(o.Broker, o.DB), Events: s.Events,
+		Version: func() string { return o.Version }, Logger: log})
+	if err != nil {
+		return nil, fmt.Errorf("updates: %w", err)
+	}
+	s.Updates = upd
+	a.onRun(upd.Start)
+	routes = append(routes, updRoutes)
 	a.API = api.New(api.Deps{Broker: o.Broker, Logs: liveFirstLogs{b: o.Broker, stored: s.Logs.LogExporter()}, Agent: apiAgent,
 		Adapters: s.Stores.Adapters, Devices: s.Stores.Devices, Groups: s.Stores.Groups, Bookmarks: s.Stores.Bookmarks,
 		Events: s.Stores.Events, Workspaces: s.Stores.Workspaces, Authz: o.Authz, Health: health,
-		Logger: log, Version: o.Version, Timezone: tz, Routes: routes, ExternalEvents: true})
+		Logger: log, Version: o.Version, Timezone: tz, Routes: routes, ExternalEvents: true,
+		StreamingPrefixes: append(slices.Clone(api.DefaultStreamingPrefixes), updatewire.StreamingPrefixes...)})
 
 	// ---- MCP --------------------------------------------------------------
 	a.MCP = mcp.NewServer(mcp.Options{Version: o.Version, Logger: log,

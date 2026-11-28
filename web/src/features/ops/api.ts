@@ -11,6 +11,7 @@
 import { ApiError } from '../../api/client';
 import type { ErrorBody, Page } from '../../api/types';
 import { api } from '../../state/services';
+import { normalizeDashboard, type ServerThresholds } from './healthWire';
 
 const enc = encodeURIComponent;
 
@@ -577,7 +578,10 @@ export interface SystemInfoFull {
 
 export const ops = {
   // health
-  dashboard: () => api().get<HealthDashboard>('/health/dashboard'),
+  /** internal/app/health Dashboard, normalised for the Health tab (see healthWire.ts). */
+  dashboard: async () => normalizeDashboard(await api().get<unknown>('/health/dashboard')),
+  /** PUT the full internal/app/health Thresholds object (merged with what the server sent). */
+  putServerThresholds: (t: ServerThresholds) => api().put<ServerThresholds>('/health/thresholds', t),
   putThresholds: (t: Thresholds) => api().put<Thresholds>('/health/thresholds', t),
 
   // storage

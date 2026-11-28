@@ -234,6 +234,8 @@ export interface Session {
   rows?: number;
   /** Current DTR/RTS modem lines; absent when the broker does not know (yet). */
   lines?: { dtr: boolean; rts: boolean };
+  /** Current (live) serial settings of the port; absent for non-serial sessions or older brokers. */
+  settings?: SerialSettings;
 }
 
 export interface OpenSessionRequest {

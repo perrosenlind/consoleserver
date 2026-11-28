@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -477,7 +478,7 @@ func (s *Service) Status(ctx context.Context) Status {
 	st := Status{Version: s.cfg.Version(), Arch: s.cfg.Arch, Busy: s.busy,
 		ChannelConfigured: s.cfg.Channel != nil && s.cfg.Channel.URL != "", OSPackages: s.cfg.OS != nil}
 	if s.current != nil {
-		c := *s.current
+		c := s.current.clone()
 		st.Job = &c
 	}
 	s.mu.Unlock()
@@ -496,12 +497,12 @@ func (s *Service) Job(id string) (*Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.current != nil && s.current.ID == id {
-		c := *s.current
+		c := s.current.clone()
 		return &c, nil
 	}
 	for i := range s.history {
 		if s.history[i].ID == id {
-			c := s.history[i]
+			c := s.history[i].clone()
 			return &c, nil
 		}
 	}
@@ -514,9 +515,17 @@ func (s *Service) History() []Job {
 	defer s.mu.Unlock()
 	out := make([]Job, len(s.history))
 	for i := range s.history {
-		out[len(out)-1-i] = s.history[i]
+		out[len(out)-1-i] = s.history[i].clone()
 	}
 	return out
+}
+
+// clone copies a job including its target slice, so snapshots handed to
+// HTTP handlers never share memory with the running job.
+func (j Job) clone() Job {
+	j.Targets = slices.Clone(j.Targets)
+	j.Packages = slices.Clone(j.Packages)
+	return j
 }
 
 // begin reserves the single job slot and records a new job.
@@ -647,7 +656,7 @@ func (s *Service) Apply(ctx context.Context, uploadID string, opt ApplyOptions) 
 		return nil, err
 	}
 	j := &Job{Kind: KindApply, Step: "queued", UploadID: u.ID, BundleID: m.BundleID, FromVersion: cur,
-		ToVersion: m.Version, Targets: u.Plan}
+		ToVersion: m.Version, Targets: slices.Clone(u.Plan)}
 	if core != nil {
 		j.ToVersion = core.EffectiveVersion(m)
 	}

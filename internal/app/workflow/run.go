@@ -74,8 +74,8 @@ type Run struct {
 	Steps        map[string]*StepState `json:"steps"`
 	Gotos        int                   `json:"gotos,omitempty"`
 	CreatedAt    time.Time             `json:"created_at"`
-	StartedAt    time.Time             `json:"started_at,omitempty"`
-	FinishedAt   time.Time             `json:"finished_at,omitempty"`
+	StartedAt    time.Time             `json:"started_at,omitzero"`
+	FinishedAt   time.Time             `json:"finished_at,omitzero"`
 	Resumed      int                   `json:"resumed,omitempty"` // times resumed after restart
 }
 
@@ -83,9 +83,9 @@ type Run struct {
 type StepState struct {
 	Status        StepStatus     `json:"status"`
 	Attempt       int            `json:"attempt,omitempty"`
-	StartedAt     time.Time      `json:"started_at,omitempty"`
-	FinishedAt    time.Time      `json:"finished_at,omitempty"`
-	NextAttemptAt time.Time      `json:"next_attempt_at,omitempty"`
+	StartedAt     time.Time      `json:"started_at,omitzero"`
+	FinishedAt    time.Time      `json:"finished_at,omitzero"`
+	NextAttemptAt time.Time      `json:"next_attempt_at,omitzero"`
 	Error         string         `json:"error,omitempty"`
 	ErrorCode     string         `json:"error_code,omitempty"`
 	Outputs       map[string]any `json:"outputs,omitempty"`

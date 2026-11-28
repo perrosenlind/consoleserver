@@ -435,7 +435,7 @@ describe('app shell', () => {
     fireEvent.click(screen.getByText('Events'));
     expect(currentView.value).toBe('events');
     expect(location.hash).toBe('#/events');
-    for (const label of ['Adapters / Ports', 'Devices & Groups', 'Sessions', 'Workspaces', 'USB Topology', 'Health', 'Workflows', 'Network', 'Files', 'Operations', 'Policy & Automation', 'Config Management', 'Settings', 'Terminals']) {
+    for (const label of ['Adapters / Ports', 'Devices & Groups', 'Sessions', 'Workspaces', 'USB Topology', 'Workflows', 'Network', 'Files', 'Operations & Health', 'Policy & Automation', 'Config Management', 'Settings', 'Terminals']) {
       fireEvent.click(screen.getAllByText(label)[0]!);
     }
     fireEvent.click(screen.getByLabelText('Open command palette'));
@@ -464,6 +464,15 @@ describe('app shell', () => {
     expect(await screen.findByText('Policy & Automation', { selector: 'h1' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Approvals/ }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByText('Policy & Automation', { selector: '.nav-item span' }).closest('button')!.getAttribute('aria-current')).toBe('page');
+    // one health page (Operations → Health) and captures on the Network page; no "Coming later" section
+    location.hash = '#/health';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    expect(currentView.value).toBe('health');
+    await waitFor(() => expect(screen.getByText('Operations & Health', { selector: '.nav-item span' }).closest('button')!.getAttribute('aria-current')).toBe('page'));
+    location.hash = '#/captures';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await waitFor(() => expect(screen.getByText('Network', { selector: '.nav-item span' }).closest('button')!.getAttribute('aria-current')).toBe('page'));
+    expect(screen.queryByText('Coming later')).toBeNull();
     // the top-bar approval badge opens the same place
     currentView.value = 'usb';
     fireEvent.click(await screen.findByLabelText(/pending approval/));

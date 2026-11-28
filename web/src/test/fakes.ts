@@ -260,10 +260,14 @@ export async function answer(v: unknown, tries = 50): Promise<void> {
 
 /** Standard routes for a session-capable backend. */
 export function sessionRoutes(be: FakeBackend, s: Session): void {
+  // Mutable server-side copy: logging/settings changes are reflected in GET and returned like csd-app does.
+  let cur: Session = { ...s };
   be.on('POST', '/sessions', (b) => ({ ...s, ...(b as object), id: s.id }));
-  be.on('GET', `/sessions/${s.id}`, () => s);
-  be.on('GET', '/sessions', () => ({ items: [s] }));
-  for (const p of ['tx-mode', 'settings', 'lines', 'logging']) be.on('PUT', `/sessions/${s.id}/${p}`, () => ({ status: 204 }));
+  be.on('GET', `/sessions/${s.id}`, () => cur);
+  be.on('GET', '/sessions', () => ({ items: [cur] }));
+  for (const p of ['tx-mode', 'lines']) be.on('PUT', `/sessions/${s.id}/${p}`, () => ({ status: 204 }));
+  be.on('PUT', `/sessions/${s.id}/logging`, (b) => (cur = { ...cur, logging: (b as { enabled: boolean }).enabled }));
+  be.on('PUT', `/sessions/${s.id}/settings`, (b) => (cur = { ...cur, settings: b as Session['settings'] }));
   be.on('POST', `/sessions/${s.id}/break`, () => ({ status: 204 }));
   be.on('POST', `/sessions/${s.id}/config-lock`, () => ({ holder: 'web-me', source: 'WEB', acquired_at: T0, expires_at: '2999-01-01T00:00:00Z', ttl: '30s' }));
   be.on('DELETE', `/sessions/${s.id}/config-lock`, () => ({ status: 204 }));

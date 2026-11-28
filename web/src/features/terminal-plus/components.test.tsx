@@ -34,8 +34,8 @@ describe('TerminalPlusApi', () => {
   it('calls the agreed endpoints with query params', async () => {
     be.on('GET', '/vendors', () => ({ items: [{ id: 'fortinet' }] }));
     be.on('GET', '/vendors/fortinet/highlight', () => ({ vendor: 'fortinet', rules: [{ class: 'ip', pattern: 'x' }] }));
-    be.on('GET', '/cli/search', (_b, u) => [{ command: { id: u.searchParams.get('q'), template: 't' }, score: Number(u.searchParams.get('limit')) }]);
-    be.on('GET', '/cli/complete', (_b, u) => [{ text: u.searchParams.get('line'), start: 0 }]);
+    be.on('GET', '/cli/search', (_b, u) => ({ items: [{ command: { id: u.searchParams.get('q'), template: 't' }, score: Number(u.searchParams.get('limit')) }] }));
+    be.on('POST', '/cli/complete', (b) => ({ items: [{ text: (b as { line: string }).line, start: 0, echo: b }] }));
     be.on('GET', '/sessions/s1/vendor', () => ({ vendor: 'cisco', platform: 'ios', confidence: 0.9, source: 'fingerprint' }));
     be.on('GET', '/sessions/s1/replay/meta', (_b, u) => ({ start: u.searchParams.get('from'), end: 'e', duration_ms: 1 }));
     be.on('GET', '/sessions/s1/replay/frames', (_b, u) => ({ frames: [], next_ms: Number(u.searchParams.get('from_ms')) + 1, done: true }));
@@ -43,12 +43,19 @@ describe('TerminalPlusApi', () => {
     expect(await tp.vendors()).toEqual([{ id: 'fortinet' }]);
     expect((await tp.highlight('fortinet')).rules).toHaveLength(1);
     expect(await tp.cliSearch({ q: 'bgp', vendor: 'cisco', limit: 3 })).toEqual([{ command: { id: 'bgp', template: 't' }, score: 3 }]);
-    expect((await tp.cliComplete({ line: 'sh ip', vendor: 'cisco' }))[0]!.text).toBe('sh ip');
+    expect((await tp.cliComplete({ line: 'sh ip', vendor: 'cisco' }))[0]).toMatchObject({ text: 'sh ip', echo: { line: 'sh ip', vendor: 'cisco' } });
+    expect((await tp.cliComplete({ line: 'x', session_id: 's1', cursor: 1 }))[0]).toMatchObject({ echo: { line: 'x', session_id: 's1', cursor: 1 } });
+    be.on('POST', '/cli/complete', () => ({ status: 200, body: null }));
+    expect(await tp.cliComplete({ line: 'y' })).toEqual([]);
+    be.on('GET', '/cli/search', () => [{ command: { id: 'bare', template: 't' }, score: 1 }]);
+    expect((await tp.cliSearch({ q: 'b' }))[0]!.command.id).toBe('bare');
+    be.on('GET', '/cli/search', () => ({}));
+    expect(await tp.cliSearch({ q: 'b' })).toEqual([]);
     expect((await tp.sessionVendor('s1')).vendor).toBe('cisco');
     expect((await tp.replayMeta('s1', { from: 'F' })).start).toBe('F');
     expect(await tp.replayFrames('s1', { from_ms: 5 })).toEqual({ frames: [], next_ms: 6, done: true });
     expect(await tp.searchLogs({ query: 'x', regex: false, case_insensitive: true })).toEqual({ results: [], cursor: null });
-    expect(tp.exportUrl('s 1', { format: 'asciicast', bookmark_from: 'b1' })).toBe('/api/v1/sessions/s%201/log?format=asciicast&bookmark_from=b1');
+    expect(tp.exportUrl('s 1', { format: 'asciicast', bookmark_from: 'b1' })).toBe('/api/v1/sessions/s%201/log?format=asciicast&bookmark_from=b1&client=web&client_id=web-me');
     be.on('GET', '/vendors', () => [{ id: 'cisco' }]);
     expect(await tp.vendors()).toEqual([{ id: 'cisco' }]);
   });
@@ -258,7 +265,7 @@ describe('<ExportDialog/>', () => {
     fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'asciicast' } });
     expect(screen.getByText(/Plays back in asciinema/)).toBeTruthy();
     fireEvent.click(screen.getByText('Download'));
-    expect(close).toHaveBeenCalledWith('/api/v1/sessions/s1/log?format=asciicast&bookmark_from=b1&bookmark_to=b2');
+    expect(close).toHaveBeenCalledWith('/api/v1/sessions/s1/log?format=asciicast&bookmark_from=b1&bookmark_to=b2&client=web&client_id=web-me');
   });
 
   it('time range shows validation; whole session default; cancel', async () => {
@@ -275,7 +282,7 @@ describe('<ExportDialog/>', () => {
     expect(close.mock.calls[0]![0]).toMatch(/^\/api\/v1\/sessions\/s1\/log\?format=text&from=.*&to=/);
     fireEvent.click(screen.getByText('Whole session'));
     fireEvent.click(screen.getByText('Download'));
-    expect(close.mock.calls[1]![0]).toBe('/api/v1/sessions/s1/log?format=text');
+    expect(close.mock.calls[1]![0]).toBe('/api/v1/sessions/s1/log?format=text&client=web&client_id=web-me');
     fireEvent.click(screen.getByText('Cancel'));
     expect(close.mock.calls[2]![0]).toBeNull();
   });
@@ -285,8 +292,8 @@ describe('<ExportDialog/>', () => {
     const download = vi.fn();
     const p = openExportDialog({ sessionId: 's1', api: tp, loadBookmarks: async () => [] }, download);
     fireEvent.click(await screen.findByText('Download'));
-    expect(await p).toBe('/api/v1/sessions/s1/log?format=text');
-    expect(download).toHaveBeenCalledWith('/api/v1/sessions/s1/log?format=text');
+    expect(await p).toBe('/api/v1/sessions/s1/log?format=text&client=web&client_id=web-me');
+    expect(download).toHaveBeenCalledWith('/api/v1/sessions/s1/log?format=text&client=web&client_id=web-me');
     const p2 = openExportDialog({ sessionId: 's1', api: tp, loadBookmarks: () => Promise.reject(new Error('x')) }, download);
     fireEvent.click(await screen.findByText('Cancel'));
     expect(await p2).toBeNull();

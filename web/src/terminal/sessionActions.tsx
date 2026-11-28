@@ -1,7 +1,7 @@
 // User-facing session operations (TX mode, config lock, BREAK, lines, logging,
 // bookmarks, export). All confirmations use in-app dialogs.
 
-import type { Session, TXMode } from '../api/types';
+import type { SerialSettings, Session, TXMode } from '../api/types';
 import { upsertSession, adaptersById } from '../state/data';
 import { api } from '../state/services';
 import { settings } from '../state/settings';
@@ -13,11 +13,18 @@ import type { TermController } from './controller';
 
 export type LockState = 'none' | 'mine' | 'other';
 
-export function lockState(s: Session | null | undefined, clientId = api().clientId, now = Date.now()): LockState {
+/**
+ * Lock state as seen by this client. `live`: our stream is connected — the
+ * server renews our lease on every WS ping, so a lease held by this client is
+ * never aged out locally while connected (the cached expires_at is stale).
+ */
+export function lockState(s: Session | null | undefined, clientId = api().clientId, now = Date.now(), live = false): LockState {
   const l = s?.config_lock;
   if (!l) return 'none';
+  const mine = l.holder === clientId;
+  if (mine && live) return 'mine';
   if (l.expires_at && Date.parse(l.expires_at) < now) return 'none';
-  return l.holder === clientId ? 'mine' : 'other';
+  return mine ? 'mine' : 'other';
 }
 
 export function txOwnerLabel(s: Session | null | undefined, clientId = api().clientId): string {
@@ -130,10 +137,47 @@ export async function setLines(s: Session, lines: { dtr: boolean; rts: boolean }
   if (r !== undefined && c) c.lines.value = lines;
 }
 
+/** Why logging is still on after a stop request (best guess from what the UI knows). */
+export function loggingReason(s: Session): string {
+  if (s.kind === 'serial' && adaptersById.value.get(s.target)?.background_logging) return 'background logging is enabled on the adapter';
+  if (s.clients?.some((c) => c.interactive)) return 'logging is automatic while interactive clients are attached';
+  return 'the server kept it on';
+}
+
+function asSession(v: unknown): Session | null {
+  return v && typeof v === 'object' && typeof (v as Session).id === 'string' ? (v as Session) : null;
+}
+
 export async function setLogging(s: Session, enabled: boolean, c?: TermController): Promise<void> {
-  const r = await attempt(() => api().setLogging(s.id, enabled).then(() => true), 'Logging');
-  if (r !== undefined) toast(`Logging ${enabled ? 'started' : 'stopped'} on ${s.title}`, 'success');
-  await refresh(c, s.id);
+  const r = await attempt(async () => (await api().setLogging(s.id, enabled)) ?? null, 'Logging');
+  if (r === undefined) return;
+  // Report what the server says, not what we asked for.
+  let now = asSession(r);
+  if (!now) {
+    try {
+      now = await api().getSession(s.id);
+    } catch {
+      now = null;
+    }
+  }
+  if (now) {
+    upsertSession(now);
+    c?.updateSession(now);
+  }
+  const on = now ? now.logging : enabled;
+  if (on === enabled) toast(`Logging ${on ? 'started' : 'stopped'} on ${s.title}`, 'success');
+  else if (on) toast(`Logging continues on ${s.title}: ${loggingReason(now ?? s)}`, 'warning');
+  else toast(`Logging did not start on ${s.title}`, 'warning');
+}
+
+/** Apply serial settings; the pane then shows the live settings the server returns. */
+export async function applySettings(s: Session, settings: SerialSettings, c?: TermController): Promise<boolean> {
+  const r = await attempt(async () => (await api().applySettings(s.id, settings)) ?? null, 'Apply settings');
+  if (r === undefined) return false;
+  const next: Session = asSession(r) ?? { ...s, settings: { ...settings } };
+  upsertSession(next);
+  c?.updateSession(next);
+  return true;
 }
 
 export async function addBookmark(s: Session, c?: TermController, comment?: string): Promise<void> {

@@ -30,11 +30,9 @@ export const VIEWS: ViewDef[] = [
   { id: 'configs', label: 'Config Management', icon: 'edit', section: 'tools', feature: 'configs', blurb: 'Capture, history, diff and staged deploy of device configurations (§62–66).' },
   { id: 'files', label: 'Files', icon: 'folder', section: 'tools', feature: 'files', blurb: 'Firmware, configs and exports; editor, diff and TFTP/SCP/HTTP services (§57–61).' },
   { id: 'events', label: 'Events', icon: 'pulse', section: 'system' },
-  { id: 'health', label: 'Health', icon: 'info', section: 'system' },
-  { id: 'ops', label: 'Operations', icon: 'bolt', section: 'system', feature: 'ops', blurb: 'Health, storage, backup, diagnostics, updates, plugins and system services.' },
+  { id: 'ops', label: 'Operations & Health', icon: 'bolt', section: 'system', feature: 'ops', blurb: 'Health, storage, backup, diagnostics, updates, plugins and system services.' },
   { id: 'policy', label: 'Policy & Automation', icon: 'lock', section: 'system', feature: 'policy', blurb: 'Approvals, risk rules, maintenance windows, redaction, triggers, notifications, scripts (§21, §43–44).' },
   { id: 'settings', label: 'Settings', icon: 'sliders', section: 'system', feature: 'settings', blurb: 'Listeners/HTTPS, Serial-over-IP, profiles, wireless, secrets.' },
-  { id: 'captures', label: 'Captures', icon: 'capture', section: 'later', milestone: 'M4', blurb: 'Packet capture and console-output-to-PCAP conversion (§55–56).' },
 ];
 
 /**
@@ -44,6 +42,10 @@ export const VIEWS: ViewDef[] = [
  */
 export const VIEW_ALIASES: Record<string, string> = {
   approvals: 'policy',
+  // One health page: Operations → Health (dashboard, services, system info).
+  health: 'ops',
+  // Packet captures live on the Network page.
+  captures: 'network',
   macros: 'workflows',
   'workflow-editor': 'workflows',
 };
@@ -51,6 +53,8 @@ export const VIEW_ALIASES: Record<string, string> = {
 /** Props passed to a feature page when opened through a given id (deep links). */
 export const VIEW_PROPS: Record<string, Record<string, unknown>> = {
   approvals: { initialTab: 'approvals' },
+  health: { tab: 'health' },
+  captures: { tab: 'captures' },
   macros: { initialTab: 'macros' },
 };
 
