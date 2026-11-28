@@ -104,8 +104,8 @@ GET    /agent/v1/events?since=<seq>&wait=25s        -> {"events":[HostEvent], "n
   reopens with the last settings and emits `AgentFramePortBack`. The broker session goes
   `degraded` → `active` (doc 10). The seq never resets while the agent runs.
 - **Ring.** The default is 1 MiB (`agent.ring_size`). `PortOpenRequest.RingSize` may set 64 KiB–16 MiB.
-  Global cap: the sum of rings ≤ `agent.ring_total_max` (default 48 MiB; doc 15). Exceeding the cap gives
-  `resource_limit`.
+  Global cap: the sum of rings ≤ `agent.ring_total_max` (default 48 MiB; doc 15). A port opened beyond the cap is never refused (§88 (1)): it gets
+  a 256 KiB ring and a `resource.ring_reduced` warning event (doc 15).
 - **Stream.**
   - `from_seq=N` replays from N+1 if N+1 ≥ `TailSeq`. Otherwise it first emits `AgentFrameGap` with the lost
     count, then continues from `TailSeq`.
@@ -528,7 +528,7 @@ GET    /agent/v1/exec/runs/{id}/files/{name}     (download collected file; max 1
 DELETE /agent/v1/exec/runs/{id}                   (cancel: SIGTERM, SIGKILL after 5 s; or purge result)
 ```
 
-- The process runs as `csd-script` in a transient systemd scope with the properties listed in ADR-012. The
+- The process runs as `csd-script` in a transient systemd **service** (`systemd-run --wait --pipe --collect -p User=csd-script ...`) with the properties listed in ADR-012. The
   work dir is `/var/lib/csd/run/scripts/<id>/`. `input_files` are copied in by the agent from the files
   root (paths validated against the files root, no `..`, no symlinks out).
 - `env` keys must match `^[A-Z_][A-Z0-9_]{0,63}$`. Values are never logged; the agent logs only the key names.

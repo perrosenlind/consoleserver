@@ -32,7 +32,7 @@ Option C. The **events service in `csd-app`** owns the syslog listeners.
 - **Container profile:** the process that hosts the listeners runs as described in ADR-009: host network,
   all capabilities dropped except `NET_BIND_SERVICE`.
 - **Binding:** each listener binds to a **specific interface address**. Binding to an address on a VLAN or
-  lab interface is sufficient. `SO_BINDTODEVICE` is not used, because it needs `CAP_NET_RAW`. `0.0.0.0` is
+  lab interface is sufficient. `SO_BINDTODEVICE` is not relied upon: before Linux 5.7 it needs `CAP_NET_RAW`, and an address bind is portable across kernels. `0.0.0.0` is
   refused unless explicitly configured.
 - **Unprivileged port:** a port of 1024 or above (for example 5514) is supported and needs no capability.
 - **Bounded intake, per listener:**

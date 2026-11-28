@@ -26,7 +26,7 @@ not settle the rest of the broker's state:
 2. **Broker restart.** These survive:
    - serial and shell sessions (the agent keeps the FDs and PTYs);
    - ring data, via resume `from_seq`;
-   - TX mode, persisted in `run/broker/sessions.json`;
+   - TX mode, persisted in `run/broker/cursors.json` (doc 10 §9);
    - logging flags.
 
    These are lost, and each is recorded as an event:
@@ -44,10 +44,13 @@ not settle the rest of the broker's state:
      doc 10 §9.2.
    - The **session** seq (broker level) stays monotonic, so clients never see sequence numbers reused.
    - PTYs (local shells) die with the agent, and their sessions close with `EvClosed{reason: agent_restart}`.
-4. **Single stream per port.** The agent accepts **one** RX/TX stream per port key. A second
-   `GET /agent/v1/serial/ports/{key}/stream` while one is open gets `409 conflict`, unless it carries
-   `takeover=1` from the same identity (used by a restarted broker whose old TCP connection is
-   half-open). The takeover closes the old stream first.
+4. **Single writer stream per port** (doc 09 §serial):
+   - The agent accepts **one** writing stream per port key. A second writer
+     `GET /agent/v1/serial/ports/{key}/stream` while one is open gets `409 conflict`.
+   - Exception: a writer may take over if it carries `takeover=1` from the same identity. A restarted broker
+     uses this when its old TCP connection is half-open. The takeover closes the old stream first.
+   - Read-only streams (`?readonly=1`, used for ADR-014 pre-trigger reads) are allowed in addition. They
+     cannot send TX.
 
 ## Consequences
 

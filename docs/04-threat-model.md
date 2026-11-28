@@ -107,7 +107,7 @@ flowchart LR
 | TB3 → TB4 → TB1 | console output rendered in browsers, fed to MCP clients | Terminal escape hardening (§6.7), ANSI stripping for MCP, output bounds |
 | TB4 ↔ TB7 | mTLS internal API | Per-component certs, identity → endpoint authz matrix (02 §7 + ADR-017), CRL, strict input schemas |
 | TB4 → TB5 | plugin host calls | wazero sandbox, capability grants, memory and wall-time limits (doc 08) |
-| TB7 → TB6 | shell and scripts | dedicated users, systemd scope limits (ADR-012) |
+| TB7 → TB6 | shell and scripts | dedicated users, transient systemd unit limits (ADR-012) |
 | TB8 → TB4/TB7 | install of bundles/plugins | ed25519 signatures, manifest hash verification, staged install, rollback (doc 13) |
 
 ## 4. Attacker models
@@ -193,7 +193,7 @@ signing key (key compromise is handled by key rotation, §8.3).
 
 | Threat | Mitigation | Residual |
 |---|---|---|
-| A local shell (via Web or MCP, no auth) is used to attack the host | `csd-shell` is an unprivileged user with no sudo, no membership in `dialout`/`csd`, home in `/var/lib/csd-shell`, systemd scope limits | Local unprivileged code execution is available to any mgmt user and any MCP client (R7), as §30 requires |
+| A local shell (via Web or MCP, no auth) is used to attack the host | `csd-shell` is an unprivileged user with no sudo, no membership in `dialout`/`csd`, home in `/var/lib/csd-shell`, systemd unit resource limits | Local unprivileged code execution is available to any mgmt user and any MCP client (R7), as §30 requires |
 | Scripts read app state | ADR-012: `csd-script` cannot read `/var/lib/csd`; per-run work dir only | Same as R7 |
 
 ### 5.7 TB8: Supply chain (T5)

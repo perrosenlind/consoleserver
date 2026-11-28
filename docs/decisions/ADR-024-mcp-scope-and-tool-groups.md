@@ -34,8 +34,9 @@ controls that §43 and §44 rely on:
    - **Off by default:** `network_services`, `network_config`, `system`.
    - Plugin tools are in group `plugins` and are off per plugin until enabled. The authoritative table is
      [`07-mcp.md`](../07-mcp.md) §3.
-3. **Default risk handling.** Any risk-rule match on MCP input becomes `approval`, unless the rule lists
-   `MCP` in `sources` with `allow`.
+3. **Default risk handling.** For MCP input, the effective action is the *stricter* of the rule's action
+   and `approval`: a `block` rule still blocks, and an `allow` rule becomes `approval`. The one exception
+   is a rule that explicitly lists `MCP` in `sources` with `allow`.
 4. **SSH/Telnet.** MCP opens these only through saved `connection_profiles`; ad-hoc hosts are not allowed.
    Credentials therefore always come from the vault (ADR-011), and the target set is operator-curated.
 5. Plugin tools are named `plugin_<slug>_<tool>` and belong to the `plugins` group.

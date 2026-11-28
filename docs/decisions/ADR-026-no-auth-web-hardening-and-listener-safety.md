@@ -28,7 +28,11 @@ certificate, can equally lock the operator out.
      with `403 forbidden`. The WebSocket `Origin` header is checked the same way.
    - The `Host` header must match a configured listener address or name; otherwise the request is rejected
      with `421`. This defeats DNS rebinding.
-   - MCP clients (non-browser) send `X-CSD-Client: mcp`.
+   - **`/mcp` exception.** Off-the-shelf MCP clients do not send custom headers, so `X-CSD-Client` is
+     optional on `/mcp`. The MCP Streamable HTTP transport already requires servers to validate `Origin`.
+     `/mcp` therefore relies on Origin validation (requests with a foreign `Origin` are rejected; requests
+     without one are accepted, since non-browser clients send none) plus the `Host` check above. Browsers
+     always send `Origin` on cross-origin POSTs, so this still blocks CSRF.
 2. **Confirm with auto-revert.** Changes to `listeners`, to the active HTTPS certificate, and to the address
    or VLAN of the management interface are applied as a pending change with a confirm timer (default 120 s).
    The operator must confirm through the **new** endpoint. Without confirmation the agent (for network

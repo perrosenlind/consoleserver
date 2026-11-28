@@ -24,9 +24,9 @@ waiting for a human would freeze every other writer, interactive users included.
 1. **Ownership.** The app's risk service owns all rules. It compiles them into an immutable, versioned
    **policy snapshot** containing risk rules with scopes, redaction rules, secret-prompt regexes, window
    state and `readonly_allow_sources`. It pushes the snapshot with
-   `PUT /broker/v1/policy {version, snapshot}`, and pushes again on every change and at every
+   `PUT /broker/v1/policy/risk {version, rules, overrides}` and `PUT /broker/v1/policy/redaction {version, rules, secret_prompts}` (doc 10 §14), and pushes again on every change and at every
    maintenance-window boundary. The broker persists the last snapshot in `run/broker/ruleset.json`.
-2. **Approval decisions** are delivered with `POST /broker/v1/approvals/{id}/decision {state}`. The broker
+2. **Approval decisions** are delivered with `POST /broker/v1/sessions/{id}/approvals/{approval_id} {decision}` (doc 10 §14). The broker
    is the only component that releases or discards the held TX.
 3. **No snapshot** (first boot, or the app is unreachable and the cache is missing):
    - automation sources (REST, MCP, MACRO, WORKFLOW, TRIGGER) are refused with `unavailable: policy not loaded`;
@@ -47,7 +47,7 @@ waiting for a human would freeze every other writer, interactive users included.
 
 ## Consequences
 
-- 02 §4 gains `PUT /broker/v1/policy` and `POST /broker/v1/approvals/{id}/decision`. They stay `app` only,
+- 02 §4 gains `PUT /broker/v1/policy/risk`, `PUT /broker/v1/policy/redaction` and `POST /broker/v1/sessions/{id}/approvals/{approval_id}`. They stay `app` only,
   which is already covered by "everything under /broker/v1".
 - Ordering is deterministic per writer and across writers by arrival, except for approved items, which is
   documented.

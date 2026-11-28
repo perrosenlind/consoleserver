@@ -170,7 +170,7 @@ Anything that may exceed ~2 s, or that waits on devices, approvals or the networ
 | `DELETE /jobs/{id}` | remove a finished job record |
 
 Job states: `queued → running ⇄ waiting_approval → succeeded | failed | canceled`. Jobs survive `csd-app`
-restarts: on start, jobs in `running` whose owner supports resume (workflow runs, transfers that can restart,
+restarts: on start, jobs in `running` whose owner supports resume (workflow runs unless the workflow sets `resume: manual`, ADR-023; transfers that can restart,
 backups) are resumed; others become `failed` with `details.reason="interrupted"`.
 
 Workflow runs are first-class (`/runs`) and each references its `job_id`; macro and script runs likewise

@@ -81,7 +81,7 @@ unless `--purge` is given.
 | `csd-agent.service` | root | `Type=notify`, `WatchdogSec=30s`, `Restart=always`, `RestartSec=1s`, `OOMScoreAdjust=-900`, `Nice=-5`, `ProtectHome=yes`, `ReadWritePaths=/var/lib/csd /run/csd /etc/chrony/conf.d /opt/csd`, `MemoryMax=96M` |
 | `csd-broker.service` | csd | `After=csd-agent.service`, `Requires=` **not** used (the broker retries the agent), `Type=notify`, `WatchdogSec=30s`, `Restart=always`, `OOMScoreAdjust=-500`, `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=/var/lib/csd/logs /var/lib/csd/db /var/lib/csd/spool /var/lib/csd/mnt /var/lib/csd/pki/broker`, `CapabilityBoundingSet=` (empty), `MemoryMax=128M` |
 | `csd-app.service` | csd | `Type=notify`, `WatchdogSec=30s`, `Restart=always`, `AmbientCapabilities=CAP_NET_BIND_SERVICE`, `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`, `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=/var/lib/csd`, `InaccessiblePaths=/var/lib/csd/pki/ca /var/lib/csd/pki/vault.kek`, `MemoryMax=256M` |
-| `csd-recovery.service` | root | `Restart=always`, minimal bounding set (ADR-016), listens on `127.0.0.1:8080` |
+| `csd-recovery.service` | root | socket-activated by `csd-recovery.socket` on `127.0.0.1:8080` (not running at idle), minimal bounding set (ADR-016) |
 | `csd.target` | — | groups the four units for `systemctl restart csd.target` |
 
 `OOMScoreAdjust` ordering protects console access (§88 (1)). Under memory pressure the kernel kills the
@@ -199,7 +199,7 @@ Notes:
 - **No container gets `/dev`.** Serial devices stay with the agent (§2).
 - **A privileged agent container**, an option for hosts where native install is impossible:
   `privileged: true`, `network_mode: host`, `pid: host`, `/dev:/dev`, `/sys:/sys`, `/run/dbus` and
-  `/run/systemd` mounts, so it can manage transient scopes (ADR-012). The native agent is strongly
+  `/run/systemd` mounts, so it can start transient units via the host systemd (ADR-012). The native agent is strongly
   preferred. The privileged container exists only because §3B asks for container deployment, and it is
   documented as "equivalent to root on the host" (doc 04).
 

@@ -38,7 +38,10 @@ Option B. `POST /agent/v1/exec/runs` (identity `app` only) starts a script.
 **Work dir:** `/var/lib/csd/run/scripts/<run-id>/`, owned by `csd-script` and removed after the output is
 collected.
 
-**Sandbox:** the process runs in a transient systemd scope with:
+**Sandbox:** the process runs as a transient systemd **service**, not a scope. Scope units accept only
+resource-control settings, while the options below include exec settings. The agent starts it with
+`systemd-run --wait --pipe --collect -p User=csd-script ...` (or the equivalent D-Bus `StartTransientUnit`
+call) and these properties:
 - `MemoryMax=64M`, `CPUQuota=50%`, `TasksMax=32`;
 - `PrivateTmp` and `ProtectSystem=strict`;
 - `ReadWritePaths=` set to the work dir;

@@ -181,7 +181,7 @@ security-relevant. The review shows every `risk` rule the profile adds and wheth
 
 ### 5.1 Module requirements
 
-- WebAssembly core 2.0 (MVP + bulk memory + sign extension + multi-value + non-trapping float-to-int).
+- WebAssembly MVP plus these finalized proposals: bulk memory + sign extension + multi-value + non-trapping float-to-int.
   The threads, SIMD, GC and exception-handling proposals are rejected at compile time.
 - 32-bit linear memory, exported as `memory`. Maximum pages are set by the host, regardless of the module's
   declared maximum.
@@ -650,7 +650,7 @@ but are marked invalid.
   - trusted comment `plugin:<id> version:<version> ts:<unix>`;
   - global signature over sig ‖ trusted comment.
 
-  This lets the standard `minisign -V` tool verify packages.
+  The standard `minisign -V` tool can verify a package against the digest file that `csd-plugin pack` writes next to it (`<pkg>.digest`). Plain `minisign -V` on the `.csdpkg` itself does not work, because the signature covers the canonical digest, not the compressed archive.
 - **Trust store:** `/var/lib/csd/plugins/trust/`.
   - It ships with the project's plugin-signing public key (the same key family as update bundles, see doc 13).
   - Users may add keys via `POST /api/v1/plugins/trusted-keys`, and adding a key is an audited event.
