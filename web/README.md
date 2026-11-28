@@ -64,10 +64,11 @@ src/
   views/        Adapters, USB topology, Devices & Groups, Sessions, Workspaces, Events, Health,
                 registry.ts (sidebar + hash aliases), FeatureView.tsx (lazy feature mount),
                 Placeholder.tsx (later milestones, e.g. Captures)
-  features/     feature areas built separately: workflow-editor, terminal-plus, network,
-                files, ops, policy. Each `features/<name>/index.tsx` default-exports its view
-                component; FeatureView finds them with `import.meta.glob`, so a missing feature
-                just shows a placeholder and each present one becomes its own lazy chunk
+  features/     feature pages built separately: configs, files, network, ops (present),
+                workflow-editor, policy (not yet). Each `features/<name>/index.tsx`
+                default-exports its page; FeatureView finds them with `import.meta.glob`, so a
+                missing page shows a placeholder and each present one is its own lazy chunk.
+                `features/terminal-plus` is a library for terminal panes (index.ts), not a page
   ui/           in-app dialogs (never window.alert/confirm/prompt), settings modal, icons, toasts
   test/fakes.ts routable fake backend for the real ApiClient, fake xterm, fake stream
 mock/           dev-only fake backend (Vite plugin)
@@ -98,16 +99,21 @@ mock/           dev-only fake backend (Vite plugin)
   successful list. The server list is authoritative; cached entries deleted on the server
   are pruned. The live auto-saved layout stays per-browser (never sent to the server).
 - **Feature routes.** View ids are the feature names (`#/files`, `#/network`, `#/ops`, …).
-  Old hashes `#/macros`, `#/workflows` and `#/approvals` map to `terminal-plus`,
-  `workflow-editor` and `ops`.
+  `approvals` (the id features link to) renders Operations, since no feature has a standalone
+  approvals queue yet; `#/macros` and `#/workflows` map to `workflow-editor`.
+- **Mock mode** also mounts the feature mocks: `networkMock()` and `filesMockPlugin()` before
+  `mockBackend()` in `vite.config.ts`, and `opsMiddleware()` plus `terminalPlusMock()` inside it.
+- **2xx bodies with `error`.** Only `{"error":…}` on its own, or a 202 `approval_required`, is
+  treated as an error. A resource that has an `error` field (a failed job or run) is data.
 - **Layout.** The layout is saved to localStorage, debounced. Each pane remembers its session
   *target*, so a layout restored after a broker restart reopens the sessions.
 
 ## Bundle size
 
-At this commit (`npm run build`, no feature modules present): JS 572 KB minified / **161 KB gzip**
-(xterm.js is about 2/3 of that) and CSS 29 KB / 6.6 KB gzip. That is about **168 KB gzip total**,
-against a budget of 400 KB. Feature modules load as separate lazy chunks.
+At this commit (`npm run build`): the initial load is JS 575 KB minified / **162 KB gzip** (xterm.js
+is about 2/3 of that) plus CSS 29 KB / 6.6 KB gzip, about **169 KB gzip**, against a budget of 400 KB.
+Feature pages are lazy chunks (network 30 KB, ops 23 KB, files 12 KB, configs 8 KB gzip).
+CodeMirror is a separate `cm` chunk (107 KB gzip) that only the files chunk loads.
 
 ## Contract status
 

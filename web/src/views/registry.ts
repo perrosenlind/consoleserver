@@ -1,8 +1,9 @@
-// Sidebar navigation. Feature areas are lazy-loaded from
+// Sidebar navigation. Feature pages are lazy-loaded from
 // src/features/<name>/index.tsx (see FeatureView.tsx); until a feature module
-// exists its entry renders a placeholder.
+// exists its entry renders a placeholder. (src/features/terminal-plus is a
+// library mounted into terminal panes, not a page, so it has no entry.)
 
-export const FEATURE_NAMES = ['workflow-editor', 'terminal-plus', 'network', 'files', 'ops', 'policy'] as const;
+export const FEATURE_NAMES = ['workflow-editor', 'network', 'files', 'configs', 'ops', 'policy'] as const;
 export type FeatureName = (typeof FEATURE_NAMES)[number];
 
 export interface ViewDef {
@@ -22,25 +23,29 @@ export const VIEWS: ViewDef[] = [
   { id: 'adapters', label: 'Adapters / Ports', icon: 'plug', section: 'console' },
   { id: 'sessions', label: 'Sessions', icon: 'list', section: 'console' },
   { id: 'workspaces', label: 'Workspaces', icon: 'layers', section: 'console' },
-  { id: 'terminal-plus', label: 'Terminal Tools', icon: 'macro', section: 'console', feature: 'terminal-plus', blurb: 'Macros, triggers and terminal power tools (§36).' },
   { id: 'devices', label: 'Devices & Groups', icon: 'device', section: 'inventory' },
   { id: 'usb', label: 'USB Topology', icon: 'usb', section: 'inventory' },
   { id: 'workflow-editor', label: 'Workflows', icon: 'flow', section: 'tools', feature: 'workflow-editor', blurb: 'Multi-step automation with expectations, approvals and rollback (§37).' },
   { id: 'network', label: 'Network', icon: 'network', section: 'tools', feature: 'network', blurb: 'Interfaces, DHCP, DNS, NAT, Wi-Fi AP, NTP, syslog and network tools (§46–54).' },
+  { id: 'configs', label: 'Config Management', icon: 'edit', section: 'tools', feature: 'configs', blurb: 'Capture, history, diff and staged deploy of device configurations (§62–66).' },
   { id: 'files', label: 'Files', icon: 'folder', section: 'tools', feature: 'files', blurb: 'Firmware, configs and exports; editor, diff and TFTP/SCP/HTTP services (§57–61).' },
   { id: 'events', label: 'Events', icon: 'pulse', section: 'system' },
   { id: 'health', label: 'Health', icon: 'info', section: 'system' },
-  { id: 'ops', label: 'Operations', icon: 'bolt', section: 'system', feature: 'ops', blurb: 'Approvals queue and operational overview (§44).' },
+  { id: 'ops', label: 'Operations', icon: 'bolt', section: 'system', feature: 'ops', blurb: 'Health, storage, backup, diagnostics, updates, plugins and system services.' },
   { id: 'policy', label: 'Policy', icon: 'lock', section: 'system', feature: 'policy', blurb: 'Risk, redaction and access rules (§21, §43).' },
   { id: 'settings', label: 'Settings', icon: 'sliders', section: 'system' },
   { id: 'captures', label: 'Captures', icon: 'capture', section: 'later', milestone: 'M4', blurb: 'Packet capture and console-output-to-PCAP conversion (§55–56).' },
 ];
 
-/** Old/alternative view ids (bookmarked hashes) → current id. */
+/**
+ * Alternative view ids → the view that renders them. `approvals` is the id
+ * features link to (currentView.value = 'approvals'); no feature renders a
+ * standalone approvals queue yet, so it lands on Operations.
+ */
 export const VIEW_ALIASES: Record<string, string> = {
-  macros: 'terminal-plus',
-  workflows: 'workflow-editor',
   approvals: 'ops',
+  macros: 'workflow-editor',
+  workflows: 'workflow-editor',
 };
 
 export function resolveViewId(id: string): string {

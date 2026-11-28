@@ -435,7 +435,7 @@ describe('app shell', () => {
     fireEvent.click(screen.getByText('Events'));
     expect(currentView.value).toBe('events');
     expect(location.hash).toBe('#/events');
-    for (const label of ['Adapters / Ports', 'Devices & Groups', 'Sessions', 'Workspaces', 'USB Topology', 'Health', 'Workflows', 'Network', 'Files', 'Operations', 'Policy', 'Terminal Tools', 'Settings', 'Terminals']) {
+    for (const label of ['Adapters / Ports', 'Devices & Groups', 'Sessions', 'Workspaces', 'USB Topology', 'Health', 'Workflows', 'Network', 'Files', 'Operations', 'Policy', 'Config Management', 'Settings', 'Terminals']) {
       fireEvent.click(screen.getAllByText(label)[0]!);
     }
     fireEvent.click(screen.getByLabelText('Open command palette'));
@@ -456,6 +456,13 @@ describe('app shell', () => {
     location.hash = '#/usb';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     expect(currentView.value).toBe('usb');
+    // features link to the approvals queue by id; it lands on (and highlights) Operations
+    location.hash = '#/approvals';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    expect(currentView.value).toBe('ops');
+    currentView.value = 'approvals';
+    await tick();
+    expect(screen.getByText('Operations').closest('button')!.getAttribute('aria-current')).toBe('page');
     await tick(20);
     currentView.value = 'unknown-view';
     await tick();

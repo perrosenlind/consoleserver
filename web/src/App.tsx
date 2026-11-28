@@ -57,7 +57,7 @@ function Sidebar() {
         <div class="nav-sec">
           <div class="nav-title">{title}</div>
           {VIEWS.filter((v) => v.section === sec).map((v) => (
-            <button class={`nav-item${currentView.value === v.id ? ' on' : ''}${v.milestone || (v.feature && !featureAvailable(v.feature)) ? ' later' : ''}`} onClick={() => (currentView.value = v.id)} aria-current={currentView.value === v.id ? 'page' : undefined}>
+            <button class={`nav-item${resolveViewId(currentView.value) === v.id ? ' on' : ''}${v.milestone || (v.feature && !featureAvailable(v.feature)) ? ' later' : ''}`} onClick={() => (currentView.value = v.id)} aria-current={resolveViewId(currentView.value) === v.id ? 'page' : undefined}>
               <Icon name={v.icon} />
               <span>{v.label}</span>
               {v.id === 'adapters' && fresh > 0 && <span class="badge badge-new">{fresh}</span>}

@@ -9,7 +9,9 @@ import type { Duplex } from 'node:stream';
 import type { Plugin } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Adapter, Device, Group } from '../src/api/types';
+import { opsMiddleware } from './ops.ts';
 import { MockState, newId, type MockSession, type StreamFrame } from './state.ts';
+import { terminalPlusMock } from './terminalplus.ts';
 
 type Json = Record<string, unknown>;
 
@@ -46,6 +48,7 @@ async function readBody(req: IncomingMessage): Promise<Json> {
 
 export function mockBackend(): Plugin {
   const st = new MockState();
+  const tp = terminalPlusMock();
   const startedAt = Date.now();
 
   // Background chatter: periodic console output on active sessions, occasional events.
@@ -126,6 +129,9 @@ export function mockBackend(): Plugin {
     const cid = String(req.headers['x-csd-client-id'] ?? 'rest');
     const seg = path.split('/').filter(Boolean).map(decodeURIComponent);
     const body = m === 'GET' ? {} : await readBody(req);
+    // terminal-plus routes (vendors, CLI library, log search, replay) never clash with the ones below.
+    const tpr = tp.handle(m, path, url.searchParams, body);
+    if (tpr) return send(res, tpr.status, tpr.body);
 
     if (path === '/health') {
       return send(res, 200, {
@@ -370,6 +376,7 @@ export function mockBackend(): Plugin {
     name: 'csd-mock-backend',
     apply: 'serve',
     configureServer(server) {
+      server.middlewares.use(opsMiddleware());
       server.middlewares.use((req, res, next) => {
         if (!req.url?.startsWith('/api/v1/')) return next();
         handle(req, res).catch((e: unknown) => err(res, 500, 'internal', String(e)));

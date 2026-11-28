@@ -460,7 +460,10 @@ describe('placeholders & registry', () => {
     expect(viewById('nope')).toBeUndefined();
     expect(VIEWS.filter((x) => x.milestone).map((x) => x.id)).toEqual(['captures']);
     expect(VIEWS.filter((x) => x.feature).map((x) => x.feature).sort()).toEqual([...FEATURE_NAMES].sort());
-    expect(viewById('macros')!.id).toBe('terminal-plus');
+    expect(viewById('macros')!.id).toBe('workflow-editor');
+    expect(viewById('approvals')!.id).toBe('ops');
+    expect(viewById('configs')!.feature).toBe('configs');
+    expect(viewById('terminal-plus')).toBeUndefined();
     expect(viewById('workflows')!.id).toBe('workflow-editor');
     expect(resolveViewId('approvals')).toBe('ops');
     expect(resolveViewId('files')).toBe('files');
