@@ -146,6 +146,22 @@ func (c *Client) doQ(ctx context.Context, method, path string, q url.Values, in,
 	if resp.StatusCode >= 300 {
 		return decodeError(resp)
 	}
+	if resp.StatusCode == http.StatusAccepted {
+		// The broker reports approval_required (risk confirm/approval holds)
+		// as 202 with an error envelope. Treating it as success silently
+		// swallowed every interactive confirm prompt in the web UI.
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, c.maxBody))
+		if ce := acceptedError(b); ce != nil {
+			return ce
+		}
+		if out == nil || len(bytes.TrimSpace(b)) == 0 {
+			return nil
+		}
+		if err := json.Unmarshal(b, out); err != nil {
+			return contracts.Errf(contracts.ErrInternal, "decode broker response: "+err.Error())
+		}
+		return nil
+	}
 	if out == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, c.maxBody))
 		return nil
@@ -167,6 +183,24 @@ func transportError(ctx context.Context, err error) error {
 		return ctx.Err()
 	}
 	return &contracts.Error{Code: contracts.ErrUnavailable, Message: "broker unreachable: " + err.Error()}
+}
+
+// acceptedError returns the error carried by a 202 body when that body is an
+// error envelope ({"error":{code,...}} and nothing else), else nil.
+func acceptedError(b []byte) *contracts.Error {
+	var env map[string]json.RawMessage
+	if json.Unmarshal(b, &env) != nil || len(env) != 1 {
+		return nil
+	}
+	raw, ok := env["error"]
+	if !ok {
+		return nil
+	}
+	var ce contracts.Error
+	if json.Unmarshal(raw, &ce) != nil || ce.Code == "" {
+		return nil
+	}
+	return &ce
 }
 
 // decodeError maps a non-2xx broker response to *contracts.Error, preferring
