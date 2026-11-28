@@ -115,6 +115,66 @@ func TestCancelDeviceIgnoresCtrlU(t *testing.T) {
 	}
 }
 
+// A console message ending the display line is not a confirmation: the
+// device still holds the text. Only an in-place erase echo or a fresh
+// prompt after a newline confirms.
+func TestEraseConfirmation(t *testing.T) {
+	setup := func(t *testing.T) *fixture {
+		fx := unknownFixture(t, contracts.RiskConfirm, Target{})
+		fx.echo("FGT-LAB-A login: ")
+		for _, c := range "execute factoryreset" {
+			if _, err := fx.sendS(t, webC1, string(c)); err != nil {
+				t.Fatal(err)
+			}
+			fx.echo(string(c))
+		}
+		if _, err := fx.sendS(t, webC1, "\x15"); err != nil { // ignored by the device
+			t.Fatal(err)
+		}
+		return fx
+	}
+	held := func(t *testing.T, fx *fixture, what string, want Verdict) {
+		t.Helper()
+		if d, _ := fx.sendS(t, webC1, "\r"); d.Verdict != want {
+			t.Fatalf("%s: %+v", what, d)
+		}
+	}
+	fx := setup(t)
+	fx.echo("\r\nlink up\r\n")
+	held(t, fx, "async message", NeedsConfirm)
+
+	fx = setup(t)
+	fx.echo("\r\nlog")
+	fx.echo("more")
+	held(t, fx, "chunked message", NeedsConfirm)
+
+	fx = setup(t)
+	fx.echo("^C\r\n")
+	fx.echo("R1# ")
+	held(t, fx, "chunked fresh prompt", Allow)
+
+	fx = setup(t)
+	fx.echo("\r\x1b[KFGT-LAB-A login: ") // in-place redraw
+	held(t, fx, "redraw", Allow)
+
+	for _, tc := range []struct {
+		disp, stale string
+		nl, want    bool
+	}{
+		{"R1#", "reload", true, true},
+		{"FGT-LAB-A login:", "x", true, true},
+		{"link up", "x", true, false},
+		{"", "x", true, false},
+		{"", "x", false, true},
+		{"R1# reload", "reload", false, false},
+		{"R1# reload", "reload ", true, false},
+	} {
+		if got := confirmErase(tc.disp, tc.stale, tc.nl); got != tc.want {
+			t.Errorf("confirmErase(%q,%q,%v) = %v", tc.disp, tc.stale, tc.nl, got)
+		}
+	}
+}
+
 // Without any echo the old text stays: typing more after an unconfirmed
 // ^U is checked as old+new (what a device that ignored ^U holds).
 func TestUnconfirmedEraseConcatenates(t *testing.T) {

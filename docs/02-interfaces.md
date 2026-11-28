@@ -282,8 +282,9 @@ hold); held approvals store both in `context`. A frame from the holding client t
 consists only of erase bytes (BS/DEL/^U/^W/^C) withdraws a held line (approval denied, `decided_by:
 withdrawn:<client>`); the web Cancel sends the `line_erase` bytes (one DEL/BS per character, then ^U where
 the mode says so) and then `POST /approvals/{id}/deny` with comment `cancelled by user`. An erase is not
-trusted until RX echo confirms it: until the device's line (RX display model) no longer shows the old text,
-the next Enter is also checked against old text + text typed since. Every Enter is additionally checked
+trusted until RX echo confirms it: until the device's line (RX display model) no longer shows the old text
+(edited in place, or — after a newline — a fresh prompt ending in a prompt marker; a console message alone
+does not confirm), the next Enter is also checked against old text + text typed since. No timeout. Every Enter is additionally checked
 against the device's echoed current line with the prompt stripped (`#`, `>`, `$`, `%`, `]`, `:` markers,
 e.g. `FGT-LAB-A login: execute factoryreset`), even when nothing was typed in this broker process (restart);
 the most severe verdict wins. On a clean-suspend restore the broker replays the last 4 KiB of the ring's RX

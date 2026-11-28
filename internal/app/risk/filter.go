@@ -91,10 +91,11 @@ type filterSession struct {
 	// not confirmed yet. Devices that ignore an erase (FortiOS ignores ^U)
 	// keep it, so a later Enter is evaluated against stale + the text typed
 	// since (ed.buf[staleKeep:]) as well. Cleared when RX received after the
-	// erase no longer shows it, or when a line is sent. No timeout:
-	// unconfirmed means still there.
+	// erase confirms it (see confirmErase), or when a line is sent. No
+	// timeout: unconfirmed means still there.
 	stale     string
 	staleKeep int
+	staleNL   bool // RX after the erase contained a newline
 	webHold   *hold
 	holds     map[clientKey]*hold // automation holds
 	grants    map[string]grant
@@ -194,10 +195,33 @@ func (f *TXFilter) ObserveRX(sessionID string, data []byte) {
 	s := f.session(sessionID, true)
 	s.mu.Lock()
 	s.disp.feed(data)
-	if s.stale != "" && !strings.Contains(s.disp.text(), strings.TrimSpace(s.stale)) {
-		s.stale, s.staleKeep = "", 0 // the echo shows the erase took effect
+	if s.stale != "" {
+		if bytes.IndexByte(data, '\n') >= 0 {
+			s.staleNL = true
+		}
+		if confirmErase(s.disp.text(), s.stale, s.staleNL) {
+			s.stale, s.staleKeep, s.staleNL = "", 0, false
+		}
 	}
 	s.mu.Unlock()
+}
+
+// confirmErase reports whether the device's display line shows that an
+// erase of stale took effect. Without a newline since the erase the line
+// was edited in place (BS echo, CSI K/P, CR redraw): it must no longer
+// show the old text. After a newline the display line restarted, which an
+// unrelated console message ("\r\nlink up\r\n") also does while the device
+// still holds the text; only a fresh prompt (the line ends in a prompt
+// marker, e.g. "^C\r\nR1# ") confirms that the line was abandoned.
+func confirmErase(disp, stale string, sawNL bool) bool {
+	disp = strings.TrimSpace(disp)
+	if strings.Contains(disp, strings.TrimSpace(stale)) {
+		return false
+	}
+	if !sawNL {
+		return true
+	}
+	return disp != "" && strings.IndexByte(promptMarks, disp[len(disp)-1]) >= 0
 }
 
 type assembled struct {
@@ -350,18 +374,28 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 	}
 	lastCR := s.lastCR
 	stale, staleKeep := s.stale, s.staleKeep
-	// erased records an unconfirmed erase: pre is the line before it.
-	erased := func(pre string) {
-		if len(ed.buf) >= len(pre) {
+	// erase applies one erasing byte and records it as unconfirmed: the
+	// line before the first such erase becomes stale (copied only then).
+	erase := func(apply func()) {
+		n0 := len(ed.buf)
+		var pre string
+		if stale == "" && n0 > 0 {
+			pre = string(ed.buf)
+		}
+		apply()
+		if len(ed.buf) >= n0 {
 			return
 		}
-		if stale == "" && strings.TrimSpace(pre) != "" {
-			stale, staleKeep = pre, len(ed.buf)
+		if stale == "" {
+			if strings.TrimSpace(pre) != "" {
+				stale, staleKeep = pre, len(ed.buf)
+			}
 		} else if len(ed.buf) < staleKeep {
 			staleKeep = len(ed.buf)
 		}
 	}
-	disp := lineCandidates(s.disp.text())
+	var disp []string // device line candidates, computed at the first terminator
+	dispDone := false
 	var lines []assembled
 	for _, c := range req.Data {
 		switch {
@@ -369,12 +403,13 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 			lastCR = false // LF of CRLF
 			continue
 		case c == cC:
-			pre := string(ed.buf)
-			ed.reset() // interrupt abandons the line (if the device honours it)
-			erased(pre)
+			erase(ed.reset) // interrupt abandons the line (if the device honours it)
 			clear(contrib)
 		case c == '\r' || c == '\n' || c == cZ:
 			first := len(lines) == 0
+			if first && !dispDone {
+				disp, dispDone = lineCandidates(s.disp.text()), true
+			}
 			var extra []string
 			if first && stale != "" {
 				extra = append(extra, stale+string(ed.buf[min(staleKeep, len(ed.buf)):]))
@@ -392,9 +427,7 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 			stale, staleKeep = "", 0 // the device consumes its whole line
 		default:
 			if c == cBS || c == cDEL || c == cU || c == cW {
-				pre := string(ed.buf)
-				ed.feed(c)
-				erased(pre)
+				erase(func() { ed.feed(c) })
 			} else {
 				ed.feed(c)
 			}
@@ -408,6 +441,9 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 	}
 	commit := func() {
 		s.ed, s.contrib, s.lastCR = ed, contrib, lastCR
+		if stale != s.stale {
+			s.staleNL = false // a new (or no) unconfirmed erase
+		}
 		s.stale, s.staleKeep = stale, staleKeep
 	}
 	if len(lines) == 0 {

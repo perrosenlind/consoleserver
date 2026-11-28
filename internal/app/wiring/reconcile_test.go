@@ -138,22 +138,24 @@ func TestReconcileMirrorsEdges(t *testing.T) {
 	if b.calls != 0 {
 		t.Fatal("listed despite truncation")
 	}
-	// Unknown id in a truncated full list: kept.
-	b = &stateBroker{as: full}
+	// The complete pending list is authoritative: absent from it = settled,
+	// even when the full list is truncated (history >= 256) or fails.
+	b = &stateBroker{as: full} // b-1 is not among the listed history
 	reconcileMirrors(ctx, b, ms, nil, mine, quiet())
-	if a, _ := ms.Get(ctx, m.ID); a.State != contracts.ApprovalPending {
-		t.Fatal("decided from a truncated list")
+	if a, _ := ms.Get(ctx, m.ID); a.State != contracts.ApprovalDenied || a.DecidedBy != "system:broker" {
+		t.Fatalf("truncated history: %+v", a)
 	}
-	// List error: kept.
+	mErr, _ := ms.Create(ctx, contracts.Approval{RuleID: "r", Context: map[string]any{ctxBrokerApproval: "b-9"}})
 	b = &stateBroker{err: errors.New("down")}
-	reconcileMirrors(ctx, b, ms, nil, mine, quiet())
-	if a, _ := ms.Get(ctx, m.ID); a.State != contracts.ApprovalPending {
-		t.Fatal("decided on error")
+	reconcileMirrors(ctx, b, ms, nil, []contracts.Approval{mErr}, quiet())
+	if a, _ := ms.Get(ctx, mErr.ID); a.State != contracts.ApprovalDenied {
+		t.Fatalf("full list error: %+v", a)
 	}
-	// A store without comments: plain Deny / Approve.
+	// A store without comments: plain Deny / Approve with the broker's decider.
+	m1, _ := ms.Create(ctx, contracts.Approval{RuleID: "r", Context: map[string]any{ctxBrokerApproval: "b-1"}})
 	b = &stateBroker{as: []contracts.Approval{{ID: "b-1", State: contracts.ApprovalDenied, DecidedBy: "withdrawn:c1"}}}
-	reconcileMirrors(ctx, b, ms, nil, mine, quiet())
-	if a, _ := ms.Get(ctx, m.ID); a.State != contracts.ApprovalDenied || a.DecidedBy != "withdrawn:c1" {
+	reconcileMirrors(ctx, b, ms, nil, []contracts.Approval{m1}, quiet())
+	if a, _ := ms.Get(ctx, m1.ID); a.State != contracts.ApprovalDenied || a.DecidedBy != "withdrawn:c1" {
 		t.Fatalf("%+v", a)
 	}
 	m2, _ := ms.Create(ctx, contracts.Approval{RuleID: "r", Context: map[string]any{ctxBrokerApproval: "b-2"}})

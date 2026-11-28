@@ -54,6 +54,12 @@ func (n approvalNotifier) NotifyDecision(ctx context.Context, a contracts.Approv
 		n.log.Debug("broker has no approval endpoint; decision stays in the approvals table", "approval", a.ID)
 		return nil
 	}
+	if err != nil && ce != nil && ce.Code == contracts.ErrConflict && a.State != contracts.ApprovalApproved {
+		// Already settled at the broker (e.g. withdrawn by the typing user's
+		// Cancel before the app's deny arrived): nothing is held any more.
+		n.log.Debug("broker approval already decided", "approval", a.ID, "err", err)
+		return nil
+	}
 	return err
 }
 

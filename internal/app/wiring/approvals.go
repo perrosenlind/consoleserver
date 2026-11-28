@@ -126,9 +126,11 @@ func reconcileMirrors(ctx context.Context, b BrokerApprovals, st risk.Store, hel
 	if len(stale) == 0 || len(held) >= brokerListLimit {
 		return // nothing to do, or the pending list may be truncated
 	}
+	// The (complete) pending list is authoritative; the full list (which
+	// may be truncated or fail) only supplies who decided and how.
 	all, err := b.ListApprovals(ctx, "")
 	if err != nil {
-		return
+		all = nil
 	}
 	final := make(map[string]contracts.Approval, len(all))
 	for _, a := range all {
@@ -137,11 +139,8 @@ func reconcileMirrors(ctx context.Context, b BrokerApprovals, st risk.Store, hel
 	for _, m := range stale {
 		bid := m.Context[ctxBrokerApproval].(string)
 		ba, ok := final[bid]
-		switch {
-		case ok && ba.State == contracts.ApprovalPending:
-			continue // became pending listing race: next tick
-		case !ok && len(all) >= brokerListLimit:
-			continue // possibly beyond the listed page
+		if ok && ba.State == contracts.ApprovalPending {
+			continue // listed pending meanwhile (new listing): next tick decides
 		}
 		state, by, comment := contracts.ApprovalDenied, "system:broker", "no longer held by the broker"
 		if ok {

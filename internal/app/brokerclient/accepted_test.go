@@ -27,10 +27,11 @@ func TestAcceptedErrorEnvelope(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	body = `{"error":{"code":"approval_required","message":"risk rule Factory reset requires confirmation","details":{"approval_id":"apr-1","mode":"confirm"}}}`
+	body = `{"error":{"code":"approval_required","message":"risk rule Factory reset requires confirmation","details":{"approval_id":"apr-1","mode":"confirm","line_erase":"del","line_length":20}}}`
 	err = c.Send(ctx, "s1", contracts.TXRequest{Data: []byte("\r")})
 	var ce *contracts.Error
-	if !errors.As(err, &ce) || ce.Code != contracts.ErrApprovalRequired || ce.Details["approval_id"] != "apr-1" || ce.Details["mode"] != "confirm" {
+	if !errors.As(err, &ce) || ce.Code != contracts.ErrApprovalRequired || ce.Details["approval_id"] != "apr-1" || ce.Details["mode"] != "confirm" ||
+		ce.Details["line_erase"] != "del" || ce.Details["line_length"] != float64(20) {
 		t.Fatalf("want approval_required with details, got %v", err)
 	}
 
