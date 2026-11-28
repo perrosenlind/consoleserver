@@ -8,6 +8,11 @@ ADR-001…006 (01), then the shared contracts (02 and `internal/contracts/`). Ne
 [`decisions/`](decisions/), and only then the design documents 03–15. A design document never overrides
 01. A genuine conflict is recorded as an ADR proposal in `decisions/`.
 
+**Implementation status.** [02 §1](02-interfaces.md), [09](09-host-agent-api.md), [12](12-storage.md),
+[13](13-update-recovery.md) and [14](14-deployment.md) describe the system **as built**, citing the package `API.md`
+files, the installer and `deploy/`. Each ends with a *Known gaps* section listing designed behaviour that does not
+exist yet. Documents not listed here are still pre-implementation designs and may differ from the code.
+
 ## Foundation (binding)
 
 | Doc | Content |
@@ -26,7 +31,7 @@ ADR-001…006 (01), then the shared contracts (02 and `internal/contracts/`). Ne
 | [06 — REST API](06-rest-api.md) | Full v1 REST surface, conventions, pagination, idempotency, errors, jobs, streaming, future auth | §31, §33, §90 |
 | [07 — MCP](07-mcp.md) | MCP tools/resources/prompts, safety pipeline, output bounds, prompt-injection handling | §32, §43, §44 |
 | [08 — Plugin ABI](08-plugin-abi.md) | WASM (wazero) ABI, manifest, capabilities, host functions, extension points, limits, signing | §22–§25, §56, §73–§75 |
-| [09 — Host agent API](09-host-agent-api.md) | Complete privileged agent API, safety rules (auto-revert), idempotency | §2, §5–§7, §46–§55, §76, §77 |
+| [09 — Host agent API](09-host-agent-api.md) | Implemented privileged agent API, authorization matrix, safety rules (auto-revert), known gaps | §2, §5–§7, §46–§55, §76, §77 |
 | [10 — Session broker](10-session-broker.md) | Session lifecycle, TX modes, locks, ordering, backpressure, resume, Serial-over-IP, §92 invariants | §8–§10, §15, §16, §29, §30, §35, §92 |
 | [11 — Workflow engine](11-workflow-engine.md) | Definition format, typed inputs, expression language, step types, execution model, dry run, schedules, triggers, macros | §36–§40, §43–§45 |
 | [12 — Storage](12-storage.md) | Storage targets, routing, retention, SD wear, log segment format, pcap rings, backup/restore, diagnostics bundle | §16–§19, §41, §55, §57, §67–§72 |

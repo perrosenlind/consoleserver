@@ -1,14 +1,22 @@
 # 09 — Host Agent API
 
-Status: design, v1. The host agent (`csd-agent`) is the only privileged component (§2). This document
-specifies its full internal API. The M1 subset is already fixed in `internal/contracts/agent.go` and
-[`02-interfaces.md`](02-interfaces.md). Everything here extends that subset and never contradicts it.
+Status: implemented (v1, with gaps listed in §16). The host agent (`csd-agent`) is the only privileged
+component (§2). This document describes the agent's internal API **as built**. The M1 subset is fixed in
+`internal/contracts/agent.go` and [`02-interfaces.md`](02-interfaces.md). The package-level references are
+authoritative for field-level detail:
+
+- [`internal/agent/netsvc/API.md`](../internal/agent/netsvc/API.md): network, services, pcap, syslog;
+- [`internal/agent/system/API.md`](../internal/agent/system/API.md): system, updates, packages, power, time, units, storage mounts;
+- `internal/agent/server` (serial, PTY, USB, events, health routes), `internal/agent/agentd` (wiring and authorization).
+
+Where the original design (exec runner, vault KEK, generic `network/changes`, `Idempotency-Key`, ...) was not
+built, §16 lists it. Sections that describe unbuilt behaviour say so at the top.
 
 Binding references:
 - ADR-001 (agent owns serial FDs and PTYs) and ADR-005 (PKI), in [`01-architecture.md`](01-architecture.md);
-- [ADR-008](decisions/ADR-008-syslog-receiver-placement.md) (no syslog in the agent);
-- [ADR-010](decisions/ADR-010-vault-key-protection.md) (vault KEK);
-- [ADR-012](decisions/ADR-012-script-execution-host.md) (script runner);
+- [ADR-008](decisions/ADR-008-syslog-receiver-placement.md) (syslog placement; the implementation note there records that the receiver currently lives in the agent);
+- [ADR-010](decisions/ADR-010-vault-key-protection.md) (vault KEK, not built);
+- [ADR-012](decisions/ADR-012-script-execution-host.md) (script runner, not built);
 - [ADR-016](decisions/ADR-016-recovery-independence.md) (recovery);
 - [ADR-017](decisions/ADR-017-pki-clock-and-expiry.md) (PKI renew and clock).
 
@@ -16,69 +24,99 @@ Binding references:
 
 | Principle | Consequence |
 |---|---|
-| Small and boring (ADR-001) | The agent parses no lab-network protocols. Syslog, TFTP, FTP, HTTP, SFTP servers, SSH/Telnet clients and Serial-over-IP all live in unprivileged processes (ADR-008, ADR-009). The agent only *configures* daemons that need host access: dnsmasq, hostapd, chrony, tcpdump, nftables. |
-| Declarative and idempotent | Network and service endpoints take a **desired state** (`PUT`). The agent converges the host to it and returns the applied state. Repeating a `PUT` with the same body is a no-op that returns `200` with `"changed": false`. |
-| Explicit binding (§46, §88 (5)) | Every network-facing service config names an interface. The agent refuses wildcard binds unless the request sets `"allow_wildcard": true`. |
-| Management-session safety | Changes that can cut the management path are transactional, with confirm and auto-revert (§5). |
-| Persistence separation (§79) | Each object has `persist: true\|false`. Only persistent objects are restored at boot. Temporary objects die with the agent process or a reboot (§9). |
-| Bounded everything (§92) | Long-polls, streams, command output and capture rings all have explicit limits. Requests that would exceed them get `resource_limit`. |
-| Testable | All host mutation goes through a `CommandRunner` / netlink interface with a fake implementation (CLAUDE.md). |
+| Small and boring (ADR-001) | The agent parses almost no lab-network protocols. SSH/Telnet clients, TFTP/FTP/HTTP/SFTP servers and Serial-over-IP live in unprivileged processes. The exception is the syslog receiver (§6.4), which currently runs in the agent. The agent *configures* daemons that need host access: dnsmasq, hostapd, chrony, tcpdump, nftables. |
+| Explicit binding (§46, §88 (5)) | Every network-facing service config names interfaces. Syslog and NTP serving bind selected interfaces only. |
+| Management-session safety | Changes that can cut the management path run as a transaction with confirm and automatic revert (§5.3). |
+| Persistence separation (§79) | Service specs carry `persistent` (default `false`). Only persistent specs are restored at start (§14). |
+| Bounded everything (§92) | Bodies, long-polls, streams, jobs, tool output and capture rings all have explicit limits. Requests beyond them get `resource_limit` (429). |
+| Testable | All host mutation goes through injectable seams (`Runner`, `Netlink`, `FS`, `Deps`) with fakes. |
+| Declarative where it fits | The service endpoints are `POST`/`PUT` of a spec that replaces the previous one with the same `id`. The generic `{"applied","changed","warnings"}` envelope of the original design was **not** built. Mount PUTs return `changed`. |
 
 ## 2. Transport, identity, authorization
 
-- Listener: `agent.listen` (default `127.0.0.1:7443`; in the container profile, the host loopback reachable
-  by host-network containers, see [`14-deployment.md`](14-deployment.md)). TLS 1.3 only, mutual auth,
-  certificates from the internal CA (ADR-005).
-- Identity is read from the client certificate's URI SAN `spiffe://csd/<name>`. A request whose identity is
-  not allowed gets `403 {"error":{"code":"forbidden"}}` and a `pki`/`audit` event.
-- Control calls are HTTPS/JSON. Streams are WebSocket over the same listener.
-- Errors use the `contracts.Error` envelope and the status mapping in `02-interfaces.md` §5.
+- Listener: `agent.listen` (default `127.0.0.1:7443`; container profile: the hostlink bridge gateway, see
+  [`14-deployment.md`](14-deployment.md)). The listener retries binding for up to 60 s while the address is
+  missing. TLS 1.3 only, mutual auth, certificates from the internal CA (ADR-005). The agent's own certificate is
+  rotated in process (`pki.Rotator`).
+- Identity is the client certificate's identity (`spiffe://csd/<name>`). A request whose identity is not allowed
+  gets `403 {"error":{"code":"forbidden"}}` with `details.identity`.
+- Control calls are HTTPS/JSON. Streams are WebSocket on the same listener.
+- Errors use the `contracts.Error` envelope and the status mapping in `02-interfaces.md` §5. Status mapping
+  inside the agent: `invalid_argument` 400, `forbidden` 403, `not_found` 404, `conflict` 409 (also `locked`,
+  `tx_denied`), `resource_limit` 429, `unavailable` 503, `internal` 500.
+- `--insecure-dev` serves plain HTTP on loopback only **with no authentication or authorization**. It exists for
+  development and tests, logs a warning three times at start, and must never be used on a real host.
+- A manual certificate override (`agent.tls.{cert,key,client_ca}`) replaces `<state>/pki/agent`. In that mode
+  `pki/renew` and `pki/crl` are served only if the CA is present on the host.
 
 ### 2.1 Authorization matrix (complete)
 
-This extends `02-interfaces.md` §7 with the additions of ADR-010, ADR-012, ADR-016 and ADR-017 (marked ✚).
+Two layers, both static tables compiled into the agent (no configuration can widen them):
 
-| Prefix | broker | app | recovery | csdctl |
+1. A **path matrix** (`pki.AgentMatrix` plus the `agentd` additions). The **longest matching prefix** decides; no
+   match means deny. Matching is on path-segment boundaries.
+2. **Per-action checks** inside `netsvc` (app identity only) and `system` (`system.IdentityActions` plus csdctl).
+
+Path matrix:
+
+| Prefix | broker | app | recovery | csdctl | agent |
+|---|---|---|---|---|---|
+| `health` | ✓ | ✓ | ✓ | — | ✓ (own `--healthcheck`) |
+| `serial/*` | ✓ | — | — | — | — |
+| `pty/*` | ✓ | — | — | — | — |
+| `usb/*` (other than below) | ✓ | — | — | — | — |
+| `usb/topology`, `usb/identify` | ✓ | ✓ | — | — | — |
+| `events` | ✓ | ✓ | — | — | — |
+| `network/*`, `services/*`, `pcap/*` | — | ✓ | — | — | — |
+| `storage/*` | — | ✓ | — | — | — |
+| `system/*` | — | ✓ | ✓ | ✓ | — |
+| `pki/*` | — | — | — | ✓ | — |
+| `pki/renew`, `pki/crl` | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+`pki/renew` accepts a CSR for the **caller's own identity only**. Only `pki/renew` and `pki/crl` are mounted
+(§13), so the `pki/*` row for csdctl is a reservation.
+
+Per-action table for `system/*` and `storage/*` (`agentd.SystemActions`):
+
+| Action | Routes | app | recovery | csdctl |
 |---|---|---|---|---|
-| `health` | ✓ | ✓ | ✓ | ✓ |
-| `serial/*` | ✓ | — | — | — |
-| `pty/*` | ✓ | — | — | — |
-| `usb/topology`, `usb/identify` | ✓ | ✓ | — | — |
-| `events` | ✓ | ✓ | — | — |
-| `network/*` | — | ✓ | ✓ (✚ `network/interfaces`, `network/addresses`, `network/changes` on the mgmt iface only; ADR-016) | — |
-| `services/*` | — | ✓ | — | — |
-| `pcap/*` | — | ✓ | — | — |
-| `storage/*` ✚ | — | ✓ | — | — |
-| `exec/*` ✚ | — | ✓ | — | — |
-| `vault/*` ✚ | — | ✓ | — | — |
-| `system/*` | — | ✓ | ✓ | ✓ |
-| `pki/renew` ✚ | ✓ (self) | ✓ (self) | ✓ (self) | ✓ (self) |
-| `pki/crl`, `pki/ca` (GET) | ✓ | ✓ | ✓ | ✓ |
-| `pki/issue`, `pki/revoke` | — | — | — | ✓ |
+| `system.read` | every `GET system/*` | ✓ | ✓ | ✓ |
+| `system.write` | `PUT system/timezone`, `POST system/services/{name}/restart` | ✓ | — | ✓ |
+| `system.update` | `update/stage`, `update/activate`, `update/commit` | ✓ | — | ✓ |
+| `system.rollback` | `update/rollback` | ✓ | ✓ | ✓ |
+| `system.packages` | `packages/upgrade`, `packages/upgradable?refresh=1` | ✓ | — | — |
+| `system.power` | `reboot`, `shutdown`, `DELETE power` | ✓ | ✓ | — |
+| `storage.read` / `storage.write` | `GET storage/*` / mounts PUT, DELETE, trim | ✓ | — | csdctl has `storage.read` in the table but the path matrix denies it |
 
-The matrix is a static table compiled into the agent, so no configuration can widen it. A matrix
-violation counts toward the `pki.authz_denied` health counter.
+`netsvc` actions (`network.read|write|tools`, `services.read|write`, `pcap.read|write`) are allowed for the `app`
+identity only.
+
+A matrix violation returns 403. A `pki.authz_denied` health counter and a `pki`/`audit` event were designed but not
+built (§16).
 
 ## 3. Common conventions
 
 | Item | Rule |
 |---|---|
 | Base | `/agent/v1` |
-| Request ID | `X-Request-Id` (ULID). Generated if absent and echoed back; appears in every agent log line. |
-| Principal | Mutating requests carry `X-CSD-Principal`: a JSON-encoded `contracts.Principal` of the *end user* on whose behalf the caller acts. It is used for audit only. **Authorization uses the mTLS identity, never this header.** |
-| Idempotency | `PUT` is idempotent by construction. `POST` that creates something accepts `Idempotency-Key`. The agent keeps the last 256 keys per identity for 24 h in memory and returns the original response on replay. On agent restart, objects carry a caller-supplied `id`, so a replayed create with a known id returns `200` with the existing object instead of `201`. |
-| Desired-state response | `{"applied": <object>, "changed": bool, "warnings": [..]}` |
-| Long-poll | `?wait=<dur>` (max 30 s). Returns early as soon as data exists. |
-| Async operations | Operations longer than 2 s return `202 {"operation_id":..}`. Poll `GET /agent/v1/operations/{id}` → `{id, kind, state: running\|succeeded\|failed\|canceled, progress, result, error}`. At most 64 operations are retained, for 1 h. The app maps these to public `jobs`. |
-| Sizes | JSON request bodies ≤ 1 MiB, except `system/update` uploads, which are streamed from a file path, never sent as a body. |
-| Time | RFC3339Nano UTC. Durations use Go syntax (`contracts.Duration`). |
+| Bodies | JSON. Unknown fields are rejected with 400 on the netsvc and system routes. Body limit: 64 KiB on serial, PTY and USB routes, 1 MiB on network, services, pcap, system and storage routes. |
+| Durations / times | Go duration strings (`"60s"`); timestamps RFC 3339 UTC. |
+| Lists | `contracts.Page` (`{"items":[...]}`), except where noted (serial ports return a bare array, events a bare array). |
+| Long-poll | `GET events` and `GET services/syslog/messages` take `wait=<dur>`; they return early as soon as data exists. |
+| Async operations | Long system operations return `202 {"operation_id","job"}` and are polled at `GET system/jobs/{id}` (§11). There is no generic `/operations` resource. Package, update and rollback jobs are exclusive. |
+| Idempotency | Operations are idempotent by construction: serial `open` returns the existing port, mount `PUT` with the same spec returns `changed:false`, `commit` of the current version returns 200, creating a service with an existing `id` replaces it. |
+
+The design's `X-Request-Id`, `X-CSD-Principal`, `Idempotency-Key`, `X-CSD-Mgmt-Peers` and `X-CSD-Busy` headers are
+**not** read by the agent (§16). Authorization uses the mTLS identity only. Management-interface detection is done by
+the agent itself from netlink data (§5.3).
 
 ## 4. Serial, PTY, USB (M1, fixed)
 
-These are already defined in `contracts/agent.go`. Only behaviour details are added here.
+These are defined in `contracts/agent.go`. Only behaviour details are added here.
 
 ```
 GET    /agent/v1/serial/ports                       -> []PortInfo
+GET    /agent/v1/serial/ports/{key}                 -> PortInfo
 POST   /agent/v1/serial/ports/{key}/open            PortOpenRequest -> PortInfo
 POST   /agent/v1/serial/ports/{key}/close
 PUT    /agent/v1/serial/ports/{key}/settings        SerialSettings  -> PortInfo
@@ -87,181 +125,150 @@ POST   /agent/v1/serial/ports/{key}/break           {"duration":"250ms"}
 GET    /agent/v1/serial/ports/{key}/stream?from_seq=N   (WebSocket, AgentFrame binary)
 POST   /agent/v1/pty                                PTYOpenRequest  -> PortInfo (key "pty:<id>")
 POST   /agent/v1/pty/{key}/resize                   {"cols":120,"rows":40}   (PUT /agent/v1/pty/{key}/size: deprecated alias)
-POST   /agent/v1/pty/{key}/signal                   {"signal":"INT"|"HUP"|"TERM"}
-DELETE /agent/v1/pty/{key}                          (SIGHUP, then SIGKILL after 5 s)
+DELETE /agent/v1/pty/{key}                          (SIGHUP, then SIGKILL after 2 s)
 GET    /agent/v1/usb/topology                       -> USBNode
-POST   /agent/v1/usb/identify                       {"path":"1-1.4","duration":"10s"}
-GET    /agent/v1/events?since=<seq>&wait=25s        -> {"events":[HostEvent], "next_seq":N}
+POST   /agent/v1/usb/identify                       {"path":"1-1.4","duration":"10s"}  -> 202
+GET    /agent/v1/events?since=<seq>&wait=25s&limit=N   -> []HostEvent
+GET    /agent/v1/health                             -> contracts.Health
+GET    /agent/v1/health/system                      -> health.Snapshot (§10)
 ```
+
+Port keys are one path segment and may be path-escaped. There is no `pty/{key}/signal` route.
 
 ### 4.1 Serial semantics
 
-- **Open is idempotent.** Opening a port that is already open returns the current `PortInfo`. It does not
-  reopen, and it applies `Settings` only if they differ (a `settings_changed` HostEvent is emitted).
+- **Open is idempotent.** Opening an already open port returns the current `PortInfo`. Settings are **not**
+  re-applied by `open`; use `PUT .../settings`.
 - **Keys are persistent identities** (`AdapterIdentity.Key`, §5), never device nodes. The agent resolves
   key → `/dev/tty*` on every hotplug event.
-- **Unplug.** The ring and seq counter survive. The stream emits `AgentFramePortGone`. On re-plug, the agent
-  reopens with the last settings and emits `AgentFramePortBack`. The broker session goes
-  `degraded` → `active` (doc 10). The seq never resets while the agent runs.
-- **Ring.** The default is 1 MiB (`agent.ring_size`). `PortOpenRequest.RingSize` may set 64 KiB–16 MiB.
-  Global cap: the sum of rings ≤ `agent.ring_total_max` (default 48 MiB; doc 15). A port opened beyond the cap is never refused (§88 (1)): it gets
-  a 256 KiB ring and a `resource.ring_reduced` warning event (doc 15).
+- **Unplug.** The ring and seq counter survive. The stream emits `AgentFramePortGone`. The agent retries
+  reopening every second and emits `AgentFramePortBack` on success. Events: `port.gone` (`reason`) and
+  `port.back` (`dev_node`). The broker session goes `degraded` → `active` (doc 10). Seq never resets while the
+  agent runs.
+- **Ring.** Default `agent.ring_size` (1 MiB; config range 4 KiB–64 MiB). `PortOpenRequest.RingSize` may be up to
+  16 MiB. There is **no global ring cap** (`ring_total_max`) and no `resource.ring_reduced` event (§16).
 - **Stream.**
-  - `from_seq=N` replays from N+1 if N+1 ≥ `TailSeq`. Otherwise it first emits `AgentFrameGap` with the lost
-    count, then continues from `TailSeq`.
-  - Exactly one stream per port may write. A second writer connection gets `409 conflict`. Extra read-only
-    streams (`?readonly=1`) are allowed, for ADR-014 pre-trigger reads.
-  - Client→agent binary messages are TX bytes, written in arrival order. Each written chunk is echoed as
-    `AgentFrameTXEcho`, carrying its own seq.
-- **Writes never block reads.** The reader goroutine owns the FD read side. TX goes through a bounded
-  per-port write queue (default 64 KiB). When the queue is full, the WebSocket stops reading
-  (TCP backpressure towards the broker only). RX continues.
-- **BREAK**: duration 10 ms–5 s (`tcsendbreak` / `TIOCSBRK`+`TIOCCBRK`).
-- **Lock checks happen in the broker** (ADR-003). The agent trusts the broker identity and only validates
-  ranges (`SerialSettings` baud 50–4 000 000, data bits 5–8).
+  - `from_seq=N` replays from N+1 when still retained. Otherwise an `AgentFrameGap` with the lost count comes
+    first. Without `from_seq` the stream is live-only. The response carries `X-CSD-Ring-Epoch`.
+  - At most `agent.max_streams` (default 32) streams run at once. More returns `resource_limit`.
+  - The agent does **not** enforce "one writing stream per port" or a `readonly` flag: any stream may send TX, and
+    TX from several streams is serialized in arrival order. Single-writer arbitration is the broker's job
+    (ADR-021).
+  - Client→agent binary messages (≤ 64 KiB each) are TX bytes, applied in arrival order. Text messages close the
+    stream. Each written chunk is echoed as `AgentFrameTXEcho` with its own seq. The agent pings every 30 s.
+- **Writes never block reads.** The reader goroutine owns the FD read side. TX goes through a bounded per-port
+  queue (64 messages). When it is full, `Send` blocks and the WebSocket stops reading, so TCP backpressure reaches
+  the broker only. RX continues.
+- **BREAK**: bounded duration (`tcsendbreak`).
+- **Lock checks happen in the broker** (ADR-003). The agent trusts the broker identity and validates only ranges
+  (`SerialSettings` baud, data bits).
 
 ### 4.2 PTY
 
-- Spawned as `PTYOpenRequest.User` (default `csd-shell`). `root` is refused unless
-  `agent.allow_root_shell: true` is set in `csd.yaml`; there is no API override (doc 04).
-- The environment is cleared, then `TERM=xterm-256color`, `LANG=C.UTF-8`, `HOME` and `USER` are set, plus
-  the `Env` allowlist (names matching `^[A-Z_][A-Z0-9_]{0,63}$`).
-- The PTY has the same ring and stream semantics as serial, with key `pty:<ulid>`. When the process exits,
-  the stream emits `AgentFramePortGone` with payload `{"exit_code":N}`. PTYs are never re-spawned
-  automatically (temporary per §79), but the broker may open a new one.
-- Limit: `agent.pty_max` (default 8).
+- Spawned as `PTYOpenRequest.User` (default `csd-shell`). `root` is refused unless `agent.allow_root_shell: true`
+  (or `--allow-root-shell`) is set. `agent.shell_user` must not be `root`.
+- The environment is built by the agent: `TERM=xterm-256color`, `HOME`, `USER`, `LOGNAME` and the shell are set.
+  Caller `Env` entries (at most 64, 4 KiB each) pass through a **denylist**: `LD_*`, `DYLD_*`, `HOME`, `USER`,
+  `LOGNAME`, `SHELL`, `PATH`, `IFS`, `ENV` and `BASH_ENV` are dropped.
+- PTYs use the same ring and stream semantics as serial, key `pty:<id>`. They are never re-spawned. At most 8
+  sessions (fixed, not configurable).
+- Local shells inherit the agent unit's sandbox (read-only `/usr` and `/etc`, private `/tmp`, closed device policy).
+  See `deploy/README.md` §2.
 
 ### 4.3 USB
 
-- **Topology** is built from sysfs `/sys/bus/usb/devices`. Hubs that support per-port power switching
-  (`uhubctl`-style, via the `usb-ports` sysfs `disable` attribute where available) are marked
-  `Identifiable`.
-- **Identify**, in order of preference:
-  1. toggle the port power for an LED blink pattern (on/off at 1 Hz for `duration`, max 30 s);
-  2. for FTDI chips, toggle CBUS/DTR if the adapter is not open.
-
-  If neither is possible, the call fails with `invalid_argument` and `details.reason="not_identifiable"`.
-  Identify never runs on a port with an open session unless `"force": true` (power-cycling disconnects the
-  adapter).
-- **Instability detection.** More than 3 disconnects in 10 min on the same physical path raises
-  `usb.unstable` with `{path, count, window}`, and the `USBNode` gets `Unstable=true` until 30 min pass
-  without a disconnect.
+- **Topology** is built from sysfs `/sys/bus/usb/devices`, rescanned on netlink hotplug events and every
+  `agent.rescan` (default 10 s).
+- **Identify** toggles the port for a blink pattern for up to 60 s. It returns `202` immediately and runs in the
+  background. If the port cannot be identified the call fails with `invalid_argument` before starting.
+- **Instability detection.** More than 3 disconnects within 10 min on the same adapter or hub port raises
+  `usb.unstable`. `usb.stable` follows when it clears. The `USBNode` carries the flag.
 - **Events** (`HostEvent.Type`): `adapter.added`, `adapter.removed`, `adapter.reconnected`, `usb.unstable`,
-  `usb.stable`, `usb.hub_added`, `usb.hub_removed`, `health.*` (§10), `network.*` (§5), `pcap.*`,
-  `service.*`, `time.*`. The event ring holds 4096 events. A `since` older than the ring returns a
-  synthetic `events.gap` event first.
+  `usb.stable`, `port.gone`, `port.back` and `health.<condition>[.cleared]` (§10). The event ring holds **1024**
+  events. `since` older than the ring returns a synthetic `events.gap` event first (`Data.lost`). A `since` beyond
+  the head (a cursor from a previous agent run) is treated as 0. `wait` defaults to 25 s (max 60 s). The response
+  is a bare JSON array with the header `X-CSD-Events-Head`. At most 16 concurrent long-polls.
+- `network.*`, `pcap.*`, `service.*` and `time.*` events are **not** emitted by the agent (§16). Callers poll the
+  status endpoints.
 
-## 5. Network interfaces, VLANs, addresses, routes, NAT (§46, §47, §51)
+## 5. Network interfaces, VLANs, addresses (§46, §47, §51)
+
+Field-level reference: [`netsvc/API.md`](../internal/agent/netsvc/API.md). Summary of what exists:
 
 ### 5.1 Objects
 
-```json
-// GET /agent/v1/network/interfaces -> [Interface]
-{
-  "name": "eth0",
-  "kind": "ethernet",            // ethernet | wifi | vlan | usb-ethernet | bridge | loopback | other
-  "mac": "00:00:5e:00:53:01",
-  "up": true, "carrier": true, "mtu": 1500, "speed_mbps": 100,
-  "addresses": [{"cidr": "192.0.2.10/24", "source": "static"}],   // static | dhcp | link
-  "dhcp_client": false,
-  "role": "management",           // management | service | lab | unmanaged
-  "carries_management_session": true,
-  "managed": true                 // csd manages config; false = leave alone
-}
-```
+`GET network/interfaces[/{name}]` returns `Interface`: `name`, `index`, `kind` (`ethernet | wifi | usb-ethernet |
+vlan | bridge | loopback | other`), `mac`, `mtu`, `admin_up`, `oper_state`, `addrs`, `speed_mbps?`, `driver?`,
+`usb_path?`, `parent?` and `vlan_id?` (VLANs), `management` (bool), `owner?` (`networkmanager`, `dhcpcd` or
+`systemd-networkd` when one owns the link) and `dhcp?` (client lease status).
 
-`carries_management_session` is computed live, not configured. It is true when either holds:
-- the interface has the local address of any **currently established** connection to a public
-  `listeners` entry of service `web`, or to the recovery listener;
-- the interface is the egress interface of the default route **and** a management listener is bound to an
-  address on it.
-
-The app passes the remote addresses of active web/API/MCP clients in `X-CSD-Mgmt-Peers`, so that the
-agent can do route lookups for each peer (`ip route get`) and mark the egress interfaces.
+The **management set** is computed by the agent from configured names (`agent.management_interfaces`), the
+interfaces holding `app.listeners` addresses, and the interface of the default route. `management: true` marks
+members of the set. There are no `role`, `carries_management_session`, `managed` or `dhcp_client` fields, and the
+`X-CSD-Mgmt-Peers` hint is not used.
 
 ### 5.2 Endpoints
 
-| Method & path | Body → response | Notes |
-|---|---|---|
-| `GET network/interfaces` | → `[Interface]` | Live netlink view merged with managed config |
-| `PUT network/interfaces/{name}` | `InterfaceConfig` → desired-state response | `{up, mtu, dhcp_client, role, persist}` |
-| `GET/PUT network/addresses/{name}` | `{"addresses":["198.51.100.1/24"], "persist":true}` | Replaces the full set of static addresses |
-| `GET network/vlans` | → `[VLAN]` | |
-| `PUT network/vlans/{parent}.{vid}` | `{"parent":"eth1","vid":30,"name":"eth1.30","persist":true}` | Creates or updates. Name ≤ 15 chars (IFNAMSIZ). |
-| `DELETE network/vlans/{name}` | | Refused (`conflict`) while a service references it, unless `?cascade=1` |
-| `GET/PUT network/routes` | `{"routes":[{"dst":"203.0.113.0/24","via":"198.51.100.254","dev":"eth1","table":"csd","metric":100}],"persist":true}` | Only in table `csd` (id 4242) plus `ip rule`s the agent owns. The main table is never edited, except for the mgmt default route through `network/changes`. |
-| `GET/PUT network/nat` | `NATConfig` | See below |
-| `POST network/changes` | `ChangeSet` → `202 {change_id, revert_at}` | Transactional; §5.3 |
-| `POST network/changes/{id}/confirm` | → `{state:"committed"}` | |
-| `POST network/changes/{id}/revert` | → `{state:"reverted"}` | |
-| `GET network/changes/{id}` | → `ChangeSet` with state | |
+| Method & path | Body → response |
+|---|---|
+| `GET network/interfaces`, `GET network/interfaces/{name}` | `Page<Interface>`, `Interface` |
+| `PUT network/interfaces/{name}/static` | `{addrs, gateway?, gateway6?, takeover?, revert_after?, persistent?}` → `ChangeResult` |
+| `POST network/interfaces/{name}/dhcp` | `{takeover?, revert_after?, persistent?}` → `ChangeResult` (starts the built-in DHCP client) |
+| `DELETE network/interfaces/{name}/dhcp[?revert_after=]` | `ChangeResult` (409 if not running) |
+| `PUT network/interfaces/{name}/link` | `{up, revert_after?}` → `ChangeResult` |
+| `POST network/vlans` | `{parent, id (1..4094), name?, persistent?}` → 201 `Interface` |
+| `DELETE network/vlans/{name}[?revert_after=]` | `ChangeResult` |
+| `GET network/transactions`, `GET network/transactions/{id}` | `Page<Transaction>` (0 or 1), `Transaction` |
+| `POST network/transactions/{id}/confirm`, `.../revert` | `Transaction` (`confirmed` / `reverted`) |
+| `GET services/nat`, `POST services/nat`, `GET services/nat/ruleset`, `GET|DELETE services/nat/{id}` | NAT (below) |
 
-`NATConfig` lists explicit forwarding plus masquerade rules. Nothing is implicit (§51):
+`ChangeResult` is `{applied, pending, transaction?, interface?}`. A `Transaction` is `{id, link, description,
+state: pending|confirmed|reverted, created_at, deadline, before}`.
 
-```json
-{
-  "rules": [{
-    "id": "01JD3K6Q8Z5V7N2M4P6R8T0W2Y",
-    "from_interface": "eth1",          // service/lab side
-    "from_cidr": "198.51.100.0/24",
-    "to_interface": "wlan0",           // upstream
-    "masquerade": true,
-    "persist": true
-  }],
-  "ip_forward": "auto"                  // auto = on iff at least one rule exists
-}
-```
+The DHCP client is pure Go (`nclient4`): it installs the lease address and router, renews at T1, and releases on
+stop. Taking over an interface from NetworkManager, dhcpcd or systemd-networkd needs `takeover: true`; the
+takeover is runtime-only (`nmcli ... managed no`, `dhcpcd -k`, or a transient `Unmanaged=yes` file in
+`/run/systemd/network`).
 
-The agent renders the whole `table inet csd` (forward and postrouting chains, default policy accept for
-non-csd traffic, which it leaves to distro rules) and applies it atomically with `nft -f`. A render failure
-leaves the previous table intact. `net.ipv4.ip_forward` is set only while rules exist. On removal of the
-last rule, it is restored to the value the agent recorded at first start.
+**NAT** is never implicit (§51). Rules `{id, from_interface?, from_subnet?, to, masquerade, persistent?}` are
+rendered into the agent's own tables `inet csd` (forward) and `ip csd_nat` (postrouting) and applied atomically
+with `nft -f -`. `net.ipv4.ip_forward` is set to 1 only while a rule exists. The previous value is persisted in
+`<state>/netsvc/nat-state.json` and restored when the last rule goes, at shutdown, and after a crash. Removing the
+last rule deletes both tables.
+
+There are **no** generic `network/addresses`, `network/routes`, `network/filter` or `PUT network/nat` endpoints,
+and no `table csd` policy routing (§16).
 
 ### 5.3 Management-interface safety (confirm with auto-revert)
 
-A change is **dangerous** if it can break the path an operator is using. That covers any address, route,
-up/down, DHCP-client, MTU, VLAN-parent or NAT change on an interface where
-`carries_management_session=true`, and any change to the main-table default route.
+A change is **guarded** if it touches an interface in the management set, or adds an address that overlaps a
+management subnet. Guarded changes (static address, DHCP start/stop, link up/down, VLAN delete) use the
+transaction mechanism built into the endpoints above:
 
-- A dangerous change sent to the plain `PUT` endpoints is refused with `409 conflict`,
-  `details.reason="management_interface"` and `details.use="network/changes"`.
-- Dangerous changes must go through `POST network/changes`:
+1. The agent snapshots the interface: addresses, admin state, default routes, DHCP state and VLAN parent.
+2. It writes `<state>/netsvc/iface-pending.json` (0600) **before** applying anything.
+3. It applies the change and arms the revert timer. `revert_after` defaults to 60 s, range 10 s–10 min.
+4. The response is a `ChangeResult` with `pending:true` and a `transaction`.
+5. The client must call `POST network/transactions/{id}/confirm` before `deadline`, otherwise the snapshot is
+   restored.
+6. Only one transaction may be pending. A second guarded change returns `409` with `details.transaction_id`.
+7. If the agent crashes, the pending file is reverted at the next start (`Service.Start`).
 
-```json
-{
-  "id": "01JD3M0000000000000000000A",
-  "description": "Move management to 192.0.2.20/24",
-  "operations": [
-    {"op": "put", "path": "network/addresses/eth0", "body": {"addresses": ["192.0.2.20/24"], "persist": true}}
-  ],
-  "confirm_timeout": "120s"        // 30s..600s, default 120s
-}
-```
+Unguarded changes (service and lab interfaces) apply directly.
 
-Agent algorithm:
-1. Validate all operations and render them in a **dry run**. Refuse if any fails.
-2. Snapshot the current state of every touched object, in memory and in
-   `/var/lib/csd/run/netchange-<id>.json` (so that an agent crash during the window still reverts on restart).
-3. Apply the operations in order. If any fails, revert immediately → `state=reverted`.
-4. Start a timer. Until `confirm`, the state is `pending_confirm`. The UI must reconnect through the new
-   path and call confirm. The app proxies the confirm from the **new** connection, which proves reachability.
-5. If the timer expires, or the agent restarts and finds an unexpired change file whose deadline has passed,
-   the agent reverts from the snapshot, emits `network.change_reverted` and deletes the file.
-6. Only one change set may be pending at a time. A second one gets `409 conflict`.
+Other management-plane refusals (all `409`): DHCP **serving** on a management interface; a Wi-Fi AP on a
+management interface without `confirm_management: true`; a DHCP **client** on an interface owned by another network
+manager without `takeover: true`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> validating
-    validating --> rejected : dry run fails
-    validating --> applying : ok
-    applying --> reverted : apply error
-    applying --> pending_confirm : applied, timer started
-    pending_confirm --> committed : confirm received
-    pending_confirm --> reverted : timer expired
-    pending_confirm --> reverted : revert requested
-    committed --> [*]
+    [*] --> pending : guarded change applied, timer armed
+    pending --> confirmed : confirm received before deadline
+    pending --> reverted : deadline passed
+    pending --> reverted : revert requested
+    pending --> reverted : agent restart (iface-pending.json found)
+    confirmed --> [*]
     reverted --> [*]
-    rejected --> [*]
 ```
 
 ```mermaid
@@ -269,366 +276,311 @@ sequenceDiagram
     participant UI as Browser (old path 192.0.2.10)
     participant App as csd-app
     participant Ag as csd-agent
-    UI->>App: change mgmt IP to 192.0.2.20
-    App->>Ag: POST network/changes (confirm_timeout 120s)
-    Ag->>Ag: snapshot, apply, start timer
-    Ag-->>App: 202 change_id, revert_at
-    App-->>UI: open https://192.0.2.20 and confirm within 120 s
-    UI->>App: (new path) POST confirm
-    App->>Ag: POST network/changes/{id}/confirm
-    Ag-->>App: committed
-    Note over Ag: without confirm the timer reverts to 192.0.2.10
+    UI->>App: change management IP to 192.0.2.20
+    App->>Ag: PUT network/interfaces/eth0/static (revert_after 120s)
+    Ag->>Ag: snapshot, write iface-pending.json, apply, arm timer
+    Ag-->>App: ChangeResult pending, transaction id and deadline
+    App-->>UI: open https://192.0.2.20 and confirm in time
+    UI->>App: (new path) confirm
+    App->>Ag: POST network/transactions/{id}/confirm
+    Ag-->>App: Transaction confirmed
+    Note over Ag: without confirm the timer restores 192.0.2.10
 ```
 
-Non-dangerous changes, on service or lab interfaces, apply directly and are still atomic per request.
+The csd-app side (a change-set API, and the proxying of the confirm over the new path) is **not wired**: `csd-app`
+does not yet expose these agent calls (§16).
 
 ### 5.4 Network tools (§48)
 
-These run in the agent because interface-bound raw sockets need `CAP_NET_RAW`. Each is a bounded operation.
+These run in the agent because interface-bound raw sockets need `CAP_NET_RAW`. Each run is capped at 5 minutes.
 
-| Endpoint | Body | Limits |
+| Endpoint | Request (all fields optional unless marked) | Limits |
 |---|---|---|
-| `POST network/tools/ping` | `{"target":"198.51.100.20","interface":"eth1","count":4,"interval":"1s","size":56,"timeout":"10s"}` | count ≤ 100, interval ≥ 200 ms |
-| `POST network/tools/traceroute` | `{"target":"203.0.113.5","interface":"wlan0","max_hops":30,"proto":"icmp\|udp\|tcp","port":443}` | max_hops ≤ 64, 3 probes/hop |
-| `POST network/tools/dns` | `{"name":"fortimanager.lab","type":"A","server":"198.51.100.1","interface":"eth1"}` | 5 s timeout |
-| `GET network/tools/neighbors?interface=eth1` | → `[{ip, mac, state, interface}]` | |
-| `POST network/tools/tcp-test` | `{"host":"198.51.100.20","port":22,"interface":"eth1","timeout":"3s"}` | → `{open, rtt_ms, error}` |
+| `POST network/tools/ping` | `{host (required), iface, count=4, interval="1s", timeout="2s", size=56, ipv6}` | count ≤ 100, interval 200 ms–10 s, timeout ≤ 10 s, size 8–1400 |
+| `POST network/tools/traceroute` | `{host, iface, max_hops=30, wait="2s", ipv6}` | max_hops ≤ 64, wait 1–10 s |
+| `POST network/tools/dns` | `{name, type=A, server, transport=udp\|tcp, timeout="5s", iface}` | timeout ≤ 30 s |
+| `POST network/tools/tcp-test` | `{host, port, iface, timeout="5s", ipv6}` | timeout ≤ 30 s |
+| `GET network/tools/neighbors?iface=` | → `{"items":[{link, ip, mac?, state}]}` | ≤ 4096 entries |
 
-- Results stream as NDJSON when the caller sends `Accept: application/x-ndjson`. Otherwise one JSON result
-  is returned at the end.
-- Concurrency: at most 4 tools at once. More gives `resource_limit`.
-- Implementation:
-  - ping and traceroute use raw ICMP sockets in Go, bound with `SO_BINDTODEVICE`;
-  - dns uses Go `net.Resolver` with a dialer bound to the interface;
-  - neighbors uses netlink.
+- The default response is aggregated `{"events":[...],"summary":{...},"truncated"?}` (≤ 1024 events). With
+  `?stream=1` or `Accept: application/x-ndjson` the response is NDJSON, one event per line plus a summary line.
+- Ping uses raw ICMP/ICMPv6 sockets bound with `SO_BINDTODEVICE`. DNS uses `miekg/dns` (A, AAAA, MX, TXT, NS,
+  CNAME, PTR, SOA, SRV, ANY). Neighbors come from netlink.
+- **Traceroute shells out** to the Debian `traceroute` binary (`traceroute -n -q 1 ...`), which the installer does
+  not install (§16). Arguments are passed as argv, never through a shell.
+- The design's global "at most 4 tools at once" limit is not implemented; each request is bounded individually.
 
-  No shelling out, so there is no injection surface.
+## 6. Services: dnsmasq, hostapd, chrony, syslog (§49, §50, §52–§54)
 
-## 6. Services: dnsmasq, hostapd, chrony (§49, §50, §52, §53)
+Services are **instances** with a caller-supplied `id` (`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`) and `persistent`
+(default `false`). The agent writes configs under `<run_dir>` (`/run/csd/agent`, tmpfs) and keeps leases under
+`/var/lib/csd/dnsmasq`. It runs the daemons as supervised children (restart with backoff), never through the distro
+units, which the installer masks. `GET /agent/v1/services` lists the stored specs
+(`{id, kind, persistent, config, updated_at}`). Persisted specs live in `<state>/netsvc/services.json`.
 
-All services are **instances** with a caller-supplied ULID `id`, desired state via `PUT`, and live status
-via `GET .../status`. The agent writes configs under `/run/csd/services/<kind>-<id>/` (temporary) or
-`/var/lib/csd/services/<kind>-<id>/` (persistent). It runs daemons as its own supervised children, never
-through the distro units, which the installer masks (§01 tech table).
+### 6.1 dnsmasq (DHCP + DNS)
 
-### 6.1 dnsmasq (DHCP + DNS), one instance per service network
+`GET|POST services/dnsmasq`, `GET|DELETE services/dnsmasq/{id}`, `GET services/dnsmasq/{id}/leases`.
+`Spec` = `{id, interface, dhcp, dns, persistent}`:
 
-```json
-// PUT /agent/v1/services/dnsmasq/{id}
-{
-  "id": "01JD3N00000000000000000001",
-  "interface": "eth1",
-  "listen_address": "198.51.100.1",
-  "dhcp": {
-    "enabled": true,
-    "range_start": "198.51.100.100", "range_end": "198.51.100.199",
-    "netmask": "255.255.255.0",
-    "gateway": "198.51.100.1",
-    "dns_servers": ["198.51.100.1"],
-    "lease_time": "1h",
-    "static_leases": [{"mac": "00:00:5e:00:53:10", "ip": "198.51.100.10", "hostname": "fgt-lab-a"}],
-    "options": [{"code": 66, "value": "198.51.100.1"}]       // e.g. TFTP server (§60)
-  },
-  "dns": {
-    "enabled": true,
-    "records": [{"name": "fortimanager.lab", "type": "A", "value": "198.51.100.10"}],
-    "upstreams": ["203.0.113.53"],
-    "upstream_interface": "wlan0"
-  },
-  "persist": false
-}
-```
+- `dhcp`: `{enabled, subnet, range_start, range_end, gateway, dns_servers, lease_time, domain?}`;
+- `dns`: `{enabled, records:[{name, addrs, wildcard?}], upstreams, use_system_resolv?}`.
 
-- Generated flags always include `--interface=<if> --bind-interfaces --except-interface=lo
-  --no-resolv --no-hosts --leasefile-ro`, with lease state kept by the agent via `--dhcp-script` into
-  `<dir>/leases.json`, and `--conf-file=<generated>`. `DHCP-option` values are validated per code; free-text
-  options are not passed through.
-- Refusals:
-  - the interface is the management interface and DHCP is enabled → `409 conflict`,
-    `reason="dhcp_on_management"`. Override with `"allow_on_management": true`, which the UI gates with an
-    explicit warning;
-  - the range is not inside the interface subnet → `invalid_argument`;
-  - two instances on the same interface → `conflict`.
-- `GET services/dnsmasq/{id}/leases` → `[{mac, ip, hostname, expires_at}]`.
-- Restart policy: exponential backoff from 1 s up to 60 s. After 5 failures in 10 min the instance becomes
-  `failed`, and a `service.failed` event is raised.
+There are no static leases, free-form DHCP options or per-instance `listen_address`.
 
-### 6.2 hostapd (Wi-Fi AP)
+- Rendered to `<run_dir>/dnsmasq/<id>.conf` with `bind-interfaces`, `interface=`, `except-interface=lo`, `no-resolv`
+  (unless `use_system_resolv`), `port=0` when DNS is disabled. Lease file `/var/lib/csd/dnsmasq/<id>.leases`.
+  The agent runs `dnsmasq --conf-file=… --keep-in-foreground` under a supervisor with restart backoff.
+- Refusals: DHCP on a management interface (`409`, DNS-only is allowed); the interface must hold an address inside
+  `subnet`; one instance per interface; at most 8 instances (`429`).
 
-```json
-// PUT /agent/v1/services/hostapd/{id}
-{
-  "interface": "wlan0", "ssid": "csd-lab", "country": "SE", "channel": 6, "hw_mode": "g",
-  "security": "wpa2-psk",                 // open | wpa2-psk | wpa3-sae | wpa2-wpa3
-  "passphrase_secret": "01JD3P00000000000000000001",   // vault reference
-  "passphrase": "<resolved by app, write-only, never echoed>",
-  "address": "198.51.100.65/26",
-  "dnsmasq_id": "01JD3N00000000000000000002",  // optional DHCP/DNS instance on the AP
-  "persist": true
-}
-```
+### 6.2 hostapd (Wi-Fi AP) and service AP
 
-- The app resolves `passphrase_secret` and sends `passphrase` only over mTLS. The agent writes it to a 0600
-  root-owned config under `/run/csd`, even for persistent instances: at boot the app re-sends the desired
-  state (§9). Persistent hostapd therefore starts once the app has reconciled. That delay is accepted
-  because the vault DEK is app-side (ADR-010).
-- If `wlan0` is the management interface (`carries_management_session`), the request is refused unless it
-  goes through `network/changes`.
-- Status: `{state, clients:[{mac, signal_dbm, connected_for}]}`.
+`GET|POST services/wifiap`, `GET|DELETE services/wifiap/{id}`, `POST services/wifiap/{id}/secret`, and the
+combined `services/service-ap` family (AP + gateway address + dnsmasq instance `sap-<id>` + optional NAT rule).
 
-### 6.3 chrony (NTP client and optional server)
+- Required: `ssid`, `security` (`wpa2 | wpa3 | wpa2-wpa3`), `passphrase` (8–63 printable ASCII), `channel`,
+  `country` (ISO 3166 alpha-2). `hw_mode` is derived from `channel`. There is no `open` security mode.
+- The passphrase exists only at call time and in `<run_dir>/hostapd/<id>.conf` (tmpfs, 0600), which is zero-filled
+  and removed on stop. It is never persisted, logged or returned.
+- A persistent AP is restored **without** its passphrase. If a `SecretSource` is configured it is asked;
+  otherwise the AP waits in state `needs_secret` until the app calls `POST .../{id}/secret`. (The agent has no vault
+  reference; the app resolves the secret and sends it, §12.)
+- A Wi-Fi AP on a management interface needs `confirm_management: true`.
+- The service AP applies steps in order (address, hostapd, dnsmasq, NAT) and undoes completed steps in reverse
+  order on failure.
 
-```json
-// PUT /agent/v1/services/chrony
-{
-  "servers": [{"host": "203.0.113.123", "iburst": true}],
-  "serve": [{"interface": "eth1", "allow": "198.51.100.0/24"}],   // §53 explicit service interfaces only
-  "timezone": "Europe/Stockholm"                                   // sets host tz (display); storage stays UTC
-}
-// GET /agent/v1/services/chrony/status
-{"synced": true, "stratum": 3, "offset_ms": 0.4, "source": "203.0.113.123", "leap": "normal", "last_step": "2026-11-28T08:00:01Z"}
-```
+### 6.3 chrony (NTP)
 
-- chrony is a singleton. The agent owns `/etc/chrony/conf.d/csd.conf` and reloads chrony with `chronyc reload sources`.
-- Serving is limited to an `allow` per bound interface. `bindaddress` uses the interface address. Without
-  `serve` entries, chrony serves nobody (`port 0` is not used; `cmdport` stays local).
-- `synced` feeds `system/time` and the `time_synced` health check (ADR-017).
+`GET services/ntp`, `PUT services/ntp/config`, `PUT services/ntp/timezone`.
 
-### 6.4 Not in the agent (ADR-008, ADR-009)
+- Upstream servers go to `/etc/chrony/sources.d/csd.sources` (applied with `chronyc reload sources`). Serving NTP
+  to selected interfaces goes to `/etc/chrony/conf.d/csd.conf` (one `allow <subnet>` per address of each selected
+  interface, `binddevice` when exactly one is selected); `systemctl restart chrony` runs only when that file
+  changed. Config shape: `{servers:[{host, pool?, iburst?, prefer?}], serve_interfaces, persistent?}`.
+- Status comes from `chronyc -c tracking` and `chronyc -c sources`.
+- The timezone is set only on explicit request (`timedatectl set-timezone`, validated against
+  `/usr/share/zoneinfo`). Storage stays UTC. `PUT system/timezone` (§11) does the same through `timedatectl`.
+- The installer keeps the distro `chrony` service. The agent only manages the two drop-in files above.
 
-The agent has **no syslog endpoints**. Syslog reception runs unprivileged in `csd-app` (events service)
-with `CAP_NET_BIND_SERVICE`, binding a specific interface address. The same holds for the TFTP, FTP,
-HTTP(S) and SFTP file-transfer servers (§60) and for Serial-over-IP listeners (broker, §35). The agent's
-role for them is limited to:
-- providing interface addresses (`network/interfaces`);
-- optional nftables accept rules if the host firewall is restrictive.
+### 6.4 Syslog receiver (implemented in the agent)
 
-That last role uses `network/nat`'s sibling `PUT network/filter`, with
-`{"accept":[{"interface","proto","port"}]}`, rendered into the same `inet csd` table, input chain.
+ADR-008 proposes an unprivileged receiver in `csd-app`. What exists is a receiver in the agent
+(`internal/agent/netsvc/syslogd`), kept there for now (see the implementation note in ADR-008).
+
+`GET services/syslog/receivers`, `GET|PUT|DELETE services/syslog/receivers/{id}`, `POST .../{id}/start|stop`,
+`GET services/syslog/stats`, `GET services/syslog/messages?since=N&limit=N&wait=5s`.
+
+- `ReceiverConfig` = `{id?, interfaces, port=514, udp, tcp, max_message?, persistent?}`. It binds UDP and/or TCP
+  on every address of each selected interface. Use a high port (for example 5514) to avoid the privileged 514.
+- RFC 3164 and RFC 5424 are parsed. TCP accepts octet-counting and LF framing (RFC 6587). No TLS (6514).
+- Buffers are bounded: an output channel of 1024 (when full, messages are dropped and counted), a 512-entry ring
+  behind `/messages` (long-poll `wait` ≤ 30 s), at most 16 receivers with 32 TCP connections each.
+- `csd-agent` drains the output channel itself so the drop counter stays meaningful. **Nothing persists syslog
+  messages**: there is no `.slg` segment writer and no trigger consumer (§16). Consumers read the ring through
+  `/messages`.
+- The same agent also hosts none of the TFTP, FTP, HTTP(S), SFTP or Serial-over-IP servers.
 
 ## 7. Packet capture (§41, §55)
 
-Captures run `tcpdump` as a child process with dropped privileges (`-Z csd`; tcpdump drops to the user
-after opening the socket). It writes into the pcap storage category, resolved by the storage routing in
-doc 12.
+Field-level reference: [`netsvc/API.md`](../internal/agent/netsvc/API.md) "Packet capture". All paths are below
+`/agent/v1/pcap`.
 
-```json
-// POST /agent/v1/pcap/captures
-{
-  "id": "01JD3Q00000000000000000001",
-  "interface": "eth1",
-  "filter": "host 198.51.100.20 and not port 22",   // BPF; validated with `tcpdump -d` before start
-  "snaplen": 262144,
-  "max_duration": "10m",
-  "max_bytes": 104857600,
-  "output": {"category": "pcap", "name": "fgt-lab-a-ha.pcap"},
-  "persist": false
-}
-// -> 201 {"id":..., "state":"running", "path":"files/pcap/2026-11-28/fgt-lab-a-ha.pcap", "started_at":..}
-POST   /agent/v1/pcap/captures/{id}/stop        -> {"state":"stopped","bytes":N,"packets":N}
-GET    /agent/v1/pcap/captures                  -> [Capture]
-GET    /agent/v1/pcap/captures/{id}
-DELETE /agent/v1/pcap/captures/{id}             (stop + leave file; file deletion is a files operation)
-```
+| Method & path | Notes |
+|---|---|
+| `GET limits` | `{limits, usage:{running, ring_bytes}}` |
+| `POST validate-filter` | `{interface?, filter}` → `{valid:true, program}` or 400 (`tcpdump -d`) |
+| `GET captures`, `POST captures`, `GET captures/{id}`, `POST captures/{id}/stop`, `DELETE captures/{id}[?keep_file=1]` | `CaptureSpec{id?, interface, filter?, duration?, max_bytes?, count?, snaplen?, background?, persistent?}` |
+| `GET captures/{id}/file` | download as `application/vnd.tcpdump.pcap` |
+| `GET rings`, `POST rings`, `GET rings/{id}`, `POST rings/{id}/trigger`, `POST rings/{id}/stop`, `DELETE rings/{id}` | pre-trigger rings (§7.1) |
+| `GET files`, `GET files/{name}`, `DELETE files/{name}` | finished pcap files (409 while being written) |
 
-- BPF filters are passed as a single argv element (no shell) and must compile with `tcpdump -d`.
-- The output path is computed by the agent from `category` + `name` (name sanitized to
-  `[A-Za-z0-9._-]{1,128}`). Callers never pass absolute paths.
+- Command: `tcpdump -i IF -n -U -w <state>/files/pcap/<id>.pcap [-c N] [-s N] -- <filter>`. The filter tokens come
+  after `--` so they can never parse as options. The output path is computed from the validated id; callers never
+  pass paths. The design's `output {category, name}` and the `files/pcap/<date>/` layout were not built, and
+  captures are **not** routed through the storage categories of doc 12 (they always land under `<state>/files/pcap`).
+- `stop_reason` is one of `duration`, `size_limit`, `count`, `exited`, `stopped`, `shutdown`, `error`.
+- tcpdump runs as a supervised child. The agent does not drop tcpdump's privileges with `-Z`.
+- Only captures with `background: true` and rings with `persistent: true` are restored after an agent restart.
 
 ### 7.1 Disk ring pre-trigger (`pcap/rings`)
 
-A ring is a long-running `tcpdump -C <file_mb> -W <files>` writing to
-`/var/lib/csd/pcap/rings/<id>/ring.pcapN` (ADR, 01 §1). RAM use is just tcpdump's buffer (`-B 2048` KiB).
+A ring runs `tcpdump … -C <file_mb> -W <file_count> -w <state>/pcap-ring/<id>/ring.pcap` and is always
+disk-backed (it is never moved to network storage).
 
-```json
-// PUT /agent/v1/pcap/rings/{id}
-{"interface":"eth1","filter":"","file_size":"8MiB","files":8,"persist":true}
-// -> {"applied":{..., "capacity_bytes": 67108864, "estimated_window": "4m20s"}}
-POST /agent/v1/pcap/rings/{id}/snapshot
-{"pre":"60s","post":"5m","output":{"category":"pcap","name":"trigger-ha-failover.pcap"}}
-// -> 202 {"operation_id":..}
-```
+`RingSpec{id, interface, filter?, pre_window, post_window?, file_mb=8, file_count=8, snaplen?, rearm?, persistent?}`.
 
-Snapshot algorithm:
-1. Note `T0 = now`.
-2. Keep the ring running and wait `post`.
-3. Select the ring files whose time spans overlap `[T0-pre, T0+post]`. The agent tracks first and last
-   packet timestamps per file.
-4. Merge them into one output, filtering packets to the window (a pure-Go pcap reader and writer, no mergecap).
-5. If the oldest retained packet is newer than `T0-pre`, the result carries
-   `"pre_truncated": true, "achieved_pre": "41s"`.
+Trigger algorithm (`POST rings/{id}/trigger`, `409` unless armed):
+1. Record the trigger time and keep capturing for `post_window`, then stop tcpdump.
+2. Merge the ring files in **pure Go**, ordered by packet timestamp across files (wrapped files are handled, file
+   names are never trusted for ordering). Packets older than trigger − `pre_window` are dropped. All four classic
+   pcap formats (µs and ns, either byte order) are read, with bounded memory.
+3. Write `<state>/files/pcap/<id>-<YYYYMMDDTHHMMSSZ>.pcap` and record it under `outputs`.
+4. With `rearm`, the ring is armed again.
 
-Admission control:
-- the sum of all `files × file_size` must stay ≤ `agent.pcap_ring_quota` (default 512 MiB, and at most
-  25 % of the free space on the target);
-- at most 2 rings run at once;
-- at most 2 snapshots run at once.
+There is no `snapshot` endpoint and no `pre_truncated` / `achieved_pre` result.
 
-Over the limit, the request fails with `resource_limit` and `details.quota`, `details.used`. The pcap
-quota is also enforced at retention level (doc 12).
+Admission control (`429 resource_limit` with a message naming the limit and current usage):
+
+| Limit | Default |
+|---|---|
+| Concurrent tcpdump processes | 2 |
+| Ring disk quota (sum of `file_mb × 1e6 × file_count`) | 256 MB |
+| Per-capture size | 100 MB |
+| Ring file size / count | 64 MB / 32 files |
+| Duration / window | 24 h / 1 h |
+
+The 25 %-of-free-space bound and pcap retention integration of doc 12 are not implemented.
 
 ## 8. Storage targets and mounts (§67)
 
-The agent alone mounts filesystems. The app's storage service owns the model and the routing (doc 12) and
-asks the agent to converge mounts.
+The agent alone mounts filesystems. The app's storage service owns the model and routing (doc 12) and asks the
+agent to converge mounts through `internal/agent/system/mountclient` (which implements `storage.Mounter`). Field
+level: [`system/API.md`](../internal/agent/system/API.md) "Storage".
 
-```json
-// PUT /agent/v1/storage/targets/{id}
-{
-  "id": "01JD3R00000000000000000001",
-  "kind": "nfs",                     // local | usb | ssd | smb | nfs
-  "source": "198.51.100.30:/export/csd",
-  "options": {"vers": "4.1"},
-  "smb": {"username": "csd", "password": "<resolved by app>", "domain": ""},   // smb only; write-only
-  "device": {"fs_uuid": "8c1e0000-0000-4000-8000-000000000001"},              // usb/ssd: by UUID, never /dev/sdX
-  "mount_point": "/var/lib/csd/mnt/01JD3R00000000000000000001",
-  "read_only": false,
-  "persist": true
-}
-// -> {"applied":..., "state":"mounted", "free_bytes":N, "total_bytes":N}
-GET  /agent/v1/storage/targets/{id}/status   -> {state: mounted|unmounted|error|missing, free_bytes, total_bytes, fs_type, last_error}
-POST /agent/v1/storage/targets/{id}/unmount  {"force":false}
-GET  /agent/v1/storage/devices               -> block devices (by UUID, label, size, fs, removable)
-POST /agent/v1/storage/devices/{uuid}/format {"fs":"ext4","label":"CSD-DATA","confirm":"8c1e0000-..."}  // destructive; confirm must equal uuid
+```
+GET    /agent/v1/storage/devices                    -> {"items":[BlockDevice]}   (lsblk, flattened, ≤ 128)
+PUT    /agent/v1/storage/mounts/{id}                -> {"applied","changed","status","warnings"}
+GET    /agent/v1/storage/mounts                     -> {"items":[MountStatus]}
+GET    /agent/v1/storage/mounts/{id}                -> MountStatus
+DELETE /agent/v1/storage/mounts/{id}[?force=1]      -> 204 (busy: 409, force: lazy umount)
+POST   /agent/v1/storage/mounts/{id}/trim           -> {"trimmed_bytes","output"}   (usb/ssd)
 ```
 
+PUT body: `{kind: smb|nfs|usb|ssd, source, options:[..], credentials?{username,password,domain}, read_only, persist,
+mount_point?, timeout}`. `local` is not a mountable kind. There is **no** `unmount` POST and **no format
+endpoint** (the agent never formats anything).
+
 Rules:
-- Mount points are always under `/var/lib/csd/mnt/<target-id>`.
-- Mount options always include `nodev,nosuid,noexec`, and for local filesystems `noatime,commit=60`
-  (SD wear, doc 12).
-- SMB credentials go to a 0600 root credentials file under `/run/csd`.
-- The root filesystem and the filesystem containing `/var/lib/csd/db` can never be unmounted or formatted
-  (`conflict`).
-- Hot-unplug of a USB target emits `storage.target_missing`. Writers that route to it then fall back as
-  doc 12 specifies.
-- Ownership: after a mount the agent ensures `csd:csd 0750` on the category subdirectories.
+- Mount points are always `/var/lib/csd/mnt/<id>`. Any other `mount_point` is `invalid_argument`.
+- Mount options always include `nodev,nosuid,noexec` (plus `ro` when read-only). Other options must be on an
+  allowlist per kind (`user=`, `password=`, `uid=`, `exec`, `suid`, `dev`, `rw` are refused).
+  Defaults: SMB `vers=3.0` with `uid/gid` of the `csd` user, `file_mode=0640,dir_mode=0750`; NFS `nfs4` with
+  `soft,timeo=50,retrans=2`; usb/ssd `noatime` and `commit=60` on ext3/ext4.
+- Mounting uses `systemd-mount` / `systemd-umount` (mount units in the host namespace) because the agent runs
+  with `ProtectSystem=strict` and a private mount namespace.
+- USB/SSD sources are resolved by UUID, PARTUUID or LABEL and checked against `lsblk`. Only external, eligible
+  devices (never the root disk) qualify.
+- SMB credentials go to `<run_dir>/mnt/<id>.cred` (0600), are passed as `credentials=<file>` and removed after the
+  attempt. They are never stored.
+- After a read-write mount of a POSIX filesystem the agent runs `chown csd` and `chmod 0750` on the mount point and
+  writes the marker file `.csd-target` (the target id). A different id yields `marker: "mismatch"` and a warning.
+- A `PUT` with the same kind, source, options and read-only on a mounted target returns `changed:false`. Different
+  settings on a mounted target return `409` (unmount first).
+- Specs (without credentials) persist in `<state>/system/mounts.json`. At agent start, **in the background**,
+  persistent specs are mounted again (failures go to `error` with `last_error`), SMB specs that need credentials go
+  to `needs_credentials` until the app PUTs them again, and temporary specs are unmounted and dropped.
+- `MountStatus.state`: `mounted | unmounted | error | needs_credentials`.
+- Hot-unplug: the status reports the failure on the next read. There is no `storage.target_missing` event and no
+  protection that refuses unmounting the filesystem that holds the DB (§16).
 
 ## 9. Script execution (`exec/runs`, ADR-012)
 
-```json
-// POST /agent/v1/exec/runs
-{
-  "id": "01JD3S00000000000000000001",
-  "interpreter": "python3",              // sh | bash | python3
-  "script": "import sys\nprint(sys.argv[1])\n",
-  "args": ["198.51.100.20"],
-  "env": {"TARGET_IP": "198.51.100.20", "API_TOKEN": "<resolved secret>"},
-  "stdin": "",
-  "timeout": "60s",
-  "limits": {"memory": "64MiB", "cpu_quota": "50%", "tasks": 32, "stdout_max": "1MiB", "stderr_max": "1MiB"},
-  "network": true,
-  "input_files": [{"name": "config.txt", "file_ref": "configs/fgt-lab-a.conf"}],
-  "collect_files": ["result.json"]
-}
-// -> 202 {"id":..., "state":"running"}
-GET    /agent/v1/exec/runs/{id}?wait=25s
-// -> {"state":"succeeded|failed|timeout|oom|canceled","exit_code":0,"stdout":"..","stderr":"..",
-//     "stdout_truncated":false,"duration":"1.2s","files":[{"name":"result.json","size":120,"sha256":".."}]}
-GET    /agent/v1/exec/runs/{id}/files/{name}     (download collected file; max 16 MiB)
-DELETE /agent/v1/exec/runs/{id}                   (cancel: SIGTERM, SIGKILL after 5 s; or purge result)
-```
-
-- The process runs as `csd-script` in a transient systemd **service** (`systemd-run --wait --pipe --collect -p User=csd-script ...`) with the properties listed in ADR-012. The
-  work dir is `/var/lib/csd/run/scripts/<id>/`. `input_files` are copied in by the agent from the files
-  root (paths validated against the files root, no `..`, no symlinks out).
-- `env` keys must match `^[A-Z_][A-Z0-9_]{0,63}$`. Values are never logged; the agent logs only the key names.
-- Concurrency: `exec.max_concurrent` (default 2). Excess runs → `resource_limit`. Results are retained for
-  15 min or until fetched and deleted.
-- Idempotency: a repeated `POST` with the same `id` returns the existing run.
+**Not implemented.** There is no `exec/*` route, no `csd-script` user and no transient-unit runner in the agent
+(§16). ADR-012 remains the design intent. The only systemd-run use in the agent is the system service (§11).
 
 ## 10. Health (§76)
 
 ```json
 // GET /agent/v1/health  -> contracts.Health
 {
-  "component": "agent", "status": "ok", "version": "1.0.0", "uptime": "72h3m",
-  "checks": {"serial": "ok", "time_synced": "ok", "pki": "ok", "storage": "ok", "power": "ok"}
-}
-// GET /agent/v1/system/info
-{
-  "hostname": "csd-lab", "platform": "linux/arm64", "model": "Raspberry Pi 3 Model B Rev 1.2",
-  "kernel": "6.12.0", "os": "Debian GNU/Linux 13", "uptime": "72h3m",
-  "cpu": {"cores": 4, "load1": 0.31, "temp_c": 51.2},
-  "memory": {"total": 949100544, "available": 612000000},
-  "power": {"undervoltage_now": false, "undervoltage_occurred": true, "throttled_now": false,
-            "freq_capped_occurred": false, "soft_temp_limit_now": false, "raw": "0x50000"},
-  "watchdog": {"device": "/dev/watchdog", "enabled": true, "timeout": "15s"},
-  "csd_units": [{"name": "csd-broker", "state": "active", "restarts": 0}]
+  "component": "agent", "status": "ok", "version": "1.0.0", "uptime": "72h3m0s",
+  "checks": {"host": "ok", "certificate": "ok", "api": "ok", "netsvc": "ok"}
 }
 ```
 
-- Pi power flags come from the firmware mailbox (`vcgencmd get_throttled` equivalent, read through
-  `/dev/vcio` or `/sys/devices/platform/soc/soc:firmware/get_throttled`). On other platforms `power` is
-  omitted.
-- Health events (`HostEvent`): `health.undervoltage`, `health.throttled`, `health.temp_high` (≥ 80 °C),
-  `health.disk_low` (< 10 % free on any target), `health.memory_low` (MemAvailable < 64 MiB),
-  `health.recovered`. All are edge-triggered with a 60 s hysteresis.
-- Sampling every 5 s. No unbounded history: the agent keeps 1 h at 5 s resolution in a fixed ring
-  (720 samples). Long-term history is the app's job (sampled into events only on threshold crossings, no
-  time-series DB on SD).
+- Registered checks: `host` (degraded when a host condition below is active, with a list in the message),
+  `certificate` (degraded when expired or past 2/3 of its lifetime; **never failing**, so the watchdog cannot
+  restart the agent over a clock or expiry problem, ADR-017), `api` (the listener accepts connections) and `netsvc`.
+  The report is `ok`, `degraded` or `failing`. Each check has a 2 s budget.
+- The agent notifies systemd (`READY=1`, `WATCHDOG=1` while health is not failing, `STOPPING=1`).
+- `agent --healthcheck` calls this endpoint with the agent's own certificate and exits 0 for `ok`/`degraded`.
+- `GET /agent/v1/health/system` returns the latest `health.Snapshot` (sampled every `agent.health_interval`,
+  default 10 s): `{ts, cpu_percent, mem_total_bytes, mem_available_bytes, temps[], storage[{path, total_bytes,
+  free_bytes, used_pct}], throttle{raw, under_voltage, freq_capped, throttled, soft_temp_limit, *_occurred},
+  net[], conditions{}, collect_errors[]}`. Throttle flags come from the firmware (`get_throttled` via sysfs, else
+  `vcgencmd`) and are omitted on other platforms. Storage paths default to `/` and the state dir
+  (`agent.storage_paths`).
+- Conditions and thresholds: `undervoltage`, `freq_capped`, `throttled`, `soft_temp_limit`, `temperature_high`
+  (≥ 80 °C), `memory_low` (available < 5 %), `storage_low` (used ≥ 90 %). Each transition emits a `HostEvent`
+  `health.<condition>` and, on recovery, `health.<condition>.cleared`. There is **no hysteresis**, and no
+  720-sample history ring (the agent keeps only the latest sample).
+- There is no `GET system/info`; the design's `hostname`, `os`, `watchdog` and `csd_units` fields are covered
+  by `health/system` (resources) and `system/services` (units, §11).
 
-## 11. System: time, units, packages, update, reboot, shutdown, watchdog (§76–§82)
+## 11. System: time, units, packages, update, power (§76–§82)
 
-| Endpoint | Body / response | Notes |
+Field-level reference: [`system/API.md`](../internal/agent/system/API.md). All routes are below `/agent/v1/system`.
+
+| Endpoint | Action | Notes |
 |---|---|---|
-| `GET system/info` | above | |
-| `GET system/time` | `{"now","time_synced","source","clock_last","last_step_ms"}` | ADR-017 |
-| `PUT system/time` | `{"set":"2026-11-28T10:00:00Z"}` | Only when `time_synced=false`; refused if earlier than `clock.last` (ADR-017) |
-| `GET system/units` | `[{"name","state","restarts","since"}]` | csd units only |
-| `POST system/units/{name}/restart` | | Allowed for `csd-broker`, `csd-app*`, `csd-recovery`. The agent restarting itself uses `system/agent/restart` (systemd restarts it; the response is sent before exit). |
-| `GET system/packages/updates` | → `[{name, current, candidate, security}]` | `apt-get -s upgrade` parsed; needs network or a local mirror (§77) |
-| `POST system/packages/upgrade` | `{"packages":["openssl"]\|"all","reboot_if_required":false}` → 202 op | Runs `apt-get` non-interactively with a pre-update backup hook (doc 13) |
-| `POST system/update/stage` | `{"bundle_path":"/var/lib/csd/updates/incoming/csd-1.1.0.csdb"}` → 202 op | Verifies the signature and manifest (doc 13), unpacks into `/opt/csd/releases/<ver>.staging/` |
-| `POST system/update/activate` | `{"version":"1.1.0","health_timeout":"180s"}` → 202 op | Switches the `current` symlink, restarts units, starts the health gate; auto-rollback on failure (doc 13) |
-| `POST system/update/commit` | `{"version":"1.1.0"}` | Called by the app after the health gate passes; marks the version good |
-| `POST system/update/rollback` | `{"to":"1.0.0"}` | |
-| `GET system/update/state` | → `{current, previous, pending, state, boot_attempts}` | |
-| `POST system/reboot` | `{"reason":"..","delay":"5s"}` | Audited. Persists the reason to `/var/lib/csd/run/last-reboot.json`. |
-| `POST system/shutdown` | `{"reason":"..","delay":"5s"}` | |
-| `GET/PUT system/watchdog` | `{"enabled":true,"timeout":"15s"}` | Hardware watchdog `/dev/watchdog` (bcm2835_wdt). The agent pets it only while its own health loop is alive. Escalation lives in doc 13 (§81). |
+| `GET time` | `system.read` | `timedatectl show`: `now`, `timezone`, `ntp_enabled`, `ntp_synchronized`, ... No `clock.last` and no `PUT time`. |
+| `GET timezone[?list=0]`, `PUT timezone` | read / write | Validated against `timedatectl list-timezones`. |
+| `GET services` | read | `UnitStatus` of csd units, `chrony`, `dnsmasq`, `hostapd` and any `csd*`, `dnsmasq*`, `hostapd*`, `chrony*` unit (≤ 64). `dnsmasq`/`hostapd` show `masked` (csd runs its own instances). |
+| `POST services/{name}/restart` | write | Allowlist: `csd-broker`, `csd-app`, `csd-recovery`, `csd-agent` (`--no-block`, so the response is sent first). |
+| `GET versions` | read | `{current, previous, installed, staged, recovery}` from `/usr/lib/csd`. |
+| `GET packages/upgradable[?refresh=1]` | read (+ packages) | `apt list --upgradable` (≤ 2000). `refresh=1` runs `apt-get update` first. Alias `GET packages/updates` returns the bare array. |
+| `POST packages/upgrade` | packages | `{packages, confirm:true, force}` → 202 job. |
+| `POST update/stage`, `POST update/activate`, `POST update/commit`, `POST update/rollback`, `GET update/state` | update / rollback | See [`13-update-recovery.md`](13-update-recovery.md) §4. |
+| `GET jobs`, `GET jobs/{id}` | read | Async operations. |
+| `POST reboot`, `POST shutdown`, `GET power`, `DELETE power` | power / read | Two-step with a confirm token (§11.1). |
 
-Bundle files reach `updates/incoming/` through the app's upload (the files service writes the path). The
-agent then reads them from there. Uploads never travel through the agent API body.
+**Why everything goes through systemd.** `csd-agent.service` runs with `ProtectSystem=strict`,
+`DevicePolicy=closed` and a private mount namespace: it cannot write `/usr/lib/csd`, `/var/lib/apt`, and a mount it
+makes itself is invisible to `csd-app`. So installer runs, `apt-get upgrade` and mounts are started as
+transient units (`systemd-run --unit=csd-update-<id>`, `csd-os-update.service`, `systemd-mount`), outside the
+agent's cgroup and sandbox.
+
+**Jobs.** `stage`, `activate`, `rollback` and `packages/upgrade` return `202 {"operation_id","job"}`. Only one job
+runs at a time (`409` with `details.active`). `Job` = `{id, kind (update.stage | update.activate |
+update.rollback | packages.upgrade), state (running|succeeded|failed|canceled), progress, result, error, unit,
+params, output, created_at, finished_at, deadline, kill_on_deadline}`. 64 jobs are retained (finished ones for
+1 h) with 64 KiB of output each. The journal `/var/lib/csd/system/jobs.json` (0600) survives restarts: on start the
+first running unit job is polled again, and running in-process jobs (stage) are marked `failed`. Installer jobs
+get 2 × health timeout + 30 min and are never killed; apt jobs get 1 h.
 
 ### 11.1 Reboot/shutdown guard
 
-`reboot` and `shutdown` return `409 conflict` with `details.active` when any of these are running:
-- active config deployments, signalled through the `X-CSD-Busy` hint from the app;
-- pending network change sets;
-- running update operations.
+Power actions use a confirm token: the first call returns `200 {"state":"confirm_required","confirm_token",
+"expires_at"}`, the second (same body plus `confirm_token`) returns `202 {"state":"scheduled","at"}`. The token is
+single use, bound to the action and valid for 60 s. `reason` is 1–200 characters, `delay` 1 s–1 h (default 5 s).
 
-Override with `"force": true`.
+Without `"force": true` the request returns `409 conflict` (`details.active`) while the installer maintenance flag
+(`/var/lib/csd/watchdog/maintenance`, valid only while its pid is alive in the same boot) is live or a job is
+running. It always returns `409` while another power action is scheduled. `DELETE power` cancels.
+
+When the timer fires the agent appends one line to `/var/lib/csd/watchdog/history.jsonl` in the exact format of
+`scripts/csd-escalate.sh` (`action:"manual_reboot"`), writes `/var/lib/csd/run/last-reboot.json`, and runs
+`systemctl reboot` or `poweroff`. Manual reboots do not use the escalation reboot budget. A scheduled action lives in
+memory only and is dropped if the agent restarts first. The design's `X-CSD-Busy` hint (active config deployments)
+and pending-network-transaction check are not part of the guard (§16).
 
 ## 12. Vault (ADR-010)
 
-```
-POST /agent/v1/vault/unwrap   {"vault_id":"01JD3T00000000000000000001","wrapped_dek_b64":".."} -> {"dek_b64":".."}
-POST /agent/v1/vault/rewrap   {"vault_id":..,"wrapped_dek_b64":..}  -> {"wrapped_dek_b64":..,"kek_version":2}
-GET  /agent/v1/vault/status   -> {"kek_version":2,"sealed":false,"mode":"auto|sealed"}
-POST /agent/v1/vault/unseal   {"passphrase":".."}    (sealed mode only)
-POST /agent/v1/vault/kek/rotate                       (new KEK; old kept until rewrap of all vault_ids confirmed)
-```
-
-- Identity `app` only (and `recovery` for `unseal`).
-- `unwrap` is rate-limited to 10/min and audited (`audit.vault_unwrap`, no key material).
-- In sealed mode `unwrap` returns `503 unavailable`, `details.reason="vault_sealed"`.
-- Responses carry `Cache-Control: no-store`. The agent zeroes buffers after use.
+**Not implemented in the agent.** There are no `vault/*` routes. The vault is app-local
+(`internal/app/secrets`): `/var/lib/csd/vault/{master.key, keyring.json, records/}` (csd:csd 0700), with an optional
+master passphrase (argon2id). The root-held KEK, `unwrap`/`rewrap` and sealed-mode unseal of ADR-010 are not built,
+so anyone who can read `master.key` as `csd` can decrypt all secrets (documented in the package). See §16.
 
 ## 13. PKI (ADR-005, ADR-017)
 
+Mounted: `POST /agent/v1/pki/renew` and `GET /agent/v1/pki/crl` (only when the CA is present on the host). The
+design's `pki/ca`, `pki/issue` and `pki/revoke` endpoints do not exist: issuing and revoking is done locally by
+root with `csdctl pki init | issue <component> | revoke <component|serial> | list --state-dir DIR`.
+
 ```
-POST /agent/v1/pki/renew   {"csr_pem":"-----BEGIN CERTIFICATE REQUEST-----..."} -> {"cert_pem":..,"chain_pem":..,"not_after":..}
-GET  /agent/v1/pki/ca      -> {"ca_pem":..}
-GET  /agent/v1/pki/crl     -> application/pkix-crl (DER)
-POST /agent/v1/pki/issue   {"component":"app","san":["spiffe://csd/app"],"ttl":"720h"}   (csdctl only)
-POST /agent/v1/pki/revoke  {"serial":"..","reason":"keyCompromise"}                       (csdctl only)
+POST /agent/v1/pki/renew   {"csr":"-----BEGIN CERTIFICATE REQUEST-----..."}
+                           -> {"certificate":"<PEM>","ca":"<PEM>","serial":"<32 hex>","not_after":"..."}
+GET  /agent/v1/pki/crl     -> PEM "X509 CRL" (application/x-pem-file)
 ```
 
-- `renew` checks that the CSR subject and URI SAN equal the caller's identity. It issues with
-  `NotBefore = now − 48h` and `NotAfter = now + 30d`.
-- Key type: ECDSA P-256, generated by the component. Private keys never leave the component.
-- On start the agent re-issues locally any component certificate that has expired or expires within 7 days
-  (ADR-017).
+- `renew` accepts the request only if the CSR names the caller's authenticated identity.
+- Key type is ECDSA P-256, generated by the component; private keys never leave it.
+- Issued certificates are valid **30 days** with `NotBefore = now − 5 min`. (ADR-017 specifies −48 h to tolerate
+  clock skew on a Pi without an RTC. Not implemented, §16.)
+- Components renew at 2/3 of their lifetime (`pki.Rotator`, checked every minute) and load the CRL (the agent
+  refreshes `<state>/pki/crl.pem` hourly). The agent renews **its own** certificate locally, in process.
+- The agent starts only if the CA is present (`csdctl pki init`) and its own certificate loads.
 
 ## 14. Restart persistence and reconciliation (§79)
 
@@ -638,32 +590,55 @@ sequenceDiagram
     participant Ag as csd-agent
     participant App as csd-app
     SD->>Ag: start (boot)
-    Ag->>Ag: PKI self-check / local re-issue (ADR-017)
-    Ag->>Ag: revert expired pending network change files
-    Ag->>Ag: restore persist=true objects from /var/lib/csd/services, network, storage
-    Note over Ag: VLANs, addresses, routes, nft table, mounts, dnsmasq, chrony, pcap rings
-    Ag->>Ag: open serial ports marked open-persistent (background logging)
-    App->>Ag: PUT desired state for all objects (reconcile)
-    Ag-->>App: changed=false for restored objects, hostapd started with resolved passphrase
+    Ag->>Ag: load CA and own certificate
+    Ag->>Ag: revert iface-pending.json if present
+    Ag->>Ag: restore persistent specs from netsvc/services.json
+    Note over Ag: NAT, dnsmasq, Wi-Fi AP (needs_secret), NTP, syslog receivers, background pcap, rings
+    Ag->>Ag: resume update jobs, re-arm commit timer, mount persistent targets in background
+    SD-->>Ag: READY
+    App->>Ag: (planned) PUT desired state for all objects
 ```
 
-- The agent persists only `persist=true` objects. The app is the source of truth: after (re)connecting it
-  PUTs the full desired state. Objects the agent knows of but the app does not re-assert within 5 min of
-  app health `ok` are **not** deleted automatically. They are reported in `GET /agent/v1/reconcile/orphans`
-  for the app to decide, so a buggy app cannot wipe host networking.
-- Temporary objects (`persist=false`): DHCP servers for a staging session, ad-hoc captures, PTYs. They are
-  never restored after an agent restart or a reboot.
-- Serial ports: the broker re-opens on reconnect. The agent additionally pre-opens ports listed in
-  `/var/lib/csd/run/serial-open.json` (written when the broker opens a port whose adapter has
-  `background_logging=true`), so that the ring starts filling before the broker is up.
+- The agent persists only `persistent: true` specs (and `persist: true` mounts). Temporary ones are dropped and their
+  leftovers cleaned at start.
+- There is no `reconcile/orphans` endpoint. Reconciliation by the app is not wired in `csd-app` yet (§16).
+- Serial ports: the broker re-opens its ports on reconnect and resumes from its persisted cursor. There is no
+  `serial-open.json` pre-open list, so the agent ring starts filling when the broker opens the port.
+- Update state is restored from `<state>/system/{jobs.json,update-state.json}` (doc 13 §4).
 
 ## 15. Testing
 
-- Every host mutation goes through `CommandRunner` (exec), `Netlinker`, `NftApplier` and `SysfsReader`
-  interfaces with fakes. Golden-file tests cover the rendered dnsmasq, hostapd and chrony configs and the
-  nft scripts.
-- Auto-revert is tested with a fake clock and a fake netlink: apply, no confirm, assert revert, and assert
-  that a change file found on restart reverts.
-- Authz matrix: table-driven test over every route × every identity using test certificates.
-- Integration tests (tag `integration`, root, on the reference Pi) cover the real VLAN, nft, dnsmasq and
+- Host mutation goes through `Runner` (exec), `Netlink`, `FS` and `Deps` seams with fakes. Golden-file tests cover
+  rendered dnsmasq, hostapd and chrony configs and the nft scripts.
+- Management-guard revert is tested with a fake clock and a fake netlink (apply, no confirm, assert revert, crash
+  recovery from `iface-pending.json`).
+- The authorization matrix is tested with test certificates (`agentd/mtls_test.go`), and the system routes with the
+  per-action table.
+- Integration tests (tag `integration`, root, on the reference Pi) are planned for the real VLAN, nft, dnsmasq and
   tcpdump-ring paths.
+
+## 16. Known gaps (design vs implementation)
+
+Designed in the original version of this document and **not built** (do not rely on them):
+
+| Area | Gap |
+|---|---|
+| Cross-cutting | `X-Request-Id`, `X-CSD-Principal` (audit principal), `Idempotency-Key`, `X-CSD-Mgmt-Peers`, `X-CSD-Busy`; generic `/operations`; `reconcile/orphans`; `pki.authz_denied` counter and audit events. |
+| Events | `network.*`, `pcap.*`, `service.*`, `time.*` and `storage.target_missing` host events; health hysteresis and the 1 h sample history. |
+| Serial | Global `ring_total_max` and the reduced-ring fallback; read-only streams; single-writer enforcement in the agent; `serial-open.json` pre-open at boot. |
+| Network | `network/addresses`, `routes` (table `csd`, policy routing), generic `PUT network/nat`, `network/filter`, generic `network/changes` change sets; static DHCP leases and DHCP options. |
+| Packet capture | Storage-category output routing, ring `snapshot` with `pre_truncated`, quota tied to free space, retention integration, `-Z` privilege drop. |
+| Storage | Formatting, `unmount` endpoint, refusing to unmount the DB filesystem, hot-unplug event. |
+| Exec | `exec/runs` and the `csd-script` runner (ADR-012). |
+| Vault | `vault/*` KEK service (ADR-010). |
+| PKI | `pki/ca`, `pki/issue`, `pki/revoke` endpoints; `NotBefore = now − 48 h`; startup re-issue of other components' expired certificates (ADR-017); `clock.last` and `PUT system/time`. |
+| System | `system/info`, `system/units` (replaced by `system/services`), `system/watchdog`, `system/agent/restart`, `X-CSD-Busy` guard. |
+| Syslog | The receiver is in the agent instead of the app (ADR-008 not applied), and nothing persists its messages (no `.slg` writer, no trigger consumer). |
+| Authorization | `csdctl` is granted `storage.read` in `SystemActions` but denied by the path matrix (`/agent/v1/storage` is app-only). |
+
+Implementation problems worth fixing:
+- `netsvc/API.md` says configs render to `/run/csd/dnsmasq` and `/run/csd/hostapd`. The wiring passes
+  `RunDir=/run/csd/agent`, so the real paths are `/run/csd/agent/dnsmasq/` and `/run/csd/agent/hostapd/`.
+- The installer does not install the `traceroute` package that `network/tools/traceroute` needs.
+- `csd-app` does not mount the agent-facing network, services, pcap or storage endpoints, so none of this surface
+  is reachable from the web UI or REST yet (see doc 06 for the public API status).

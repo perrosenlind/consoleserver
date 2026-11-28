@@ -17,7 +17,7 @@
 Description=csd host agent (serial, USB, network services; privileged)
 Documentation=https://github.com/perrosenlind/consoleserver/blob/main/deploy/README.md
 # usbserial/cdc_acm must be loaded before start so DeviceAllow=char-ttyUSB/char-ttyACM resolve.
-After=systemd-modules-load.service systemd-udevd.service network.target
+After=systemd-modules-load.service systemd-udevd.service network.target NetworkManager.service
 Wants=network.target
 PartOf=csd.target
 # Restart=always restarts it; after 10 failed starts in 5 min the unit fails and escalates.

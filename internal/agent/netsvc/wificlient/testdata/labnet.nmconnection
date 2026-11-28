@@ -1,0 +1,28 @@
+# managed by csd-agent (wificlient); edit through the csd web UI/API
+[connection]
+id=csd-LabNet
+uuid=aaaaaaaa-0000-4000-8000-000000000001
+type=wifi
+interface-name=wlan0
+autoconnect=true
+autoconnect-priority=700
+autoconnect-retries=0
+metered=2
+
+[wifi]
+mode=infrastructure
+ssid=LabNet
+hidden=true
+cloned-mac-address=stable
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=lab pass\\word
+
+[ipv4]
+method=manual
+address1=192.0.2.5/24,192.0.2.1
+dns=192.0.2.53;198.51.100.53;
+
+[ipv6]
+method=ignore

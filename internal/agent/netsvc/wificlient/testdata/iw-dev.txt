@@ -1,0 +1,11 @@
+phy#0
+	Unnamed/non-netdev interface
+		wdev 0x2
+		addr 02:00:00:00:00:ab
+		type P2P-device
+	Interface wlan0
+		ifindex 3
+		wdev 0x1
+		addr 02:00:00:00:00:aa
+		type managed
+		txpower 31.00 dBm
