@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,70 +17,12 @@ import (
 // Record is one decoded log record.
 type Record struct {
 	TS     int64
+	Seq    uint64 // broker session seq (CSL2; 0 in CSL1 files)
 	Dir    contracts.Direction
 	Source contracts.Source
 	Client string
 	Data   []byte                  // rx/tx bytes (nil for events)
 	Event  *contracts.SessionEvent // events only
-}
-
-// errTruncated marks an incomplete trailing record (e.g. after a crash).
-var errTruncated = errors.New("logwriter: truncated record")
-
-func readRecord(r *bufio.Reader) (Record, int, error) {
-	var rec Record
-	var hdr [10]byte
-	n, err := io.ReadFull(r, hdr[:])
-	if err != nil {
-		if err == io.EOF && n == 0 {
-			return rec, 0, io.EOF
-		}
-		return rec, 0, errTruncated
-	}
-	total := 10
-	rec.TS = int64(binary.BigEndian.Uint64(hdr[:8]))
-	switch hdr[8] {
-	case 1:
-		rec.Dir = contracts.DirRX
-	case 2:
-		rec.Dir = contracts.DirTX
-	default:
-		rec.Dir = contracts.DirEvent
-	}
-	sl := int(hdr[9])
-	buf := make([]byte, sl+2)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return rec, 0, errTruncated
-	}
-	rec.Source = contracts.Source(buf[:sl])
-	cl := int(binary.BigEndian.Uint16(buf[sl:]))
-	total += sl + 2
-	buf = make([]byte, cl+4)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return rec, 0, errTruncated
-	}
-	rec.Client = string(buf[:cl])
-	pl := int(binary.BigEndian.Uint32(buf[cl:]))
-	total += cl + 4
-	if pl > 64<<20 {
-		return rec, 0, errTruncated
-	}
-	payload := make([]byte, pl)
-	if _, err := io.ReadFull(r, payload); err != nil {
-		return rec, 0, errTruncated
-	}
-	total += pl
-	if rec.Dir == contracts.DirEvent {
-		var ev contracts.SessionEvent
-		if json.Unmarshal(payload, &ev) == nil {
-			rec.Event = &ev
-		} else {
-			rec.Event = &contracts.SessionEvent{}
-		}
-	} else if pl > 0 {
-		rec.Data = payload
-	}
-	return rec, total, nil
 }
 
 // seekOffset returns the offset of the last index entry with ts <= from, or
@@ -190,7 +130,7 @@ func readFile(p string, fromNS, toNS int64, hasFrom, hasTo bool, fn func(Record)
 	}
 	defer f.Close()
 	var magic [4]byte
-	if _, err := io.ReadFull(f, magic[:]); err != nil || string(magic[:]) != Magic {
+	if _, err := io.ReadFull(f, magic[:]); err != nil || !ValidMagic(magic[:]) {
 		return nil // empty or foreign file: nothing to read
 	}
 	if hasFrom {
@@ -199,9 +139,9 @@ func readFile(p string, fromNS, toNS int64, hasFrom, hasTo bool, fn func(Record)
 			return err
 		}
 	}
-	r := bufio.NewReaderSize(f, 64<<10)
+	d := newDecoder(f, string(magic[:]))
 	for {
-		rec, _, err := readRecord(r)
+		rec, err := d.next()
 		if err != nil {
 			return nil // EOF or truncated trailing record
 		}
@@ -315,7 +255,7 @@ func ExportCSL(w io.Writer, dir, logKey, sessionID string, from, to time.Time) e
 	bw.WriteString(Magic)
 	var buf []byte
 	err := Read(dir, logKey, sessionID, from, to, func(r Record) error {
-		buf = encodeRecord(buf[:0], contracts.Frame{TS: r.TS, Dir: r.Dir, Source: r.Source, Client: r.Client, Data: r.Data, Event: r.Event})
+		buf = encodeRecord(buf[:0], contracts.Frame{TS: r.TS, Seq: r.Seq, Dir: r.Dir, Source: r.Source, Client: r.Client, Data: r.Data, Event: r.Event})
 		_, err := bw.Write(buf)
 		return err
 	})
@@ -325,15 +265,18 @@ func ExportCSL(w io.Writer, dir, logKey, sessionID string, from, to time.Time) e
 	return err
 }
 
-// DecodeCSL iterates the records of a .csl stream (e.g. from ExportCSL).
+// DecodeCSL iterates the records of a .csl stream (e.g. from ExportCSL),
+// CSL1 or CSL2. In CSL2 streams unreadable bytes are skipped (resync on the
+// next sync word) and reported as an EvGap record with reason log_corrupt;
+// a truncated trailing record ends the stream cleanly.
 func DecodeCSL(r io.Reader, fn func(Record) error) error {
-	br := bufio.NewReader(r)
 	var magic [4]byte
-	if _, err := io.ReadFull(br, magic[:]); err != nil || string(magic[:]) != Magic {
+	if _, err := io.ReadFull(r, magic[:]); err != nil || !ValidMagic(magic[:]) {
 		return contracts.Errf(contracts.ErrInvalid, "not a csl stream")
 	}
+	d := newDecoder(r, string(magic[:]))
 	for {
-		rec, _, err := readRecord(br)
+		rec, err := d.next()
 		if err != nil {
 			return nil
 		}

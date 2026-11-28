@@ -487,11 +487,14 @@ settings and lines.
 | Trigger with `pre_buffer_mode: guaranteed` | shadow log only (ADR-014), not user-visible logging |
 
 - **Paths.** `logs/<owner-key>/<YYYY-MM-DD>/<session-id>.csl` + `.idx`, with the owner key from ADR-015.
-  Segment rollover happens at UTC midnight, at 64 MiB per segment, and on broker restart.
-- **Records.** `ts_ns, dir, source, len, bytes` (ADR-004). Event frames are recorded as `dir=event` with a
+  A new file starts at UTC midnight; a broker restart on the same day reopens the day's file after
+  truncating a torn tail (doc 12 §4.2).
+- **Records.** CSL2 framed records (sync word, length, CRC32C; `ts_ns, seq, dir, source, client, bytes`),
+  doc 12 §4.2; CSL1 files from older brokers stay readable. Event frames are recorded as `dir=event` with a
   JSON payload: gap, overflow, lock, mode, bookmark, settings, clock_step (ADR-017).
-- **Writes.** Coalesced every 1 s or 64 KiB, whichever comes first (01 §11). `fsync` happens on segment
-  close only. Log writes run on the dedicated log goroutine; the ring never waits for it (§92).
+- **Writes.** Coalesced every 1 s or 64 KiB, whichever comes first (01 §11). `fsync` every
+  `broker.log_sync_interval` (default 5 s) while unsynced, and on close. Log writes run on the dedicated
+  log goroutine; the ring never waits for it (§92).
 - **Redaction.** Applied before write (stage 8). Raw unredacted bytes are never on disk.
 - **Bookmarks** (§18). `AddBookmark` stores the session seq and timestamp, emits a `bookmark` ring event (so
   it is also in the log), and the app persists the `bookmarks` row. Bookmarks act as export boundaries via

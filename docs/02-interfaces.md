@@ -44,6 +44,7 @@ broker:
   agent_url: https://127.0.0.1:7443
   session_ring: 256KiB
   lock_ttl: 30s
+  # log_sync_interval: 5s          # fsync of session logs while written ("off" = only on close), doc 12 §4.2
   # optional:
   # known_hosts: <state_dir>/db/known_hosts   # SSH TOFU store (broker-writable)
   # max_sessions: 64

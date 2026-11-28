@@ -437,10 +437,11 @@ func TestBadEventPayloadAndDirs(t *testing.T) {
 	dir := t.TempDir()
 	p := Path(dir, "k", "s", base)
 	os.MkdirAll(filepath.Dir(p), 0o750)
-	rec := encodeRecord(nil, contracts.Frame{TS: ts(0), Dir: contracts.DirEvent})
+	// CSL1 (no CRC): an invalid JSON event payload still yields a record.
+	rec := encodeRecordV1(nil, contracts.Frame{TS: ts(0), Dir: contracts.DirEvent})
 	// Replace JSON payload "{...}" with invalid bytes of same length.
 	rec[len(rec)-1] = '!'
-	os.WriteFile(p, append([]byte(Magic), rec...), 0o640)
+	os.WriteFile(p, append([]byte(MagicV1), rec...), 0o640)
 	os.MkdirAll(filepath.Join(dir, "k", "not-a-date"), 0o750)
 	os.WriteFile(filepath.Join(dir, "k", "file"), nil, 0o640)
 	recs := readAll(t, dir, "k", "s", time.Time{}, time.Time{})
@@ -451,9 +452,13 @@ func TestBadEventPayloadAndDirs(t *testing.T) {
 		t.Fatal("dirByte default")
 	}
 	long := strings.Repeat("s", 300)
-	r := encodeRecord(nil, contracts.Frame{Dir: contracts.DirTX, Source: contracts.Source(long), Client: strings.Repeat("c", 70000)})
+	r := encodeRecordV1(nil, contracts.Frame{Dir: contracts.DirTX, Source: contracts.Source(long), Client: strings.Repeat("c", 70000)})
 	if len(r) != 10+255+2+0xFFFF+4 {
 		t.Fatalf("truncation %d", len(r))
+	}
+	r = encodeRecord(nil, contracts.Frame{Dir: contracts.DirTX, Source: contracts.Source(long), Client: strings.Repeat("c", 70000)})
+	if len(r) != v2HeaderLen+8+8+1+1+255+2+0xFFFF+4 {
+		t.Fatalf("v2 truncation %d", len(r))
 	}
 }
 
