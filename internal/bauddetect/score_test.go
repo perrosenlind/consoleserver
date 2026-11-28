@@ -1,6 +1,7 @@
 package bauddetect
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,33 +11,43 @@ var allRates = []int{2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400}
 
 func TestSimulationSanity(t *testing.T) {
 	// Same rate decodes exactly.
-	for _, b := range allRates {
-		if got := garble([]byte(bootText), b, b, 1); string(got) != bootText {
-			t.Fatalf("%d: loopback mismatch: %q", b, got)
+	for _, m := range feModes {
+		for _, b := range allRates {
+			if got := garble([]byte(bootText), b, b, 1, m); string(got) != bootText {
+				t.Fatalf("%s %d: loopback mismatch: %q", m, b, got)
+			}
+		}
+		// A different rate garbles.
+		if got := garble([]byte(bootText), 9600, 115200, 1, m); string(got) == bootText {
+			t.Fatal("mis-baud decoded cleanly")
 		}
 	}
-	// A different rate garbles.
-	if got := garble([]byte(bootText), 9600, 115200, 1); string(got) == bootText {
-		t.Fatal("mis-baud decoded cleanly")
+	// Raw mode keeps misframed bytes; NUL mode replaces them.
+	raw := garble([]byte(bootText), 9600, 19200, 1, feRaw)
+	nul := garble([]byte(bootText), 9600, 19200, 1, feNUL)
+	if bytes.Count(raw, []byte{0}) >= bytes.Count(nul, []byte{0}) {
+		t.Fatalf("raw mode has as many NULs as NUL mode")
 	}
 }
 
 func TestScorePicksTrueRate(t *testing.T) {
 	const delta = 0.15
-	for _, gap := range []int{0, 2, 30} { // back-to-back, typical, sparse output
-		for _, text := range []string{bootText, strings.Repeat("Router> show version\r\n", 20)} {
-			for _, trueBaud := range allRates {
-				scores := map[int]float64{}
-				for _, rx := range allRates {
-					scores[rx], _ = Score(receive(encode8N1([]byte(text), trueBaud, gap, int64(rx)), rx))
-				}
-				best := scores[trueBaud]
-				if best < 0.8 {
-					t.Errorf("gap %d true %d: own score %.3f < 0.8", gap, trueBaud, best)
-				}
-				for rx, s := range scores {
-					if rx != trueBaud && best-s < delta {
-						t.Errorf("gap %d true %d: rx %d scores %.3f, margin %.3f < %.2f (table %s)", gap, trueBaud, rx, s, best-s, delta, table(scores))
+	for _, mode := range feModes {
+		for _, gap := range []int{0, 2, 30} { // back-to-back, typical, sparse output
+			for _, text := range []string{bootText, strings.Repeat("Router> show version\r\n", 20)} {
+				for _, trueBaud := range allRates {
+					scores := map[int]float64{}
+					for _, rx := range allRates {
+						scores[rx], _ = Score(receive(encode8N1([]byte(text), trueBaud, gap, int64(rx)), rx, mode))
+					}
+					best := scores[trueBaud]
+					if best < 0.8 {
+						t.Errorf("%s gap %d true %d: own score %.3f < 0.8", mode, gap, trueBaud, best)
+					}
+					for rx, s := range scores {
+						if rx != trueBaud && best-s < delta {
+							t.Errorf("%s gap %d true %d: rx %d scores %.3f, margin %.3f < %.2f (table %s)", mode, gap, trueBaud, rx, s, best-s, delta, table(scores))
+						}
 					}
 				}
 			}

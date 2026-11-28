@@ -110,6 +110,10 @@ The size factor stops a 3-byte sample from looking certain.
 The tests use a bit-level UART simulation:
 - text is framed 8N1 at a "true" rate, with idle gaps of 0, 2 or 30 bit times;
 - a receiver at each candidate rate resynchronizes on every falling start edge and samples mid-bit at its own bit period;
-- a stop bit sampled low is a framing error, delivered as NUL as in Linux raw mode.
+- a stop bit sampled low is a framing error. Both termios behaviors are simulated:
+  - with INPCK set, the misframed byte is read as NUL;
+  - in raw mode (INPCK clear), n_tty delivers the misframed byte as decoded.
 
-For every true rate from 2400 to 230400, including the hard 2× neighbors, the true rate scores ≥ 0.8 and beats every other rate by ≥ 0.15.
+For every true rate from 2400 to 230400, in both modes and including the hard 2× neighbors, the true rate scores ≥ 0.8 and beats every other rate by ≥ 0.15. In the simulation the observed margin is ≥ 0.75.
+
+High-bit density is part of the `garbage` term: bytes ≥ 0x80 that are not valid UTF-8 count as garbage.

@@ -13,8 +13,11 @@ import (
 // baud rate into a line-level bit stream (with idle gaps), and a receiver
 // at another rate resynchronises on every falling start edge and samples
 // mid-bit at its own (wrong) bit period, exactly like a real UART. A stop
-// bit sampled low is a framing error, which Linux raw mode delivers as NUL
-// (termios: without IGNPAR/PARMRK, framing errors read as \0).
+// bit sampled low is a framing error. What the application then reads
+// depends on termios: with INPCK set (and neither IGNPAR nor PARMRK) the
+// byte is read as \0 (feNUL); in raw mode (INPCK clear, cfmakeraw) n_tty
+// delivers the misframed byte as decoded (feRaw). A break (all-zero data
+// and stop bit) is NUL in both.
 
 // line is a bit stream at the sender's rate: 1 = idle/mark, 0 = space.
 type line struct {
@@ -54,8 +57,25 @@ func (l line) level(t float64) byte {
 	return l.bits[i]
 }
 
+// Framing-error delivery modes.
+type feMode int
+
+const (
+	feNUL feMode = iota // INPCK set: misframed bytes read as NUL
+	feRaw               // raw mode: misframed bytes delivered as decoded
+)
+
+var feModes = []feMode{feNUL, feRaw}
+
+func (m feMode) String() string {
+	if m == feRaw {
+		return "raw"
+	}
+	return "nul"
+}
+
 // receive decodes l with a UART at rxBaud.
-func receive(l line, rxBaud int) []byte {
+func receive(l line, rxBaud int, mode feMode) []byte {
 	R := float64(rxBaud)
 	var out []byte
 	i := 1
@@ -76,7 +96,7 @@ func receive(l line, rxBaud int) []byte {
 		for k := 0; k < 8; k++ {
 			c |= l.level(te+(1.5+float64(k))/R) << k
 		}
-		if l.level(te+9.5/R) == 0 {
+		if l.level(te+9.5/R) == 0 && mode == feNUL {
 			c = 0 // framing error -> NUL
 		}
 		out = append(out, c)
@@ -90,8 +110,8 @@ func receive(l line, rxBaud int) []byte {
 }
 
 // garble returns text sent at trueBaud as seen by a receiver at rxBaud.
-func garble(text []byte, trueBaud, rxBaud int, seed int64) []byte {
-	return receive(encode8N1(text, trueBaud, 2, seed), rxBaud)
+func garble(text []byte, trueBaud, rxBaud int, seed int64, mode feMode) []byte {
+	return receive(encode8N1(text, trueBaud, 2, seed), rxBaud, mode)
 }
 
 const bootText = "\r\nU-Boot 2026.01 (Nov 28 2026 - 10:00:00 +0000)\r\n\r\n" +
@@ -110,6 +130,7 @@ const promptText = "\r\nFGT-LAB-A # "
 type simPort struct {
 	mu        sync.Mutex
 	trueBaud  int
+	mode      feMode
 	text      string // emitted once per listen window; "" = silent device
 	cur       contracts.SerialSettings
 	applied   []contracts.SerialSettings
@@ -147,9 +168,9 @@ func (p *simPort) Read(ctx context.Context, d time.Duration) []byte {
 	switch {
 	case p.probed:
 		p.probed = false
-		return garble([]byte(promptText), p.trueBaud, p.cur.Baud, int64(p.cur.Baud))
+		return garble([]byte(promptText), p.trueBaud, p.cur.Baud, int64(p.cur.Baud), p.mode)
 	case p.reads == 2 && p.text != "": // reads == 1 is the settle window
-		return garble([]byte(p.text), p.trueBaud, p.cur.Baud, int64(p.cur.Baud))
+		return garble([]byte(p.text), p.trueBaud, p.cur.Baud, int64(p.cur.Baud), p.mode)
 	}
 	return nil
 }

@@ -20,14 +20,20 @@ func fast(o Options) Options {
 }
 
 func TestDetectRecommendsTrueRate(t *testing.T) {
+	for _, mode := range feModes {
+		testDetectRecommends(t, mode)
+	}
+}
+
+func testDetectRecommends(t *testing.T, mode feMode) {
 	for _, trueBaud := range DefaultRates {
-		p := &simPort{trueBaud: trueBaud, text: bootText, cur: orig}
+		p := &simPort{trueBaud: trueBaud, text: bootText, cur: orig, mode: mode}
 		res, err := Detect(context.Background(), p, orig, fast(Options{}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if res.Recommended == nil || res.Recommended.Baud != trueBaud {
-			t.Fatalf("true %d: recommended %+v reason %q cands %+v", trueBaud, res.Recommended, res.Reason, res.Candidates)
+			t.Fatalf("%s true %d: recommended %+v reason %q cands %+v", mode, trueBaud, res.Recommended, res.Reason, res.Candidates)
 		}
 		want := orig
 		want.Baud = trueBaud
@@ -100,10 +106,12 @@ func TestDetectSilentAndProbe(t *testing.T) {
 		t.Fatalf("silent = %+v %v", res, err)
 	}
 	// With allow_probe a single CR per rate elicits the prompt.
-	p = &simPort{trueBaud: 38400, cur: orig}
-	res, err = Detect(context.Background(), p, orig, fast(Options{AllowProbe: true}))
-	if err != nil || res.Recommended == nil || res.Recommended.Baud != 38400 {
-		t.Fatalf("probe = %+v %v", res, err)
+	for _, mode := range feModes {
+		p = &simPort{trueBaud: 38400, cur: orig, mode: mode}
+		res, err = Detect(context.Background(), p, orig, fast(Options{AllowProbe: true}))
+		if err != nil || res.Recommended == nil || res.Recommended.Baud != 38400 {
+			t.Fatalf("%s probe = %+v %v", mode, res, err)
+		}
 	}
 	if p.probes != 5 || !res.Candidates[0].Probed {
 		t.Fatalf("probes = %d %+v", p.probes, res.Candidates[0])

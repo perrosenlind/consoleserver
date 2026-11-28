@@ -102,7 +102,9 @@ Lines are assembled from RX bytes with stateful handling:
 - `line` and the context lines are cut to 1024 bytes, and a hit whose line was cut has `truncated:true`.
 - Live hits have `live:true` and carry no owner or adapter information.
 - `reason` is one of `max_results`, `deadline`, `scan_limit` (512 MiB of record data per query), `session_limit` (1000 sessions per query, or a truncated catalog) or `canceled`.
-- `next_cursor` is present when the page stopped early and more data may follow. After `deadline` or `scan_limit`, the next page continues after the last line processed, so repeating the request always makes progress.
+- `next_cursor` is present when the page stopped early and more data may follow. After `deadline` or `scan_limit`, the next page continues after the last line processed.
+  - If the deadline fires before any line past the cursor is processed, the same cursor comes back. Retry with a longer `timeout` or a narrower scope.
+  - If the deadline fires while the catalog is still being listed, there is no cursor at all.
 - Before-context is not carried across pages, so the first hit of a page may have fewer `before` lines.
 
 ## Limits and concurrency
