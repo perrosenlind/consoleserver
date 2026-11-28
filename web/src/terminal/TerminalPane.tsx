@@ -21,6 +21,7 @@ import { useWidth } from '../ui/useWidth';
 import { detectBaudFlow } from './adapterSettings';
 import { hiddenControls, type HeaderControl } from './headerLayout';
 import { identityOf } from './identity';
+import { RiskStrip } from './RiskPrompt';
 import { formatCombo } from '../shortcuts/shortcuts';
 
 /** terminal-plus glue (highlighter, CLI assist/library, replay, log search, export), loaded on first pane. */
@@ -643,6 +644,7 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
           </div>
         )}
       </div>
+      <RiskStrip ctl={ctl} paneTitle={label.adapter ?? label.title} standalone={standalone} />
       {/* Overlays */}
       {(ctl.status.value === 'reconnecting' || ctl.status.value === 'closed' || ctl.status.value === 'idle') && !ctl.closed.value && (
         <div class="overlay overlay-warn">

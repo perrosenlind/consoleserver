@@ -1,6 +1,7 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { Source } from '../../api/types';
 import { devices } from '../../state/data';
+import { subSegment } from '../../state/route';
 import { attempt, toast } from '../../state/toasts';
 import { confirmDialog } from '../../ui/dialogs';
 import { Icon } from '../../ui/Icon';
@@ -27,12 +28,48 @@ import { ChipSelect, EmptyRow, ErrorCallout, PatternTester, SectionHead, Toggle 
 
 export const RISK_ACTIONS: { id: RiskAction; label: string; hint: string }[] = [
   { id: 'block', label: 'Block', hint: 'Never sent. The caller gets risk_blocked.' },
+  { id: 'confirm', label: 'Confirm', hint: 'The user who typed it confirms in the terminal; automation (MCP/REST/macro/workflow) needs an approval.' },
   { id: 'approval', label: 'Require approval', hint: 'Held until approved in the queue.' },
   { id: 'allow', label: 'Allow', hint: 'Explicitly allows (e.g. automation). With a maintenance window: pre-authorizes only while it is open.' },
 ];
 
 export function emptyRiskRule(): RiskRuleInput {
-  return { name: '', pattern: '', scope: 'global', action: 'approval', sources: [], enabled: true, description: '' };
+  return { name: '', pattern: '', scope: 'global', action: 'approval', sources: [], enabled: true, description: '', consequence: '', critical: false };
+}
+
+/** Badge class per action: block = error, confirm = dashed warning, approval = warning. */
+export function actionBadgeClass(a: RiskAction | string | undefined): string {
+  return a === 'block' ? 'badge-err' : a === 'confirm' ? 'badge-confirm' : a === 'approval' ? 'badge-warn' : '';
+}
+
+/** Text class for an evaluate verdict. */
+export function verdictClass(a: RiskAction | string): string {
+  return a === 'block' ? 'err' : a === 'approval' || a === 'confirm' ? 'warn-text' : '';
+}
+
+/** Editable copy of a user rule (all wire fields the editor knows). */
+export function toRiskInput(r: RiskRule): RiskRuleInput {
+  return {
+    name: r.name,
+    pattern: r.pattern,
+    scope: r.scope,
+    action: r.action,
+    sources: r.sources ?? [],
+    maintenance_window: r.maintenance_window,
+    enabled: r.enabled,
+    description: r.description,
+    priority: r.priority,
+    consequence: r.consequence ?? '',
+    critical: !!r.critical,
+  };
+}
+
+function CriticalBadge() {
+  return (
+    <span class="badge badge-err" title="Critical: confirming requires typing the device name (or RUN)">
+      critical
+    </span>
+  );
 }
 
 export function isActionRule(r: { pattern: string }): boolean {
@@ -105,6 +142,10 @@ export function RiskRuleEditor({ initial, windows, onSave, onCancel, onOpenWindo
           <span>Description</span>
           <input value={r.description ?? ''} aria-label="Rule description" onInput={(e) => up({ description: e.currentTarget.value })} />
         </label>
+        <label class="field" style="grid-column: 1 / -1">
+          <span>Consequence (shown in the terminal when the rule matches)</span>
+          <input value={r.consequence ?? ''} aria-label="Rule consequence" placeholder="Wipes the configuration and resets the device to factory defaults." onInput={(e) => up({ consequence: e.currentTarget.value })} />
+        </label>
       </div>
       <ScopePicker value={r.scope} onChange={(scope) => up({ scope })} />
       <div class="field">
@@ -145,6 +186,9 @@ export function RiskRuleEditor({ initial, windows, onSave, onCancel, onOpenWindo
             : 'The rule only applies while the window is open.'}
         </p>
       )}
+      <label class="check small">
+        <input type="checkbox" checked={!!r.critical} aria-label="Critical" onChange={(e) => up({ critical: e.currentTarget.checked })} /> Critical — confirming/approving requires typing the device name (or RUN)
+      </label>
       <label class="check small">
         <input type="checkbox" checked={r.enabled} onChange={(e) => up({ enabled: e.currentTarget.checked })} /> Enabled
       </label>
@@ -205,7 +249,8 @@ function PolicyEvaluator() {
       </div>
       {res && (
         <p role="status">
-          Verdict: <b class={res.action === 'block' ? 'err' : res.action === 'approval' ? 'warn-text' : ''}>{res.action}</b>
+          Verdict: <b class={verdictClass(res.action)}>{res.action}</b>
+          {res.action === 'confirm' && <span class="muted"> (WEB: the typing user confirms in the terminal; automation needs an approval)</span>}
           {res.rule_id && <span class="muted"> by rule {res.rule_id}</span>}
           {res.reason && <span class="muted"> — {res.reason}</span>}
         </p>
@@ -220,6 +265,14 @@ export function RiskRulesTab({ onOpenWindow }: { onOpenWindow?: (id: string) => 
   const [editing, setEditing] = useState<{ id?: string; init: RiskRuleInput } | null>(null);
   const user = rules.data.filter((r) => !r.builtin);
   const vendor = rules.data.filter((r) => r.builtin);
+  // #/policy/risk/<rule id>: highlight and scroll to that rule (e.g. from a terminal block notice).
+  const focusId = subSegment(1);
+  useEffect(() => {
+    if (!focusId || rules.loading) return;
+    const row = [...document.querySelectorAll<HTMLElement>('tr[data-rule]')].find((el) => el.dataset['rule'] === focusId);
+    row?.scrollIntoView?.({ block: 'center' });
+  }, [focusId, rules.loading, rules.data.length]);
+  const rowClass = (r: RiskRule) => (r.id === focusId ? 'conflict risk-focus' : '');
   const winName = (id?: string) => (id ? (windows.data.find((w) => w.id === id)?.name ?? id) : '');
 
   const save = async (r: RiskRuleInput): Promise<boolean> => {
@@ -236,6 +289,19 @@ export function RiskRulesTab({ onOpenWindow }: { onOpenWindow?: (id: string) => 
     const res = await act(attempt, () => patchRiskRule(r.id, { enabled }), 'Toggle rule');
     if (res) rules.set((cur) => cur.map((x) => (x.id === r.id ? { ...x, ...res.v, enabled: res.v?.enabled ?? enabled } : x)));
   };
+  const setAction = async (r: RiskRule, action: RiskAction) => {
+    if (action === r.action) return;
+    const res = await act(attempt, () => patchRiskRule(r.id, { action }), 'Change rule action');
+    if (!res) return;
+    if (res.v && typeof res.v === 'object' && 'id' in res.v) rules.set((cur) => cur.map((x) => (x.id === r.id ? { ...x, ...res.v } : x)));
+    else await rules.reload();
+    toast(`“${r.name}” now ${action}`, 'success');
+  };
+  const reset = async (r: RiskRule) => {
+    if ((await attempt(() => deleteRiskRule(r.id).then(() => true), 'Reset rule')) === undefined) return;
+    toast(`“${r.name}” reset to its default`, 'success');
+    await rules.reload();
+  };
   const remove = async (r: RiskRule) => {
     if (!(await confirmDialog({ title: `Delete risk rule “${r.name}”?`, body: 'Commands it matched will fall through to other rules or the default.', confirmLabel: 'Delete', danger: true }))) return;
     if ((await attempt(() => deleteRiskRule(r.id).then(() => true), 'Delete rule')) !== undefined) await rules.reload();
@@ -243,7 +309,7 @@ export function RiskRulesTab({ onOpenWindow }: { onOpenWindow?: (id: string) => 
 
   return (
     <div>
-      <SectionHead title="Risk rules" sub="Checked for every source: WEB, MCP, REST, macros, workflows, triggers. Most specific scope wins; within a scope block > approval > allow.">
+      <SectionHead title="Risk rules" sub="Checked for every source: WEB, MCP, REST, macros, workflows, triggers. Most specific scope wins; within a scope the strictest action wins.">
         <button class="btn btn-sm btn-primary" onClick={() => setEditing({ init: emptyRiskRule() })}>
           <Icon name="plus" /> New rule
         </button>
@@ -266,15 +332,19 @@ export function RiskRulesTab({ onOpenWindow }: { onOpenWindow?: (id: string) => 
           </thead>
           <tbody>
             {user.map((r) => (
-              <tr key={r.id}>
+              <tr key={r.id} data-rule={r.id} class={rowClass(r)}>
                 <td>
                   <Toggle checked={r.enabled} label={`Enable ${r.name}`} onChange={(v) => toggle(r, v)} />
                 </td>
-                <td>{r.name}</td>
+                <td>
+                  {r.name}
+                  {r.consequence && <div class="muted small">{r.consequence}</div>}
+                </td>
                 <td class="mono small">{r.pattern}</td>
                 <td class="small">{scopeLabel(r.scope)}</td>
                 <td>
-                  <span class={`badge ${r.action === 'block' ? 'badge-err' : r.action === 'approval' ? 'badge-warn' : ''}`}>{r.action}</span>
+                  <span class={`badge ${actionBadgeClass(r.action)}`}>{r.action}</span>
+                  {r.critical && <CriticalBadge />}
                 </td>
                 <td class="small">{r.sources?.length ? r.sources.join(', ') : 'all'}</td>
                 <td class="small">
@@ -288,12 +358,7 @@ export function RiskRulesTab({ onOpenWindow }: { onOpenWindow?: (id: string) => 
                   <button
                     class="icon-btn"
                     aria-label={`Edit ${r.name}`}
-                    onClick={() =>
-                      setEditing({
-                        id: r.id,
-                        init: { name: r.name, pattern: r.pattern, scope: r.scope, action: r.action, sources: r.sources ?? [], maintenance_window: r.maintenance_window, enabled: r.enabled, description: r.description, priority: r.priority },
-                      })
-                    }
+                    onClick={() => setEditing({ id: r.id, init: toRiskInput(r) })}
                   >
                     <Icon name="edit" />
                   </button>
@@ -307,33 +372,54 @@ export function RiskRulesTab({ onOpenWindow }: { onOpenWindow?: (id: string) => 
           </tbody>
         </table>
       </section>
-      <SectionHead title="Vendor default rules" sub="From vendor profiles; read-only except enable/disable." />
+      <SectionHead title="Built-in rules" sub="Vendor-profile, plugin and global defaults. Pattern and scope are fixed; enable/disable and the action can be changed, and reset to the default." />
       <section class="card flush">
         <table class="table" aria-label="Vendor default rules">
           <thead>
             <tr>
               <th>On</th>
-              <th>Vendor</th>
+              <th>Vendor / scope</th>
               <th>Name</th>
               <th>Pattern</th>
               <th>Action</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {vendor.map((r) => (
-              <tr key={r.id}>
+              <tr key={r.id} data-rule={r.id} class={rowClass(r)}>
                 <td>
                   <Toggle checked={r.enabled} label={`Enable ${r.name}`} onChange={(v) => toggle(r, v)} />
                 </td>
-                <td class="small">{r.vendor ?? scopeLabel(r.scope)}</td>
-                <td>{r.name}</td>
+                <td class="small">{r.scope === 'global' ? 'global' : (r.vendor ?? scopeLabel(r.scope))}</td>
+                <td>
+                  {r.name}
+                  {r.consequence && <div class="muted small">{r.consequence}</div>}
+                </td>
                 <td class="mono small">{r.pattern}</td>
                 <td>
-                  <span class={`badge ${r.action === 'block' ? 'badge-err' : r.action === 'approval' ? 'badge-warn' : ''}`}>{r.action}</span>
+                  <select class={`badge ${actionBadgeClass(r.action)}`} value={r.action} aria-label={`Action for ${r.name}`} title={RISK_ACTIONS.find((a) => a.id === r.action)?.hint} onChange={(e) => void setAction(r, e.currentTarget.value as RiskAction)}>
+                    {RISK_ACTIONS.map((a) => (
+                      <option value={a.id}>{a.label}</option>
+                    ))}
+                  </select>
+                  {r.critical && <CriticalBadge />}
+                </td>
+                <td class="actions">
+                  {r.overridden && (
+                    <>
+                      <span class="badge" title={r.action_override ? `Action changed from the default to ${r.action_override}` : 'Changed from the default'}>
+                        overridden
+                      </span>
+                      <button class="btn btn-sm" aria-label={`Reset ${r.name} to default`} title="Reset enabled and action to the default" onClick={() => void reset(r)}>
+                        Reset to default
+                      </button>
+                    </>
+                  )}
                 </td>
               </tr>
             ))}
-            {vendor.length === 0 && <EmptyRow cols={5} text="No vendor default rules reported." />}
+            {vendor.length === 0 && <EmptyRow cols={6} text="No built-in rules reported." />}
           </tbody>
         </table>
       </section>

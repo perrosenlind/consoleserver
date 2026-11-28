@@ -553,7 +553,7 @@ describe('policy page', () => {
       expect(screen.getByRole('tab', { name: new RegExp(t.label) }).getAttribute('aria-selected')).toBe('true');
     }
     fireEvent.click(screen.getByRole('tab', { name: /Risk rules/ }));
-    await screen.findByText('Vendor default rules');
+    await screen.findByText('Built-in rules');
   });
 
   it('jumps from a risk rule to its maintenance window', async () => {

@@ -2,14 +2,19 @@
 // DOM element that the pane component re-parents, so terminals survive layout
 // changes (split, grid, drag-to-rearrange) without losing scrollback.
 
-import { signal } from '@preact/signals';
+import { effect, signal } from '@preact/signals';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal, type ITerminalOptions, type ITheme } from '@xterm/xterm';
-import type { SerialSettings, Session, SessionEvent } from '../api/types';
+import type { ErrorBody, SerialSettings, Session, SessionEvent } from '../api/types';
+import { ApiError, errorText } from '../api/client';
+import { approve as approveRequest, type Approval } from '../features/policy/api';
+import { approvals, isPending, nowTick, subscribeApprovals, upsertApproval } from '../features/policy/approvalsStore';
+import { toast } from '../state/toasts';
+import { CTRL_U, decidedNote, EMPTY_RISK, phraseOk, promptFromApproval, RateLimiter, reduceRiskError, type RiskState } from './riskNotice';
 import type { GapInfo, StreamHandlers, StreamStatus, TerminalStream } from '../stream/stream';
 import { textToBytes } from '../util/base64';
 import { LineTimestamps } from './timestamps';
@@ -124,6 +129,8 @@ export class TermController {
   readonly lines = signal<{ dtr: boolean; rts: boolean } | null>(null);
   readonly events = signal<{ seq: number; ts: number; ev: SessionEvent }[]>([]);
   readonly showTimestamps = signal(false);
+  /** Refused input: blocked-line banner and held-line confirm/approval prompt. */
+  readonly risk = signal<RiskState>(EMPTY_RISK);
 
   private opened = false;
   private disposed = false;
@@ -138,6 +145,11 @@ export class TermController {
   private leaseTimer: ReturnType<typeof setTimeout> | null = null;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private fitRaf = 0;
+  private readonly errLimiter = new RateLimiter(2000);
+  /** Live approvals-queue subscription while a prompt is open. */
+  private riskWatch: { id: string; unsub: () => void; stop: () => void } | null = null;
+  /** Approval id this pane is deciding itself (suppresses the "decided elsewhere" note). */
+  private deciding: string | null = null;
   private tz: string | undefined;
   private tsMs = true;
   private tsFormat: (ns: number) => string = (ns) => new Date(ns / 1e6).toISOString().slice(11, 23);
@@ -198,6 +210,7 @@ export class TermController {
       },
       onEvent: (ev, seq, ts) => this.onEvent(ev, seq, ts),
       onGap: (g) => this.onGap(g),
+      onError: (e) => this.onWsError(e),
       onStatus: (s) => {
         // Back online after a drop: the lock/TX state may have moved meanwhile.
         if (s === 'open' && this.status.value === 'reconnecting') this.scheduleRefetch();
@@ -260,6 +273,7 @@ export class TermController {
     if (this.refetchTimer) clearTimeout(this.refetchTimer);
     if (this.leaseTimer) clearTimeout(this.leaseTimer);
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.unwatchApproval();
     if (this.fitRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.fitRaf);
     this.stream.stop();
     this.detach();
@@ -454,6 +468,122 @@ export class TermController {
 
   clearNotice(): void {
     this.notice.value = null;
+  }
+
+  // ---- refused input (risk rules) ----
+
+  /** WS `{t:'error'}`: risk banner/prompt, or a rate-limited toast for other codes. */
+  onWsError(err: ErrorBody): void {
+    if (this.disposed) return;
+    const now = Date.now();
+    const r = reduceRiskError(this.risk.peek(), err, now, (id) => approvals.peek().find((a) => a.id === id));
+    this.risk.value = r.state;
+    if (r.toast && (!r.toast.key || this.errLimiter.allow(r.toast.key, now))) toast(r.toast.text, r.toast.kind);
+    if (r.opened) this.watchApproval(r.opened);
+  }
+
+  /** Close the prompt (keeps the block banner). */
+  private closePrompt(): void {
+    this.unwatchApproval();
+    if (this.risk.peek().prompt) this.risk.value = { ...this.risk.peek(), prompt: null };
+  }
+
+  private watchApproval(id: string): void {
+    if (this.riskWatch?.id === id) return;
+    this.unwatchApproval();
+    const w = { id, unsub: subscribeApprovals(), stop: () => {} };
+    this.riskWatch = w;
+    w.stop = effect(() => {
+      const now = nowTick.value;
+      const a = approvals.value.find((x) => x.id === id);
+      if (a) this.onApprovalUpdate(a, now);
+    });
+    // Closed during the first run (already decided): drop the effect too.
+    if (this.riskWatch !== w) w.stop();
+  }
+
+  private unwatchApproval(): void {
+    const w = this.riskWatch;
+    this.riskWatch = null;
+    w?.stop();
+    w?.unsub();
+  }
+
+  /** Visible for tests: the prompt's approval changed in the queue. */
+  onApprovalUpdate(a: Approval, now = Date.now()): void {
+    const p = this.risk.peek().prompt;
+    if (this.disposed || !p || p.approvalId !== a.id) return;
+    if (isPending(a, now)) {
+      if (p.partial) this.risk.value = { ...this.risk.peek(), prompt: promptFromApproval(a, p) };
+      return;
+    }
+    this.closePrompt();
+    if (this.deciding === a.id) return; // our own Approve/Cancel; no "elsewhere" note
+    const note = decidedNote(a, now);
+    if (note) this.flash({ kind: a.state === 'approved' ? 'info' : 'warning', text: note }, 8000);
+  }
+
+  /**
+   * Run anyway / Approve the held line. The broker sends it once on success.
+   * Returns an inline error message for the prompt, or null on success.
+   */
+  async riskApprove(typed = ''): Promise<string | null> {
+    const p = this.risk.peek().prompt;
+    if (!p) return null;
+    if (!phraseOk(p, typed)) return `Type ${p.confirmPhrase} to confirm`;
+    this.deciding = p.approvalId;
+    try {
+      const res = await approveRequest(p.approvalId, '', p.confirmPhrase ? typed.trim() : undefined);
+      if (this.risk.peek().prompt?.approvalId === p.approvalId) this.closePrompt();
+      if (res && typeof res === 'object' && 'id' in res) upsertApproval(res);
+      else {
+        // No body: only update an entry the queue already has (never insert a partial approval).
+        const cur = approvals.peek().find((x) => x.id === p.approvalId);
+        if (cur) upsertApproval({ ...cur, state: 'approved' });
+      }
+      return null;
+    } catch (e) {
+      const err = e instanceof ApiError ? e : null;
+      if (err && err.details?.['field'] === 'confirm') {
+        const phrase = typeof err.details['confirm_phrase'] === 'string' ? err.details['confirm_phrase'] : p.confirmPhrase;
+        if (phrase && phrase !== p.confirmPhrase) this.risk.value = { ...this.risk.peek(), prompt: { ...p, confirmPhrase: phrase, critical: true } };
+        return phrase ? `Type ${phrase} to confirm` : err.message || 'Confirmation phrase required';
+      }
+      if (err && (err.code === 'not_found' || err.code === 'conflict')) {
+        // Already decided/expired elsewhere: the held line is gone.
+        this.closePrompt();
+        this.flash({ kind: 'warning', text: `Could not run: ${err.message || err.code}` }, 8000);
+        return null;
+      }
+      return errorText(e);
+    } finally {
+      if (this.deciding === p.approvalId) this.deciding = null;
+    }
+  }
+
+  /** Cancel the held line: ^U from this client withdraws it and clears the device input line. */
+  riskCancel(): boolean {
+    if (!this.sendRaw(CTRL_U)) {
+      toast('Not connected — could not cancel the held line', 'warning');
+      return false;
+    }
+    this.deciding = this.risk.peek().prompt?.approvalId ?? null;
+    this.closePrompt();
+    return true;
+  }
+
+  /** Clear line (block banner): ^U clears the typed text left on the device's input line. */
+  riskClearLine(): boolean {
+    if (!this.sendRaw(CTRL_U)) {
+      toast('Not connected — could not clear the line', 'warning');
+      return false;
+    }
+    this.dismissRiskBlock();
+    return true;
+  }
+
+  dismissRiskBlock(): void {
+    if (this.risk.peek().block) this.risk.value = { ...this.risk.peek(), block: null };
   }
 
   // ---- features ----

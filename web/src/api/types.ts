@@ -41,6 +41,7 @@ export type ErrorCode =
   | 'conflict'
   | 'locked'
   | 'tx_denied'
+  | 'invalid'
   | 'risk_blocked'
   | 'approval_required'
   | 'resource_limit'
@@ -408,7 +409,17 @@ export interface WsPong {
   t: 'pong';
 }
 
-export type WsServerMessage = WsHello | WsData | WsPong;
+/**
+ * Reply to a refused client message (e.g. an `in` blocked by a risk rule or
+ * held for confirmation/approval). Carries no seq and is not part of the
+ * session stream.
+ */
+export interface WsError {
+  t: 'error';
+  error: ErrorBody;
+}
+
+export type WsServerMessage = WsHello | WsData | WsPong | WsError;
 
 export type WsClientMessage =
   | { t: 'in'; d: Base64; bid?: string }

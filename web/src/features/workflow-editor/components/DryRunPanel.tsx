@@ -20,7 +20,7 @@ export interface ImpactSummary {
 }
 
 export function needsApproval(c: CommandImpact): boolean {
-  return (c.risk ?? []).some((r) => r.action === 'approval');
+  return (c.risk ?? []).some((r) => r.action === 'approval' || r.action === 'confirm');
 }
 
 export function summarizeImpact(imp: Impact): ImpactSummary {
@@ -98,7 +98,7 @@ export function ImpactView({ imp, store }: { imp: Impact; store?: EditorStore })
                 </td>
                 <td>
                   {(c.risk ?? []).map((r) => (
-                    <Badge kind={r.action === 'block' ? 'err' : r.action === 'approval' ? 'warn' : 'muted'} title={r.rule_id}>
+                    <Badge kind={r.action === 'block' ? 'err' : r.action === 'approval' || r.action === 'confirm' ? 'warn' : 'muted'} title={r.rule_id}>
                       {r.action}: {r.name || r.rule_id}
                     </Badge>
                   ))}

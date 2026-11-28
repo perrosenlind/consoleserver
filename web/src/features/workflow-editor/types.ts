@@ -118,7 +118,7 @@ export interface ValidationResult {
   problems: string[];
 }
 
-export type RiskAction = 'allow' | 'approval' | 'block';
+export type RiskAction = 'allow' | 'approval' | 'confirm' | 'block';
 
 export interface RiskMatch {
   rule_id: string;

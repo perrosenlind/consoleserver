@@ -438,3 +438,38 @@ describe('TerminalStream', () => {
     expect(typeof realTimers.now()).toBe('number');
   });
 });
+
+describe('TerminalStream error frames', () => {
+  it('passes {t:"error"} to onError without touching seq; ignores malformed ones', () => {
+    const errors: unknown[] = [];
+    const { s, last, data } = setup();
+    s.handlers.onError = (e) => errors.push(e);
+    s.start();
+    last().open();
+    last().hello(5);
+    last().rx(6);
+    last().msg({ t: 'error', error: { code: 'risk_blocked', message: 'blocked', details: { rule_id: 'r1' } } });
+    last().msg({ t: 'error', error: { code: 'tx_denied' } }); // message missing -> ''
+    last().msg({ t: 'error', error: { code: 'invalid', message: 'x', details: ['nope'] } }); // array details dropped
+    last().msg({ t: 'error' });
+    last().msg({ t: 'error', error: 'str' });
+    last().msg({ t: 'error', error: { code: 7 } });
+    last().msg({ t: 'error', error: { code: '' } });
+    expect(errors).toEqual([
+      { code: 'risk_blocked', message: 'blocked', details: { rule_id: 'r1' } },
+      { code: 'tx_denied', message: '' },
+      { code: 'invalid', message: 'x' },
+    ]);
+    expect(s.seq).toBe(6);
+    last().rx(7);
+    expect(data).toHaveLength(2);
+  });
+
+  it('error frames without an onError handler are ignored', () => {
+    const { s, last } = setup();
+    s.start();
+    last().open();
+    last().hello();
+    expect(() => last().msg({ t: 'error', error: { code: 'risk_blocked', message: 'm' } })).not.toThrow();
+  });
+});

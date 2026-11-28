@@ -13,6 +13,7 @@ import type { Change, Check, ConfigJob, DeployRequest, PreviewCommand, RiskActio
 export function riskBadge(a: RiskAction | '' | undefined) {
   if (a === 'block') return <span class="badge badge-err">block</span>;
   if (a === 'approval') return <span class="badge badge-warn">approval</span>;
+  if (a === 'confirm') return <span class="badge badge-confirm">confirm</span>;
   return <span class="badge cx-allow">allow</span>;
 }
 
