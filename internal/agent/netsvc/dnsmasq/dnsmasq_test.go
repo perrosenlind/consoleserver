@@ -119,12 +119,12 @@ func TestNormalizeErrors(t *testing.T) {
 		{"dns many", base(func(s *Spec) { s.DHCP.DNSServers = make([]netip.Addr, 9) }), "too many dhcp.dns_servers"},
 		{"lease short", base(func(s *Spec) { s.DHCP.LeaseTime = contracts.Duration(time.Minute) }), "lease_time"},
 		{"domain", base(func(s *Spec) { s.DHCP.Domain = "bad domain" }), "domain"},
-		{"record name", base(func(s *Spec) { s.DNS.Records[0].Name = "a\nserver=1.1.1.1" }), "record name"},
+		{"record name", base(func(s *Spec) { s.DNS.Records[0].Name = "a\nserver=198.51.100.53" }), "record name"},
 		{"record empty", base(func(s *Spec) { s.DNS.Records[0].Addrs = nil }), "needs 1..8"},
 		{"record addr", base(func(s *Spec) { s.DNS.Records[0].Addrs = []netip.Addr{{}} }), "invalid address"},
 		{"records many", base(func(s *Spec) { s.DNS.Records = make([]Record, MaxRecords+1) }), "too many dns.records"},
 		{"upstreams many", base(func(s *Spec) { s.DNS.Upstreams = make([]string, MaxUpstreams+1) }), "too many dns.upstreams"},
-		{"upstream bad", base(func(s *Spec) { s.DNS.Upstreams = []string{"1.1.1.1#53"} }), "upstream"},
+		{"upstream bad", base(func(s *Spec) { s.DNS.Upstreams = []string{"198.51.100.53#53"} }), "upstream"},
 		{"dns disabled with records", base(func(s *Spec) { s.DNS.Enabled = false }), "dns is disabled"},
 	}
 	for _, c := range cases {
