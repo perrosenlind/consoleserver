@@ -227,7 +227,8 @@ func TestMapListeners(t *testing.T) {
 func TestBackupSections(t *testing.T) {
 	d := openDB(t)
 	ctx := context.Background()
-	reg, err := newBackupRegistry(d)
+	reloads := 0
+	reg, err := newBackupRegistry(d, func(context.Context) { reloads++ })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,6 +298,11 @@ func TestBackupSections(t *testing.T) {
 	if out, _ := rr.Export(ctx); !strings.Contains(string(out), `"u1"`) {
 		t.Fatal(string(out))
 	}
+	rr.after = func(context.Context) { reloads++ }
+	if err := rr.Import(ctx, json.RawMessage(`[]`), backup.ModeMerge); err != nil || reloads != 1 {
+		t.Fatal("policy reload after restore", reloads, err)
+	}
+	_ = reg
 	if err := (docSection{name: "x", table: db.TableMacros, repo: d.MustDocs(db.TableMacros)}).upsert(ctx, "new-id", "n", json.RawMessage(`{}`), true); err == nil {
 		t.Fatal("upsert without db handle")
 	}

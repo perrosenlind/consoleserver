@@ -290,6 +290,9 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		return nil, fmt.Errorf("risk: %w", err)
 	}
 	a.onRun(func(ctx context.Context) { s.Risk.Run(ctx) })
+	// The app materializes vendor/plugin rules into the policy tables at
+	// start; tell the broker once it is reachable.
+	a.onRun(func(ctx context.Context) { reloadWhenReachable(ctx, o.Broker, log) })
 	a.onClose(func(context.Context) error { s.Risk.Close(); return nil })
 	approvals := s.Risk.Approvals()
 	if ba, ok := o.Broker.(BrokerApprovals); ok {
@@ -448,7 +451,14 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	}
 
 	// ---- backup, diagnostics ---------------------------------------------
-	reg, err := newBackupRegistry(o.DB)
+	reg, err := newBackupRegistry(o.DB, func(ctx context.Context) {
+		if err := s.Risk.Rebuild(ctx); err != nil {
+			log.Warn("policy rebuild after restore", "err", err)
+		}
+		if err := o.Broker.ReloadPolicy(ctx); err != nil {
+			log.Warn("broker policy reload after restore", "err", err)
+		}
+	})
 	if err != nil {
 		return nil, fmt.Errorf("backup registry: %w", err)
 	}

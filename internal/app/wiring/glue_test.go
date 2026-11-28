@@ -331,3 +331,38 @@ func TestWaitApprovalForBrokerID(t *testing.T) {
 		t.Fatal("unknown id must end with ctx")
 	}
 }
+
+type flakyReload struct {
+	*fakeBroker
+	fails int
+}
+
+func (f *flakyReload) ReloadPolicy(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reloads++
+	if f.reloads <= f.fails {
+		return contracts.Errf(contracts.ErrUnavailable, "broker starting")
+	}
+	return nil
+}
+
+func TestReloadWhenReachable(t *testing.T) {
+	old := reloadBackoff
+	reloadBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	defer func() { reloadBackoff = old }()
+	f := &flakyReload{fakeBroker: &fakeBroker{FakeBroker: apitest.NewFakeBroker()}, fails: 2}
+	reloadWhenReachable(context.Background(), f, quiet())
+	if f.reloads != 3 {
+		t.Fatal(f.reloads)
+	}
+	f2 := &flakyReload{fakeBroker: &fakeBroker{FakeBroker: apitest.NewFakeBroker()}, fails: 99}
+	reloadWhenReachable(context.Background(), f2, quiet())
+	if f2.reloads != 3 {
+		t.Fatal("gave up after the backoff list", f2.reloads)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	reloadBackoff = []time.Duration{time.Hour}
+	reloadWhenReachable(ctx, &flakyReload{fakeBroker: &fakeBroker{FakeBroker: apitest.NewFakeBroker()}, fails: 99}, quiet())
+}

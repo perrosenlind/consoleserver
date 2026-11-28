@@ -378,3 +378,26 @@ func stackHealth(b BrokerClient, d *db.DB) func(ctx context.Context) error {
 		return d.Ping(ctx)
 	}
 }
+
+// reloadBackoff bounds the start-up policy reload retries.
+var reloadBackoff = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second}
+
+// reloadWhenReachable calls the broker policy reload once, retrying with
+// bounded backoff while the broker is not reachable yet.
+func reloadWhenReachable(ctx context.Context, b BrokerClient, log *slog.Logger) {
+	for i := 0; ; i++ {
+		err := b.ReloadPolicy(ctx)
+		if err == nil {
+			return
+		}
+		if i >= len(reloadBackoff) {
+			log.Warn("broker policy reload at start failed; it will reload on the next policy change", "err", err)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(reloadBackoff[i]):
+		}
+	}
+}
