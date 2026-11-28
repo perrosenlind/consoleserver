@@ -1,0 +1,33 @@
+#config-version=FGT60F-7.2.5-FW-build1517-230606:opmode=0:vdom=0:user=admin
+#conf_file_ver=1234567890
+#buildno=1517
+#global_vdom=1
+config system global
+    set admin-sport 443
+    set alias "FGT60F"
+    set hostname "FGT-LAB-A"
+    set timezone 04
+end
+config system interface
+    edit "wan1"
+        set vdom "root"
+        set ip 192.0.2.10 255.255.255.0
+        set allowaccess ping https ssh
+        set type physical
+    next
+    edit "internal"
+        set vdom "root"
+        set ip 198.51.100.1 255.255.255.0
+    next
+end
+config system admin
+    edit "admin"
+        set password ENC SH2EXAMPLEEXAMPLEEXAMPLE=
+    next
+end
+config router static
+    edit 1
+        set gateway 192.0.2.254
+        set device "wan1"
+    next
+end
