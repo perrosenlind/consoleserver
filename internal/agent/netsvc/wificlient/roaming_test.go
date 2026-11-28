@@ -369,3 +369,18 @@ func TestRoamingStatusErrors(t *testing.T) {
 		t.Fatal(rs, err)
 	}
 }
+
+func TestConnectRefusedWhileFallbackHoldsRadio(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	enableFallback(t, e)
+	e.dropLink()
+	t0 := e.clk.Now()
+	e.m.step(ctx, t0)
+	e.m.step(ctx, t0.Add(3*time.Minute))
+	e.aps.m["wlan0"] = e.fb.APID()
+	q := e.create("Depot", "Depot", nil) // saving works while on the fallback AP
+	if _, err := e.m.Connect(ctx, q.ID, Options{}); code(err) != contracts.ErrConflict {
+		t.Fatal(err)
+	}
+}

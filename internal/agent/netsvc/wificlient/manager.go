@@ -413,44 +413,54 @@ func (m *Manager) Create(ctx context.Context, req ProfileRequest) (ChangeResult,
 	defer cancel()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	p, err := m.createLocked(ctx, req)
+	id, err := m.createLocked(ctx, req, nil)
 	if err != nil {
 		return ChangeResult{}, err
 	}
 	if req.Connect {
-		return m.connectLocked(ctx, p.ID, Options{RevertAfter: req.RevertAfter, Interface: req.Interface})
+		return m.connectLocked(ctx, id, Options{RevertAfter: req.RevertAfter, Interface: req.Interface})
+	}
+	p, err := m.profileLocked(ctx, id)
+	if err != nil {
+		return ChangeResult{}, err
 	}
 	return ChangeResult{Applied: true, Profile: &p}, nil
 }
 
-func (m *Manager) createLocked(ctx context.Context, req ProfileRequest) (Profile, error) {
+// createLocked creates a profile and returns its UUID. v, when given, is a
+// view reused across calls (bulk import) and updated with the new profile
+// so that later items see it; nil reads a fresh view.
+func (m *Manager) createLocked(ctx context.Context, req ProfileRequest, v *snapshotView) (string, error) {
 	if err := req.normalize(); err != nil {
-		return Profile{}, err
+		return "", err
 	}
 	psk := string(req.Passphrase)
 	if req.Security == SecNone {
 		if psk != "" {
-			return Profile{}, invalid("passphrase given for an open network")
+			return "", invalid("passphrase given for an open network")
 		}
 	} else if err := ValidatePassphrase(req.Security, psk); err != nil {
-		return Profile{}, err
+		return "", err
 	}
 	if len(m.st.Managed) >= m.cfg.MaxProfiles {
-		return Profile{}, contracts.Errf(contracts.ErrResourceLimit, fmt.Sprintf("too many Wi-Fi profiles (max %d)", m.cfg.MaxProfiles))
+		return "", contracts.Errf(contracts.ErrResourceLimit, fmt.Sprintf("too many Wi-Fi profiles (max %d)", m.cfg.MaxProfiles))
 	}
-	v, err := m.view(ctx)
-	if err != nil {
-		return Profile{}, err
+	if v == nil {
+		fresh, err := m.view(ctx)
+		if err != nil {
+			return "", err
+		}
+		v = &fresh
 	}
 	for _, p := range v.profiles {
 		if p.Managed && p.Name == req.Name {
-			return Profile{}, conflict("a csd Wi-Fi profile named %q already exists", req.Name)
+			return "", conflict("a csd Wi-Fi profile named %q already exists", req.Name)
 		}
 	}
-	if dev, ap := m.radioBlocked(ctx, targetDevs(v, req.Interface)); dev != "" {
-		return Profile{}, apConflict(dev, ap)
+	if dev, ap := m.radioBlocked(ctx, targetDevs(*v, req.Interface)); dev != "" {
+		return "", apConflict(dev, ap)
 	}
-	prio := m.lowestManagedPriority(v)
+	prio := m.lowestManagedPriority(*v)
 	if req.Priority != nil {
 		prio = *req.Priority
 	}
@@ -458,17 +468,18 @@ func (m *Manager) createLocked(ctx context.Context, req ProfileRequest) (Profile
 	k := m.keyfileFor(uuid, req, psk, prio)
 	if err := m.writeAndLoad(ctx, k); err != nil {
 		_ = wipe(m.cfg.FS, m.keyfilePath(uuid))
-		return Profile{}, err
+		return "", err
 	}
 	m.addManagedLocked(uuid)
 	if err := m.saveStateLocked(); err != nil {
 		_ = m.nm.delete(ctx, uuid)
 		_ = wipe(m.cfg.FS, m.keyfilePath(uuid))
 		m.dropManagedLocked(uuid)
-		return Profile{}, unavailable("persist wificlient state: %v", err)
+		return "", unavailable("persist wificlient state: %v", err)
 	}
 	m.log.Info("wifi client profile created", "id", uuid, "ssid", req.SSID, "priority", prio)
-	return m.profileLocked(ctx, uuid)
+	v.profiles = append(v.profiles, Profile{ID: uuid, Name: req.Name, Managed: true, SSID: req.SSID, AutoconnectPriority: prio})
+	return uuid, nil
 }
 
 func (m *Manager) profileLocked(ctx context.Context, id string) (Profile, error) {
@@ -569,7 +580,10 @@ func (m *Manager) Update(ctx context.Context, id string, req ProfileRequest) (Ch
 	nk := m.keyfileFor(id, req, psk, prio)
 	reactivate := p.Active && connectivityChanged(old, nk)
 	if reactivate && p.IsManagement {
-		raw, _ := m.cfg.FS.ReadFile(m.keyfilePath(id))
+		raw, err := m.cfg.FS.ReadFile(m.keyfilePath(id))
+		if err != nil {
+			return ChangeResult{}, unavailable("snapshot keyfile: %v", err)
+		}
 		return m.guardedLocked(ctx, p.ActiveDevice, req.RevertAfter, "update Wi-Fi profile "+req.Name+" (active on management interface)",
 			p.ID, []snapshot{{UUID: id, Keyfile: string(raw)}},
 			func() error {
@@ -731,6 +745,11 @@ func (m *Manager) connectLocked(ctx context.Context, id string, o Options) (Chan
 	if d, ap := m.radioBlocked(ctx, []string{dev}); d != "" {
 		return ChangeResult{}, apConflict(d, ap)
 	}
+	if m.roam.apIface == dev {
+		e := conflict("the offline fallback AP holds %s; saved networks are tried automatically in the next client window", dev)
+		e.(*contracts.Error).Details = map[string]any{"reason": "fallback_ap_active", "interface": dev}
+		return ChangeResult{}, e
+	}
 	cur, curOK := v.activeOn(dev)
 	if curOK && cur.ID == id {
 		return ChangeResult{Applied: true, Profile: &p}, nil
@@ -859,6 +878,10 @@ func (m *Manager) Bulk(ctx context.Context, req BulkRequest) ([]BulkItem, error)
 	defer cancel()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	v, err := m.view(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]BulkItem, 0, len(req.Profiles))
 	for _, r := range req.Profiles {
 		r.Connect = false
@@ -866,11 +889,11 @@ func (m *Manager) Bulk(ctx context.Context, req BulkRequest) ([]BulkItem, error)
 		if it.Name == "" {
 			it.Name = r.SSID
 		}
-		p, err := m.createLocked(ctx, r)
+		id, err := m.createLocked(ctx, r, &v)
 		if err != nil {
 			it.Error = asErr(err)
 		} else {
-			it.ID = p.ID
+			it.ID = id
 		}
 		out = append(out, it)
 	}
@@ -976,7 +999,7 @@ func (m *Manager) Adopt(ctx context.Context, id string, req AdoptRequest) (Chang
 		pr := max(p.AutoconnectPriority, m.lowestManagedPriority(v))
 		r.Priority = &pr
 	}
-	np, err := m.createLocked(ctx, r)
+	nid, err := m.createLocked(ctx, r, &v)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -984,6 +1007,10 @@ func (m *Manager) Adopt(ctx context.Context, id string, req AdoptRequest) (Chang
 		if err := m.nm.setAutoconnect(ctx, id, false); err != nil {
 			m.log.Warn("disable autoconnect of adopted original failed", "id", id, "err", err)
 		}
+	}
+	np, err := m.profileLocked(ctx, nid)
+	if err != nil {
+		return ChangeResult{}, err
 	}
 	return ChangeResult{Applied: true, Profile: &np}, nil
 }
