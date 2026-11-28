@@ -31,6 +31,9 @@ FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS gosrc
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.mod go.sum* ./
+# go.mod replaces pin/tftp with this patched local copy; it must exist
+# before `go mod download`.
+COPY third_party/ third_party/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 

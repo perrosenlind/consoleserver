@@ -13,7 +13,9 @@ import (
 
 // tftpServer serves the chroot over TFTP. Single-port mode keeps every
 // transfer on the bound socket, so no ephemeral socket is opened on other
-// interfaces.
+// interfaces. pin/tftp is the patched copy in third_party/pin-tftp: the
+// upstream single-port dispatcher could panic (send on closed channel) when
+// a packet arrived as a transfer ended; see doc.go.
 type tftpServer struct {
 	b       *base
 	mu      sync.Mutex
@@ -61,7 +63,7 @@ func (t *tftpServer) write(filename string, wt io.WriterTo) error {
 	if err != nil {
 		return err
 	}
-	if _, err := wt.WriteTo(up); err != nil {
+	if _, err := wt.WriteTo(abortOnWriteErr{up}); err != nil {
 		up.Abort()
 		return err
 	}
@@ -70,6 +72,23 @@ func (t *tftpServer) write(filename string, wt io.WriterTo) error {
 	}
 	t.b.uploads.Add(1)
 	return nil
+}
+
+// abortOnWriteErr discards the upload (temp file and reserved quota) as soon
+// as a write fails. pin/tftp sends the ERROR packet to the client from inside
+// WriteTo, before the handler regains control, so aborting only after
+// WriteTo returned let a client that retried straight after a rejection
+// (e.g. a smaller file after "file exceeds maximum size") be refused with
+// "upload quota exceeded" for bytes of the rejected attempt. Abort is
+// idempotent, so the handler's own Abort afterwards is harmless.
+type abortOnWriteErr struct{ up *upload }
+
+func (a abortOnWriteErr) Write(p []byte) (int, error) {
+	n, err := a.up.Write(p)
+	if err != nil {
+		a.up.Abort()
+	}
+	return n, err
 }
 
 func (t *tftpServer) listen(_ context.Context, addrs []string) ([]string, error) {

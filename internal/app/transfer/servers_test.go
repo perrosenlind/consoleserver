@@ -18,6 +18,7 @@ import (
 
 	"github.com/jlaffaye/ftp"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 func TestHTTPServers(t *testing.T) {
@@ -36,7 +37,7 @@ func TestHTTPServers(t *testing.T) {
 				scheme = "https"
 			}
 			base := scheme + "://" + st.Listening[0]
-			cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, Timeout: 10 * time.Second}
+			cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, Timeout: testutil.Timeout(t)}
 			do := func(method, path string, body io.Reader, user string) (*http.Response, string) {
 				req, _ := http.NewRequest(method, base+path, body)
 				if user != "" {
@@ -163,7 +164,7 @@ func TestFTPCommands(t *testing.T) {
 		Persistent: true, PassivePorts: [2]int{40000, 40100},
 		Users: []ServerUser{{Username: "alice", PasswordRef: "vault:alice"}}})
 	e.writeSrv("misc/a.txt", []byte("hello"))
-	c, err := ftp.Dial(st.Listening[0], ftp.DialWithTimeout(5*time.Second))
+	c, err := ftp.Dial(st.Listening[0], ftp.DialWithTimeout(testutil.Timeout(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,11 +260,11 @@ func TestFTPCommands(t *testing.T) {
 // rawFTP drives the control channel manually for edge cases.
 func rawFTP(t *testing.T, addr string) (net.Conn, func(string) string) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	conn, err := net.DialTimeout("tcp", addr, testutil.Timeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	conn.SetDeadline(time.Now().Add(testutil.Timeout(t)))
 	buf := make([]byte, 4096)
 	read := func() string {
 		var sb strings.Builder
@@ -349,7 +350,7 @@ func TestFTPSRequiresTLS(t *testing.T) {
 		t.Errorf("AUTH bad: %q", got)
 	}
 	// A proper explicit-TLS client logs in fine.
-	c, err := ftp.Dial(st.Listening[0], ftp.DialWithExplicitTLS(&tls.Config{InsecureSkipVerify: true}), ftp.DialWithTimeout(5*time.Second))
+	c, err := ftp.Dial(st.Listening[0], ftp.DialWithExplicitTLS(&tls.Config{InsecureSkipVerify: true}), ftp.DialWithTimeout(testutil.Timeout(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +429,7 @@ func TestFTPPassiveRejectsForeignPeer(t *testing.T) {
 		if err == nil {
 			t.Fatal("foreign peer accepted")
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("dataConn did not time out")
 	}
 }
@@ -481,17 +482,10 @@ func TestServiceManagerLifecycle(t *testing.T) {
 		t.Fatalf("saved %+v %v", saved, err)
 	}
 	// Temporary service stops itself.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	testutil.Eventually(t, "temporary service to expire", func() bool {
 		st, _ := sm.Get("temp")
-		if st.State == StateStopped {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("temporary service did not expire")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return st.State == StateStopped
+	})
 	if st, err := sm.Start(ctx, "keep"); err != nil || st.State != StateRunning {
 		t.Fatalf("start: %+v %v", st, err)
 	}

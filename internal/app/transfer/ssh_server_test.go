@@ -14,12 +14,14 @@ import (
 	"github.com/jlaffaye/ftp"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 func dialSSH(t *testing.T, addr, user, pass string) *ssh.Client {
 	t.Helper()
 	c, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{ssh.Password(pass)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: testutil.Timeout(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +277,7 @@ func TestFTPLegacyListAndConnLimit(t *testing.T) {
 		Anonymous: true, MaxConns: 1})
 	e.writeSrv("misc/a.txt", []byte("hello"))
 	os.MkdirAll(e.srvFile("misc/sub"), 0o750)
-	c, err := ftp.Dial(st.Listening[0], ftp.DialWithDisabledMLSD(true), ftp.DialWithDisabledEPSV(true), ftp.DialWithTimeout(5*time.Second))
+	c, err := ftp.Dial(st.Listening[0], ftp.DialWithDisabledMLSD(true), ftp.DialWithDisabledEPSV(true), ftp.DialWithTimeout(testutil.Timeout(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,12 +300,12 @@ func TestFTPLegacyListAndConnLimit(t *testing.T) {
 		t.Errorf("LIST file %v %v", ents, err)
 	}
 	// Second connection exceeds MaxConns.
-	conn, err := net.DialTimeout("tcp", st.Listening[0], 5*time.Second)
+	conn, err := net.DialTimeout("tcp", st.Listening[0], testutil.Timeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	conn.SetDeadline(time.Now().Add(testutil.Timeout(t)))
 	line, _ := bufio.NewReader(conn).ReadString('\n')
 	if !strings.HasPrefix(line, "421") {
 		t.Errorf("conn limit: %q", line)
