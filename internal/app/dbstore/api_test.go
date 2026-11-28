@@ -244,6 +244,15 @@ func TestDeviceRepo(t *testing.T) {
 	if err != nil || len(up.Groups) != 1 {
 		t.Fatalf("set groups: %+v %v", up, err)
 	}
+	if up.NameSource != contracts.NameSourceUser {
+		t.Fatalf("renamed device keeps name source %q", up.NameSource)
+	}
+	up, err = r.UpdateDevice(ctx, made[2].ID, api.DevicePatch{NameSource: ptr("auto")})
+	if err != nil || up.NameSource != contracts.NameSourceAuto {
+		t.Fatalf("explicit name source: %+v %v", up, err)
+	}
+	_, err = r.UpdateDevice(ctx, made[2].ID, api.DevicePatch{NameSource: ptr("x")})
+	wantCode(t, err, contracts.ErrInvalid)
 	_, err = r.UpdateDevice(ctx, "nope", api.DevicePatch{Name: ptr("x")})
 	wantCode(t, err, contracts.ErrNotFound)
 	_, err = r.UpdateDevice(ctx, made[1].ID, api.DevicePatch{Name: ptr("fw-a2")})

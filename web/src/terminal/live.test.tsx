@@ -220,6 +220,26 @@ describe('identity', () => {
     expect(identityOf({ ...S1, settings: undefined }, ads, noDev).tooltip).toMatch(/Serial \(default\)/);
   });
 
+  it('shows the live hostname and last seen time in the tooltip, even next to a user-given device name', () => {
+    const seen = '2026-03-04T05:06:07Z';
+    const i = identityOf(S1, ads, devs, { vendor: 'fortinet', hostname: 'DC-FW02', last_seen: seen });
+    expect(i.text).toBe('CONSOLE-07 · FGT-LAB-A'); // the device name wins in the header
+    expect(i.tooltip).toMatch(/Device: FGT-LAB-A/);
+    expect(i.tooltip).toMatch(/Hostname: DC-FW02/);
+    expect(i.tooltip).toContain(`Last seen: ${new Date(seen).toLocaleString()}`);
+    expect(identityOf(S1, ads, devs, { hostname: 'FGT-LAB-A', last_seen: 'not a date' }).tooltip).not.toMatch(/Last seen/);
+  });
+
+  it('follows a device rename and the live vendor map in tab labels', () => {
+    const sess = new Map([['s1', S1]]);
+    const renamed = new Map([...devs].map(([k, d]) => [k, { ...d, name: 'DC-FW02' }]));
+    expect(tabLabel('Terminal', [{ sessionId: 's1' }], sess, ads, renamed).text).toBe('CONSOLE-07 · DC-FW02');
+    const noDev = new Map<string, never>();
+    const t = tabLabel('Terminal', [{ sessionId: 's1' }], sess, ads, noDev, { s1: { hostname: 'DC-FW03' } });
+    expect(t.text).toBe('CONSOLE-07 · DC-FW03');
+    expect(t.tooltip).toMatch(/Hostname: DC-FW03/);
+  });
+
   it('labels tabs by identity unless renamed', () => {
     const sess = new Map([
       ['s1', S1],

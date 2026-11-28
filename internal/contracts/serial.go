@@ -87,12 +87,22 @@ type Adapter struct {
 
 // Device is the equipment currently connected to an adapter or reachable via SSH/Telnet.
 type Device struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"` // e.g. "FGT-LAB-A"
-	Groups    []string          `json:"groups,omitempty"`
-	Inventory DeviceInventory   `json:"inventory"`
-	Labels    map[string]string `json:"labels,omitempty"`
+	ID   string `json:"id"`
+	Name string `json:"name"` // e.g. "FGT-LAB-A"
+	// NameSource is NameSourceAuto while the name was derived from the
+	// fingerprinted hostname (and follows it), NameSourceUser once a user
+	// chose it. Empty on input means "unchanged" (create: user).
+	NameSource string            `json:"name_source,omitempty"`
+	Groups     []string          `json:"groups,omitempty"`
+	Inventory  DeviceInventory   `json:"inventory"`
+	Labels     map[string]string `json:"labels,omitempty"`
 }
+
+// Device.NameSource values.
+const (
+	NameSourceAuto = "auto"
+	NameSourceUser = "user"
+)
 
 // InventoryField holds a fingerprinted value with manual override/lock (§22).
 type InventoryField struct {

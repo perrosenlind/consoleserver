@@ -91,7 +91,12 @@ func TestManualAndLockedFieldsKept(t *testing.T) {
 	if inv.Hostname.Value != "MY-NAME" || inv.Hostname.Source != "manual" || inv.Serial.Value != "FT000001" {
 		t.Fatalf("manual/locked overwritten: %+v", inv)
 	}
-	ev := h.ev.list()[0]
+	var ev contracts.Event
+	for _, e := range h.ev.list() {
+		if e.Type == EventUpdated {
+			ev = e
+		}
+	}
 	for _, c := range ev.Data["changed"].([]string) {
 		if c == "hostname" || c == "serial" {
 			t.Fatalf("changed includes %s", c)
@@ -139,17 +144,18 @@ func TestBelowThresholdNotApplied(t *testing.T) {
 	}
 }
 
-func TestStableStopsWatching(t *testing.T) {
+func TestStableKeepsTrackingPrompts(t *testing.T) {
 	h := newHarness(t, func(o *Options) { o.StableBytes = 16 })
 	h.watch(t, "s1")
 	h.br.rx(t, "s1", fortiStatus)
 	h.waitFor(t, "applied", func() bool { return h.dev.inv("dev1").Serial.Value != "" })
 	h.br.rx(t, "s1", strings.Repeat("noise line\r\n", 4))
 	h.waitFor(t, "stable", func() bool { return h.svc.VendorFor("s1").State == StateStable })
+	// The full fingerprint ended but the session stays attached for prompt tracking.
 	select {
 	case <-h.br.sub("s1").closed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("subscription not closed")
+		t.Fatal("subscription closed; prompt tracking needs it")
+	case <-time.After(20 * time.Millisecond):
 	}
 	if vi := h.svc.VendorFor("s1"); vi.Vendor != "fortinet" || vi.Source != SourceFingerprint {
 		t.Fatalf("result lost after stop: %+v", vi)

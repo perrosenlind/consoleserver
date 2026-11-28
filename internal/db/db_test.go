@@ -300,3 +300,44 @@ func TestInTxRollback(t *testing.T) {
 		t.Fatal("cancelled context must fail BeginTx")
 	}
 }
+
+// Migration 0002 backfills name_source: a device named like its fingerprinted
+// hostname was auto-created; everything else stays user-named.
+func TestMigrationNameSourceBackfill(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "csd.db")
+	d, err := Open(ctx, Options{Driver: "sqlite", DSN: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ms, _ := Migrations(SQLite)
+	if len(ms) < 2 {
+		t.Fatal("expected migration 0002")
+	}
+	// Rewind to schema 1, add legacy rows, re-run migration 0002.
+	if _, err := d.ExecContext(ctx, "ALTER TABLE devices DROP COLUMN name_source"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version = 2"); err != nil {
+		t.Fatal(err)
+	}
+	ins := func(id, name, inv string) {
+		if _, err := d.ExecContext(ctx, "INSERT INTO devices (id, name, inventory, labels, created_at, updated_at) VALUES (?, ?, ?, '{}', 't', 't')", id, name, inv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ins("a", "DC-FW01", `{"hostname":{"value":"DC-FW01","source":"fingerprint"}}`)
+	ins("b", "Core", `{"hostname":{"value":"DC-FW01","source":"fingerprint"}}`)
+	ins("c", "DC-FW03", `{"hostname":{"value":"DC-FW03","source":"manual"}}`)
+	ins("d", "bare", `{}`)
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"a": "auto", "b": "user", "c": "user", "d": "user"} {
+		dv, err := d.Devices().Get(ctx, id)
+		if err != nil || dv.NameSource != want {
+			t.Fatalf("%s: %q %v want %q", id, dv.NameSource, err, want)
+		}
+	}
+}

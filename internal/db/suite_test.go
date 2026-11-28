@@ -15,6 +15,7 @@ import (
 func runSuite(t *testing.T, d *DB) {
 	t.Run("Adapters", func(t *testing.T) { testAdapters(t, d) })
 	t.Run("Devices", func(t *testing.T) { testDevicesAndGroups(t, d) })
+	t.Run("DeviceNameSource", func(t *testing.T) { testNameSource(t, d) })
 	t.Run("Bookmarks", func(t *testing.T) { testBookmarks(t, d) })
 	t.Run("Events", func(t *testing.T) { testEvents(t, d) })
 	t.Run("Settings", func(t *testing.T) { testSettings(t, d) })
@@ -540,4 +541,46 @@ func bigString(n int) string {
 		b[i] = 'a'
 	}
 	return string(b)
+}
+
+func testNameSource(t *testing.T, d *DB) {
+	ctx := context.Background()
+	r := d.Devices()
+	user := contracts.Device{Name: "ns-user"}
+	auto := contracts.Device{Name: "ns-auto", NameSource: contracts.NameSourceAuto}
+	bogus := contracts.Device{Name: "ns-bogus", NameSource: "weird"}
+	for _, dv := range []*contracts.Device{&user, &auto, &bogus} {
+		if err := r.Create(ctx, dv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for dv, want := range map[*contracts.Device]string{&user: "user", &auto: "auto", &bogus: "user"} {
+		got, err := r.Get(ctx, dv.ID)
+		if err != nil || got.NameSource != want {
+			t.Fatalf("%s: %q %v want %q", dv.Name, got.NameSource, err, want)
+		}
+	}
+	// Empty NameSource on Update keeps the stored value; an explicit one replaces it.
+	got, _ := r.Get(ctx, auto.ID)
+	got.Name, got.NameSource = "ns-auto2", ""
+	up, err := r.Update(ctx, got)
+	if err != nil || up.NameSource != contracts.NameSourceAuto || up.Name != "ns-auto2" {
+		t.Fatalf("keep: %+v %v", up, err)
+	}
+	up.NameSource = contracts.NameSourceUser
+	if up, err = r.Update(ctx, up); err != nil || up.NameSource != contracts.NameSourceUser {
+		t.Fatalf("set: %+v %v", up, err)
+	}
+	if _, err := r.Update(ctx, contracts.Device{ID: "missing", Name: "x"}); err == nil {
+		t.Fatal("update of a missing device must fail")
+	}
+	page, err := r.List(ctx, ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dv := range page.Items {
+		if dv.NameSource == "" {
+			t.Fatalf("list lost name_source: %+v", dv)
+		}
+	}
 }

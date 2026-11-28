@@ -20,7 +20,7 @@ import { adaptersById, devicesById, sessionsById } from '../state/data';
 import { updateWorkspace, workspace } from '../state/workspace';
 import { openDialog, promptDialog } from '../ui/dialogs';
 import { Icon } from '../ui/Icon';
-import { tabLabel } from './identity';
+import { liveVendors, tabLabel } from './identity';
 import { reconcileControllers } from './registry';
 import { TerminalPane } from './TerminalPane';
 
@@ -65,7 +65,7 @@ function TabBar() {
     <div class="tabbar" role="tablist">
       {ws.tabs.map((t, i) => {
         const n = panes(t.root).filter((p) => p.sessionId).length;
-        const tab = tabLabel(t.title, panes(t.root).filter((p) => p.sessionId), sessionsById.value, adaptersById.value, devicesById.value);
+        const tab = tabLabel(t.title, panes(t.root).filter((p) => p.sessionId), sessionsById.value, adaptersById.value, devicesById.value, liveVendors.value);
         return (
           <div
             role="tab"

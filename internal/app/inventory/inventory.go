@@ -114,6 +114,11 @@ type Options struct {
 	ResyncInterval time.Duration // ListSessions reconcile period (default 30s)
 	ProbeGap       time.Duration // delay between probes (default 500ms)
 	MaxProbes      int           // max probes per Identify (default 8)
+
+	// Perpetual prompt tracking (after the full fingerprint has settled).
+	HostnameConfirm int           // consecutive differing prompts before the hostname is updated (default 2)
+	ForeignConfirm  int           // consecutive prompts of another vendor's shape before re-fingerprinting (default 3)
+	RearmCooldown   time.Duration // minimum time between two automatic re-fingerprints (default 30s)
 }
 
 func (o *Options) defaults() {
@@ -153,12 +158,31 @@ func (o *Options) defaults() {
 	if o.MaxProbes <= 0 {
 		o.MaxProbes = 8
 	}
+	if o.HostnameConfirm <= 0 {
+		o.HostnameConfirm = 2
+	}
+	if o.ForeignConfirm <= 0 {
+		o.ForeignConfirm = 3
+	}
+	if o.RearmCooldown == 0 {
+		o.RearmCooldown = 30 * time.Second
+	}
 }
 
 // Event category and type emitted on inventory changes.
 const (
 	EventCategory = "inventory"
 	EventUpdated  = "inventory.updated"
+
+	// EventHostnameChanged: the live prompt (or a re-fingerprint) showed a new
+	// hostname; Data has "from" and "to".
+	EventHostnameChanged = "inventory.hostname_changed"
+	// EventDeviceRenamed: an auto-named device followed its hostname; Data has
+	// "from" and "to".
+	EventDeviceRenamed = "inventory.device_renamed"
+	// EventDeviceMismatch: different equipment (serial) than the linked device
+	// appeared on the adapter.
+	EventDeviceMismatch = "inventory.device_mismatch"
 )
 
 // Inventory field names accepted by SetField (same as the JSON names).
@@ -187,8 +211,8 @@ func fieldPtr(inv *contracts.DeviceInventory, name string) *contracts.InventoryF
 // Watch states.
 const (
 	StateWatching  = "watching"  // attached and feeding RX
-	StateStable    = "stable"    // detached: result confident and unchanged
-	StateExhausted = "exhausted" // detached: byte budget used up
+	StateStable    = "stable"    // full fingerprint settled; only prompts are tracked
+	StateExhausted = "exhausted" // full fingerprint budget used up; only prompts are tracked
 	StateStopped   = "stopped"   // detached: subscription ended or attach failed
 )
 
@@ -408,7 +432,10 @@ type VendorInfo struct {
 	// "inventory" (stored inventory) or "none".
 	Source string `json:"source"`
 	State  string `json:"state,omitempty"` // watcher state
-	Bytes  int64  `json:"bytes,omitempty"` // RX bytes evaluated in the current run
+	// LastSeen is when the equipment was last observed (identification or a
+	// live prompt).
+	LastSeen time.Time `json:"last_seen,omitzero"`
+	Bytes    int64     `json:"bytes,omitempty"` // RX bytes evaluated in the current run
 }
 
 // Vendor sources.

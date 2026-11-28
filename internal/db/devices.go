@@ -23,7 +23,7 @@ func (d *DB) Devices() *DeviceRepo { return &DeviceRepo{d: d, c: d.conn()} }
 func scanDevice(s scanner) (contracts.Device, error) {
 	var dv contracts.Device
 	var inv, labels string
-	if err := s.Scan(&dv.ID, &dv.Name, &inv, &labels); err != nil {
+	if err := s.Scan(&dv.ID, &dv.Name, &inv, &labels, &dv.NameSource); err != nil {
 		return dv, err
 	}
 	if err := json.Unmarshal([]byte(inv), &dv.Inventory); err != nil {
@@ -53,13 +53,16 @@ func (r *DeviceRepo) Create(ctx context.Context, dv *contracts.Device) error {
 	if dv.ID == "" {
 		dv.ID = NewID()
 	}
+	if dv.NameSource != contracts.NameSourceAuto {
+		dv.NameSource = contracts.NameSourceUser
+	}
 	inv, _ := json.Marshal(dv.Inventory)
 	labels, _ := json.Marshal(dv.Labels)
 	t := EncodeTime(now())
 	return r.d.InTx(ctx, func(tx *sql.Tx) error {
 		c := conn{q: tx, dl: r.c.dl}
-		if _, err := c.exec(ctx, "INSERT INTO devices (id, name, inventory, labels, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-			dv.ID, dv.Name, string(inv), string(labels), t, t); err != nil {
+		if _, err := c.exec(ctx, "INSERT INTO devices (id, name, inventory, labels, name_source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			dv.ID, dv.Name, string(inv), string(labels), dv.NameSource, t, t); err != nil {
 			return mapErr("device", err)
 		}
 		return setGroups(ctx, c, dv.ID, dv.Groups)
@@ -102,7 +105,7 @@ func groupsOf(ctx context.Context, c conn, deviceID string) ([]string, error) {
 
 // Get returns a device by id, with Groups populated.
 func (r *DeviceRepo) Get(ctx context.Context, id string) (contracts.Device, error) {
-	dv, err := scanDevice(r.c.queryRow(ctx, "SELECT id, name, inventory, labels FROM devices WHERE id = ?", id))
+	dv, err := scanDevice(r.c.queryRow(ctx, "SELECT id, name, inventory, labels, name_source FROM devices WHERE id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return dv, notFound("device", id)
 	}
@@ -136,7 +139,7 @@ type ListOptions struct {
 func (r *DeviceRepo) List(ctx context.Context, o ListOptions) (contracts.Page[contracts.Device], error) {
 	limit := clampLimit(o.Limit, 100, 1000)
 	page := contracts.Page[contracts.Device]{Items: []contracts.Device{}}
-	rows, err := r.c.query(ctx, "SELECT id, name, inventory, labels FROM devices WHERE id > ? ORDER BY id LIMIT ?", o.Cursor, limit)
+	rows, err := r.c.query(ctx, "SELECT id, name, inventory, labels, name_source FROM devices WHERE id > ? ORDER BY id LIMIT ?", o.Cursor, limit)
 	if err != nil {
 		return page, err
 	}
@@ -163,7 +166,7 @@ func (r *DeviceRepo) List(ctx context.Context, o ListOptions) (contracts.Page[co
 	return page, nil
 }
 
-// Update replaces name, inventory, labels and (when Groups is non-nil) group
+// Update replaces name, inventory, labels, name_source (empty = keep) and (when Groups is non-nil) group
 // membership.
 func (r *DeviceRepo) Update(ctx context.Context, dv contracts.Device) (contracts.Device, error) {
 	if err := validName("device", dv.Name); err != nil {
@@ -173,8 +176,17 @@ func (r *DeviceRepo) Update(ctx context.Context, dv contracts.Device) (contracts
 	labels, _ := json.Marshal(dv.Labels)
 	err := r.d.InTx(ctx, func(tx *sql.Tx) error {
 		c := conn{q: tx, dl: r.c.dl}
-		res, err := c.exec(ctx, "UPDATE devices SET name = ?, inventory = ?, labels = ?, updated_at = ? WHERE id = ?",
-			dv.Name, string(inv), string(labels), EncodeTime(now()), dv.ID)
+		if dv.NameSource == "" { // keep the stored value
+			err := c.queryRow(ctx, "SELECT name_source FROM devices WHERE id = ?", dv.ID).Scan(&dv.NameSource)
+			if errors.Is(err, sql.ErrNoRows) {
+				return notFound("device", dv.ID)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		res, err := c.exec(ctx, "UPDATE devices SET name = ?, inventory = ?, labels = ?, name_source = ?, updated_at = ? WHERE id = ?",
+			dv.Name, string(inv), string(labels), dv.NameSource, EncodeTime(now()), dv.ID)
 		if err != nil {
 			return mapErr("device", err)
 		}
