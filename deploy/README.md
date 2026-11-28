@@ -39,7 +39,9 @@ The architecture is the **userland** one (`dpkg --print-architecture`), so a 32-
 1. **Preflight**: OS/version, systemd, disk (≥200 MB for `/usr/lib/csd`, warns <1 GB under `/var`),
    RAM (refuses <~450 MB, warns on Pi 3 class), cgroup memory controller (needed for `MemoryMax=`).
 2. **Packages** (`apt-get --no-install-recommends`, only missing ones): `tcpdump dnsmasq-base hostapd
-   nftables iw iproute2 util-linux ca-certificates openssh-client`, `chrony` (see `--ntp`), and
+   nftables iw iproute2 util-linux ca-certificates openssh-client traceroute`, `python3` (unless
+   `--no-python`), `fake-hwclock` when the host has no RTC (`/sys/class/rtc/rtc*`, e.g. Raspberry Pi),
+   `chrony` (see `--ntp`), and
    `uhubctl`/`rfkill` if the distribution has them. `dnsmasq-base` is the binary only; the
    `dnsmasq` service package is never installed. `--skip-deps` for offline hosts.
 3. **Distro units masked**: `hostapd.service`, `dnsmasq.service` (the agent runs its own
@@ -51,9 +53,15 @@ The architecture is the **userland** one (`dpkg --print-architecture`), so a 32-
 5. **Layout**: binaries in `/usr/lib/csd/<version>/bin`, `/usr/lib/csd/current` and `previous`
    symlinks, `/usr/local/bin/{csd-agent,csd-broker,csd-app,csd-recovery,csdctl}` →
    `current`, `/usr/local/sbin/csd-install` (installer of the current version), `csd-escalate`.
+   State dirs include the root-only agent dir `/var/lib/csd/system` (0700) and csd-owned `app/`,
+   `app/tls`, `app/backups`, `ssh/`.
+   **Update signing keys**: `/etc/csd/trusted-keys` (root:root 0755); every `--trust-key FILE`
+   (repeatable, a minisign `.pub`) is installed as 0644; while no key is trusted the bundle's
+   `deploy/keys/*.pub` are installed (see `deploy/keys/README.md`). Without a key, signed updates
+   are rejected.
 6. **Config**: `/etc/csd/csd.yaml` (root:csd 0640) only if it does not exist. Never overwritten.
 7. **PKI** (ADR-005), only if missing: `csdctl pki init --state-dir /var/lib/csd`, then
-   `csdctl pki issue <agent|broker|app|recovery> --state-dir /var/lib/csd`; ownership and modes
+   `csdctl pki issue <agent|broker|app|recovery|csdctl> --state-dir /var/lib/csd`; ownership and modes
    are normalised afterwards (`--reissue-certs` forces re-issue).
 8. **Host integration**: `/etc/modules-load.d/csd.conf` (`usbserial`, `cdc_acm`), hardware
    watchdog (`/etc/systemd/system.conf.d/csd-watchdog.conf`, only if `/dev/watchdog` exists).

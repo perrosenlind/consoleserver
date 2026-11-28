@@ -18,6 +18,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/httpx"
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/sys"
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/sys/systest"
+	"github.com/perrosenlind/consoleserver/internal/bundle"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
@@ -51,6 +52,11 @@ type env struct {
 	locked map[string]bool
 	mu     sync.Mutex
 	mux    *http.ServeMux
+	// bundle staging
+	trustDir string
+	free     int64
+	runtimes map[string]string // LookPath results
+	sk       *bundle.SecretKey // trusted signing key (see key())
 }
 
 // cmdHandler dispatches on the full command line (prefix match, longest first).
@@ -96,7 +102,11 @@ func newEnv(t *testing.T, mod ...func(*Config)) (*env, *cmdHandler) {
 	ch.on("findmnt", systest.Fail(1, ""))
 	e.fs.Set("/proc/sys/kernel/random/boot_id", "boot-1\n")
 	e.fs.Set("/proc/uptime", "1234.56 789.00\n")
-	cfg := Config{Owner: "csd:csd", OwnerUID: 990, OwnerGID: 990, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	e.trustDir = filepath.Join(e.root, "trusted-keys")
+	e.free = 1 << 40
+	e.runtimes = map[string]string{}
+	cfg := Config{Owner: "csd:csd", OwnerUID: 990, OwnerGID: 990, TrustDir: e.trustDir, Arch: "linux/arm64",
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	for _, m := range mod {
 		m(&cfg)
 	}
@@ -105,6 +115,19 @@ func newEnv(t *testing.T, mod ...func(*Config)) (*env, *cmdHandler) {
 			e.mu.Lock()
 			defer e.mu.Unlock()
 			return e.locked[p], nil
+		},
+		FreeBytes: func(string) (int64, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.free, nil
+		},
+		LookPath: func(n string) (string, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if p, ok := e.runtimes[n]; ok {
+				return p, nil
+			}
+			return "", os.ErrNotExist
 		}})
 	if err != nil {
 		t.Fatal(err)

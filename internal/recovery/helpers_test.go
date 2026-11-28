@@ -89,7 +89,7 @@ func newTestEnv(t *testing.T, mode bool) *testEnv {
 	os.Symlink("1.1.0", filepath.Join(e.root, "usr/lib/csd/current"))
 	os.Symlink("1.0.0", filepath.Join(e.root, "usr/lib/csd/previous"))
 	os.WriteFile(filepath.Join(e.root, "proc/meminfo"), []byte("MemTotal:  944000 kB\nMemFree: 1 kB\nMemAvailable:  500000 kB\nbad\nX: y kB\n"), 0o644)
-	opt := Options{Root: e.root, Mode: mode, Runner: e.runner, RevertAfter: time.Minute, AgentAddr: "127.0.0.1:1",
+	opt := Options{Root: e.root, Mode: mode, Runner: e.runner, RevertAfter: time.Minute,
 		Now:   func() time.Time { return time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC) },
 		After: func(d time.Duration, f func()) { e.mu.Lock(); e.after = append(e.after, f); e.mu.Unlock() }}
 	ls := ListenAddrs(DefaultListen, mode, "192.0.2.10")

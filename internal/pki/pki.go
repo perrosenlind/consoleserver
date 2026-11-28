@@ -43,9 +43,12 @@ const (
 	DefaultCertLifetime = 30 * 24 * time.Hour
 	DefaultCALifetime   = 10 * 365 * 24 * time.Hour
 	DefaultCRLValidity  = 7 * 24 * time.Hour
-	clockSkew           = 5 * time.Minute
-	spiffeScheme        = "spiffe"
-	spiffeTrustDomain   = "csd"
+	clockSkew           = 5 * time.Minute // CRL ThisUpdate back-dating
+	// NotBeforeSkew back-dates every certificate (CA and components) so a
+	// clock running up to 48 h behind still accepts it (ADR-017).
+	NotBeforeSkew     = 48 * time.Hour
+	spiffeScheme      = "spiffe"
+	spiffeTrustDomain = "csd"
 )
 
 // File names.

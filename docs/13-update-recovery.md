@@ -31,9 +31,14 @@ Sources of truth: `installer/install.sh`, `deploy/README.md` §3–§4, `scripts
   *.pub                        # one minisign public key file per key
   revoked                      # key ids, one per line, '#' comments allowed
 /var/lib/csd/updates/          # csd:csd 0750: uploads, tmp, images, backups, jobs.json (update service)
-/var/lib/csd/updates/staged/<ver>/   # root 0700: copy the agent hashed while copying (agent system service)
+/var/lib/csd/system/           # root:root 0700, agent only: jobs.json, update-state.json (incl. release_seq floor)
+  staged/<ver>/                #   core release extracted from a bundle the agent verified itself
+  bundles/                     #   private bundle copies while staging (removed afterwards)
+  releases/<ver>.json          #   verified bundle header (manifest + signature) for key rotation
 /var/lib/csd/vendor-profiles/  # csd:csd 0750: releases/<v>/ and current symlink (vendor profile updates)
 /var/lib/csd/backups/          # root:root 0700: pre-upgrade / pre-rollback / pre-restore tar.gz + last-upgrade
+/var/lib/csd/app/backups/      # csd:csd 0750: app configuration archives (.zip)
+/var/lib/csd/app/restore/      # pending.zip + pending.json: an app archive staged by recovery for import
 ```
 
 The units run `/usr/lib/csd/current/bin/...`, except `csd-recovery` and `csd-escalate`, which run the known-good copy
@@ -100,10 +105,15 @@ csdctl bundle inspect [--json] BUNDLE                shows the manifest WITHOUT 
   read. `bundle.OpenTarget` re-authenticates the manifest and returns one payload member; the reader returns a digest
   error instead of EOF if the content does not match, so callers write to a temporary place and commit only on success.
 - **Trust store:** `/etc/csd/trusted-keys/*.pub` (at most 64) plus `/etc/csd/trusted-keys/revoked`. A bundle must be
-  signed by a trusted, non-revoked key. A missing directory is an empty store, so every bundle is rejected.
+  signed by a trusted, non-revoked key. A missing directory is an empty store, so every bundle is rejected. The
+  installer creates the directory (root:root 0755) and installs `--trust-key FILE` keys; on a device without any key
+  it installs the bundle's `deploy/keys/*.pub` (see `deploy/keys/README.md`). Never later: keys change only by
+  signed rotation.
 - **Key rotation:** a verified manifest may carry `successor_keys` (public key lines that become trusted) and
-  `revoked_keys` (key ids). The app computes the rotation from the verified manifest and hands it to the agent after
-  the commit (`system/update/trust`, planned, §11). See [`04-threat-model.md`](04-threat-model.md) §8.3.
+  `revoked_keys` (key ids). After the commit the app calls the agent's `system/update/trust`; the agent re-verifies
+  the header it stored when it staged that bundle against the current store, re-derives `TrustStore.Rotation` and
+  applies only entries that manifest announces (keys 0644, dir 0755). See [`04-threat-model.md`](04-threat-model.md)
+  §8.3. Bundles without a core target are not staged by the agent, so their rotation cannot be applied (§11).
 - Secret keys must be unencrypted minisign keys (`minisign -G -W`); keep them offline.
 
 ### 3.2 Manifest
@@ -151,7 +161,11 @@ Rules (`Manifest.Validate`):
 - `path` must be a clean `payload/...` path without `..`, backslashes or NUL; each path appears once.
 - `health_gate` durations are Go durations, > 0 and ≤ 1 h.
 - `breaking_schema` (ADR-025): rollback restores the DB copy instead of relying on expand-only migrations.
-- **`release_seq` and `channel` are carried but not enforced** by any code (no monotonic check, §11). `requires.*`
+- **`release_seq` is enforced by the agent** (anti-rollback): staging refuses a bundle whose `release_seq` is lower
+  than that of the last activated bundle (floor persisted in the root-only `system/update-state.json`, never
+  lowered; a bundle without `release_seq` is refused once the floor is > 0). `min_from_version` is checked by both the
+  app and the agent against the running version, and the agent also refuses a core version older than the running
+  one. `system/update/rollback` is the only way back. `channel` is carried but not enforced. `requires.*`
   from the original draft (`arch` list, `db_schema_from/to`) do not exist; the equivalents are `min_from_version`,
   `min_free_bytes` and per-target `arch`.
 
@@ -173,9 +187,9 @@ sequenceDiagram
 
 The **app** verifies the whole bundle as the unprivileged `csd` user and re-verifies it at apply time
 (signature, manifest, every SHA-256). `POST .../inspect` verifies without keeping the file. The agent's `stage`
-endpoint, as implemented, does **not** re-verify the signature: it takes an already extracted directory and
-hash-copies it (§4.2). `AGENT_API.md` specifies an agent that re-verifies with its own trust store; that is the
-intended hardening and is a known gap (§11).
+endpoint verifies again as root, independently: it copies the uploaded bundle into a root-only directory while
+verifying it against `/etc/csd/trusted-keys`, applies the release policy (§3.2) and extracts the core target only
+from that copy (§4.2 step 3). Nothing the app sends besides the bundle path and the target member path is trusted.
 
 ## 4. Update flows
 
@@ -215,20 +229,24 @@ stateDiagram-v2
 
 Steps in detail:
 1. **Pre-update backup (mandatory, §77).** The update service calls a `BackupCreator`. The reference helper is
-   `update.ExportBackup(dir, "tar.gz", fn)` writing into the csd-writable `/var/lib/csd/updates/backups`, because
-   `/var/lib/csd/backups` is root-only. If it fails, the job fails and nothing has changed. (The designed
+   `update.ExportBackup(dir, "zip", fn)` over the backup service's export (`internal/app/backup`, a ZIP), writing
+   `pre-update-<ver>-<ts>.zip` into the csd-writable `/var/lib/csd/updates/backups`, because `/var/lib/csd/backups` is
+   root-only. **Naming rule:** app configuration archives are always `.zip` (`app/backups`, `updates/backups`);
+   installer archives are always `.tar.gz` (`backups/`). Recovery detects the format from the content, not the name. If it fails, the job fails and nothing has changed. (The designed
    KEK-wrapped "update backup key" and `VACUUM INTO` copy are not built; the DB copy comes from the backup function
    that the caller supplies, ADR-025.)
 2. **Data targets** are installed before the core: vendor profiles (extract, switch `current`, reload, revert on a
    reload error), plugins (plugin manager), images (copy and optional `docker load`/`podman load`).
-3. **Stage (agent).** `POST /agent/v1/system/update/stage` with the extracted core directory under
-   `/var/lib/csd/updates/staging` or `/incoming`: the agent validates the release layout (the installer's
-   `resolve_source` layout), refuses symlinks and special files, and **copies** the tree into a root-only directory
-   while hashing it (`updates/staged/<version>`, at most 512 entries and 1 GiB), so the bytes installed are exactly
-   the bytes hashed. It does not write `/usr/lib/csd` itself (its sandbox is read-only there).
+3. **Stage (agent).** `POST /agent/v1/system/update/stage {"bundle_path","target_id"}` (202 job; the app's
+   `update.AgentInstaller` polls it). `bundle_path` must be a file directly in `/var/lib/csd/updates/uploads`. The
+   agent copies it to `<state>/system/bundles/` (root 0700) while verifying signature, manifest and every digest,
+   checks `release_seq`, `min_from_version` and no-downgrade, extracts the core tarball from the copy (regular files
+   and directories only, bounded, fixed modes) into `<state>/system/staged/<version>` and checks the installer layout.
+   It does not write `/usr/lib/csd` itself (its sandbox is read-only there). Details:
+   `internal/agent/system/API.md`.
 4. **Activate (agent → installer).** `POST system/update/activate {"version","health_timeout"}` runs, outside the
    agent's cgroup,
-   `systemd-run --unit=csd-update-<id> -- /usr/local/sbin/csd-install --upgrade --from /var/lib/csd/updates/staged/<v> --version-label <v> --health-timeout <s>`.
+   `systemd-run --unit=csd-update-<id> -- /usr/local/sbin/csd-install --upgrade --from /var/lib/csd/system/staged/<v> --version-label <v> --health-timeout <s>`.
    The installer (§4.4):
    1. installs the new version into `/usr/lib/csd/<version>/` while the old one keeps running;
    2. writes `watchdog/maintenance` so escalation does not reboot during the upgrade;
@@ -400,7 +418,7 @@ in recovery mode, where the operator rolls back.
 |---|---|
 | `/` Status | Unit states and restarts, recent journal warnings, escalation history (last 50), recovery flag and maintenance flag, disk and memory, whether the agent port accepts connections, current/previous version |
 | `/logs` | `journalctl` for `csd-agent`, `-broker`, `-app`, `-recovery` and the `csd-escalate@` units (last 200 lines), plus transient `csd-recovery-*` units |
-| `/backups` | Restore from an installer `.tar.gz` backup: validates every member (only `etc/csd/` and `var/lib/csd/db/`, at most 10 000 entries and 4 GiB), saves the current state as `pre-restore-<ts>.tar.gz`, stops `csd-app` and `csd-broker`, replaces `/etc/csd` and the DB, starts `csd.target`. A passphrase or secrets restore does not exist here. |
+| `/backups` | Lists `/var/lib/csd/backups` (installer `.tar.gz`), `/var/lib/csd/app/backups` and `/var/lib/csd/updates/backups` (app `.zip`). **Installer archive** (accepted only from the root-only `backups/`; a `.tar.gz` in a csd-writable directory is neither listed nor restored): validates every member (only `etc/csd/` and `var/lib/csd/db/`, at most 10 000 entries and 4 GiB), saves the current state as `pre-restore-<ts>.tar.gz`, stops `csd-app` and `csd-broker`, replaces `/etc/csd` and the DB, starts `csd.target`. **App archive**: copied to a root-only file, validated like `internal/app/backup` does (fixed layout, ≤ 256 entries/256 MiB, every SHA-256 against the manifest, sections match), the current state saved as `pre-restore-*.tar.gz`, then written **without the sealed secrets** to `<state>/app/restore/pending.zip` (+ `pending.json` `{source, staged_at, sections, secrets_skipped, mode:"replace"}`, owned like `app/`) and `csd-app` is restarted; csd-app imports it on start. The page says when secrets were skipped: import them in the web UI with the export passphrase. |
 | `/update` | Roll back: runs `csd-install --rollback` as a transient `csd-recovery-rollback-*` unit (survives a recovery restart) |
 | `/network` | IPv4 static or DHCP for one interface with `ip` at runtime, **not persisted**, and a mandatory auto-revert after 120 s unless confirmed from the new address |
 | `/power` | Restart `csd-agent`, `csd-broker`, `csd-app` or `csd.target`; leave recovery mode (`csd-escalate --clear`); reboot; shut down |
@@ -411,8 +429,9 @@ hosts or `CSD_RECOVERY_ALLOWED_HOSTS`), a present `Origin` must match, `Sec-Fetc
 actions need an explicit confirm page. Responses carry a strict CSP, `X-Frame-Options: DENY` and `Cache-Control:
 no-store`. Every action is appended to `/var/lib/csd/recovery/audit.log` (JSON lines, rotated at a size limit, 0600).
 
-Not available: vault unseal (the vault is app-local, doc 09 §12), restoring the app's ZIP configuration archives (doc
-12 §7.1), and rolling back through the agent.
+Not available: vault unseal (the vault is app-local, doc 09 §12), restoring sealed secrets (they need the export
+passphrase and the app's vault), and rolling back through the agent. The status page reports the agent as running from
+`systemctl` state; it does not open TCP connections to the agent's mTLS port (that produced TLS handshake log noise).
 
 ## 8. Restart persistence (§79)
 
@@ -445,20 +464,30 @@ report, are not implemented. `/var/lib/csd/run/serial-open.json` pre-open at boo
 ## 9. PKI recovery after long power-off (ADR-017)
 
 What is implemented:
-- Certificates are valid **30 days** with `NotBefore = now − 5 min` (ADR-017 specified −48 h).
+- Certificates (and the CA) are back-dated: `NotBefore = now − 48 h`; component certificates stay valid 30 days from
+  issuance (`NotAfter = now + 30 d`), so a peer whose clock is up to 48 h behind accepts them.
+- **Re-issue on agent start** (and hourly): the agent owns the CA and re-issues, from it, the certificate of every
+  existing `<state>/pki/<component>/` directory whose certificate is missing, unparsable, without key, not signed by
+  the current CA, expired, not yet valid or expiring within 7 days (`pki.CA.ReissueStale`), before loading its own.
+  SANs are kept and files get the owner of the component directory; components reload them within a minute. Logged
+  as `pki.reissued`.
 - Each component's `pki.Rotator` reloads its files every minute (so a cert written by `csdctl pki issue` is picked up
   without a restart), renews at 2/3 of its lifetime over mTLS through `POST /agent/v1/pki/renew` (the agent renews its
-  own certificate locally), and loads the CRL (`GET /agent/v1/pki/crl`, PEM; the agent refreshes it hourly).
+  own certificate locally), and loads the CRL (`GET /agent/v1/pki/crl`: DER `application/pkix-crl`, `?format=pem`
+  for PEM; the Rotator accepts both; the agent refreshes it hourly).
 - The agent's `certificate` health check is **degraded, never failing**, when its certificate is expired or renewal is
   overdue, so the watchdog cannot restart-loop over a clock problem (ADR-017).
-- `csdctl pki init | issue <component> | revoke <component|serial> | list` run locally as root on the CA files. The
-  installer runs `pki init` and `pki issue` for `agent broker app recovery` when missing.
+- `csdctl pki init | issue <component> | revoke <component|serial> | list` run locally as root on the CA files.
+  `issue`, `revoke` and `list` also work remotely with `--agent https://HOST:7443` through the csdctl-only agent
+  endpoints `pki/issue` (with a CSR: the key stays with the caller, `--out DIR`; without: written on the device),
+  `pki/revoke`, `pki/certs` and `pki/ca`. The installer runs `pki init` and `pki issue` for
+  `agent broker app recovery csdctl` when missing.
 - If the CA itself expired (10-year validity), recreate the PKI with `csdctl pki init`; there is no `--rotate`.
 
-Not built: re-issuing other components' expired certificates when the **agent** starts (an expired broker or app
-certificate cannot renew over mTLS and needs `csdctl pki issue <component>` plus a reload), `clock.last`
-(`fake-hwclock` is not installed), `clock_step` events on large NTP steps, and the `pki.reissued`/`pki.crl_stale`
-events.
+Not built: `clock.last` (the installer installs `fake-hwclock` on hosts without an RTC, which restores the last
+shutdown time), `clock_step` events on large NTP steps, a host event (`pki.reissued` is only logged) and
+`pki.crl_stale`. A clock more than 48 h behind the CA's issuance makes the CA itself not yet valid; that is not
+repairable by re-issuing.
 
 ## 10. Events emitted
 
@@ -474,23 +503,17 @@ Not implemented: `update.recovery_entered`, `system.watchdog_restart`, `system.s
 
 ## 11. Known gaps (design vs implementation)
 
-- **No operator path through the app yet.** `cmd/csd-app` does not mount the update service (or any `/api/v1/system/updates`
-  route), and no agent adapter implementing `update.SystemInstaller` exists. `csd-install --upgrade` by hand, or the
-  agent's `system/update/*` endpoints with a hand-made extracted directory, are the working paths.
-- **Contract mismatch between app and agent.** `AGENT_API.md` expects `stage {bundle_path, target, version,
-  bundle_id}` (path under `updates/uploads`, synchronous `200`), `activate` answering `202 {}` with an agent-held
-  rollback timer, a `system/update/trust` endpoint, `images/load`, and `packages/upgrade` returning the apt result.
-  The implemented agent takes `stage {path, version, files?}` (path under `updates/staging` or `incoming`, an
-  extracted directory), answers `202` with a job, uses an opt-in `commit_timeout`, and has no `trust` or `images`
-  endpoint. The two must be reconciled before wiring.
-- **The agent does not verify the bundle signature.** Verification happens only in the app (and in `csdctl bundle
-  verify`). A compromised `csd` user could place a tree in `updates/staging` and have the agent install it as root.
-  Agent-side re-verification against `/etc/csd/trusted-keys` (as `AGENT_API.md` requires) is not built.
-- **`release_seq` is not enforced** (no downgrade protection beyond `min_from_version`).
-- **No trusted keys by default.** `/etc/csd/trusted-keys/` is not populated by the installer.
-- **Backups are split.** The app's pre-update backup (`updates/backups`, ZIP or tar.gz) and the installer's
-  `pre-upgrade` tar.gz are different; the recovery UI restores only the latter and cannot restore the app's archives.
+- **Operator path through the app.** `update.AgentInstaller` (`internal/app/update/agentinstaller.go`) implements
+  `SystemInstaller` and `TrustUpdater` over the agent API; wiring it (and the update service routes) into
+  `cmd/csd-app` is the app's job. `AGENT_API.md` still describes the older synchronous stage contract.
+- **Images.** `system/images/load` verifies the bundle itself and therefore needs the bundle path; the app's
+  `ImageLoader.LoadImage(component, path)` passes an extracted archive the agent cannot authenticate, so it is not
+  implemented over the agent. Use `AgentInstaller.LoadImageFromBundle`. There is no image-digest state.
+- **Key rotation of core-less bundles.** The agent applies only rotations of bundles it staged and that were
+  committed; a bundle with only data targets cannot rotate keys.
+- **App archive import on start.** Recovery stages app archives at `<state>/app/restore/pending.zip`; csd-app must
+  import it on start (mode replace, secrets skipped) and move it aside. Until the app does, the staged archive waits.
 - **Restart ordering** (app → broker → agent-only-if-changed) and the agent-side supervisor, `boot.json`,
   boot-loop auto-rollback to `last_known_good`, and manual recovery entry (`csdctl recovery enter`, kernel cmdline)
   are not built.
-- **Container profile.** There is no image-digest state, and `system/images/load` is not implemented.
+- `channel` is not enforced; the free-space check uses `min_free_bytes + 3 × core size` as an estimate.

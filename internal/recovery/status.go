@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -64,7 +63,7 @@ type SystemStatus struct {
 	Disks        []DiskUsage
 	MemTotal     uint64 // bytes
 	MemAvail     uint64
-	AgentPort    bool // agent's mTLS port accepts connections
+	AgentPort    bool // csd-agent.service is active (no TCP probe of the mTLS port)
 	Current      string
 	Previous     string
 	LastUpgrade  string
@@ -91,9 +90,12 @@ func (s *Server) collectStatus(ctx context.Context) SystemStatus {
 		}
 	}
 	st.MemTotal, st.MemAvail = readMeminfo(o.path("/proc/meminfo"))
-	if c, err := net.DialTimeout("tcp", o.AgentAddr, 300*time.Millisecond); err == nil {
-		c.Close()
-		st.AgentPort = true
+	// The agent's port is mTLS only: a bare TCP probe makes it log a TLS
+	// handshake error on every status refresh, so use the unit state instead.
+	for _, u := range st.Units {
+		if u.Name == "csd-agent.service" && u.OK() {
+			st.AgentPort = true
+		}
 	}
 	st.Current, st.Previous = s.versions()
 	st.LastUpgrade = readSmall(filepath.Join(o.backupsDir(), "last-upgrade"))

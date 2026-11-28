@@ -111,7 +111,7 @@ func SystemActions() map[string][]string {
 		m[id] = slices.Clone(acts)
 	}
 	m[pki.IdentityCSDCtl] = []string{system.ActionSystemRead, system.ActionSystemWrite, system.ActionUpdate,
-		system.ActionRollback, system.ActionStorageRead}
+		system.ActionRollback}
 	return m
 }
 
@@ -168,6 +168,10 @@ func setupTLS(s *Settings, log *slog.Logger) (*tlsMaterial, error) {
 	if _, err := ca.CurrentCRL(); err != nil {
 		log.Warn("cannot refresh CRL", "err", err)
 	}
+	// ADR-017: before loading its own certificate, the agent (which owns the
+	// CA) re-issues every component certificate that is expired, not yet
+	// valid or about to expire; components reload them from disk.
+	reissue(ca, log)
 	rot, err := pki.NewRotator(pki.RotatorOptions{StateDir: s.StateDir, Component: pki.IdentityAgent,
 		Renew: pki.LocalRenewer(ca, pki.IssueOptions{}), Logger: log.With("sub", "pki")})
 	if err != nil {
@@ -273,9 +277,20 @@ func certCheck(rot *pki.Rotator) obs.CheckFunc {
 	}
 }
 
-// listenerCheck verifies the API listener still accepts connections.
-func listenerCheck(addr string) obs.CheckFunc {
+// listenerCheck verifies the API listener still accepts connections. With
+// clientTLS it completes a real mTLS handshake (with the agent's own
+// certificate): a bare TCP connect to the TLS port makes the HTTP server log
+// "TLS handshake error ... EOF" on every health evaluation.
+func listenerCheck(addr string, clientTLS func() *tls.Config) obs.CheckFunc {
 	return func(ctx context.Context) error {
+		if clientTLS != nil {
+			d := tls.Dialer{Config: clientTLS()}
+			c, err := d.DialContext(ctx, "tcp", dialAddr(addr))
+			if err != nil {
+				return err
+			}
+			return c.Close()
+		}
 		var d net.Dialer
 		c, err := d.DialContext(ctx, "tcp", dialAddr(addr))
 		if err != nil {
@@ -366,6 +381,7 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		if tm.ca != nil {
 			mux.Handle(pki.RenewPath, pki.RenewHandler(tm.ca, pki.IssueOptions{}))
 			mux.Handle(pki.CRLURLPath, pki.CRLHandler(tm.ca))
+			pki.RegisterAdmin(mux, tm.ca) // pki/issue, revoke, certs, ca: csdctl only
 		}
 		if nsvc != nil {
 			nsvc.Register(mux, netAuthorizer(s.InsecureDev))
@@ -392,7 +408,11 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		return err
 	}
 	addr := ln.Addr().String()
-	_ = hl.Register("api", listenerCheck(addr))
+	var probeTLS func() *tls.Config
+	if tm.rot != nil {
+		probeTLS = func() *tls.Config { return tm.rot.ClientTLSConfig(pki.IdentityAgent) }
+	}
+	_ = hl.Register("api", listenerCheck(addr, probeTLS))
 	log.Info("csd-agent starting", "listen", addr, "tls", tm.server != nil, "ring_size", s.RingSize,
 		"config", s.Config.Path(), "state_dir", s.StateDir, "network_services", nsvc != nil)
 
@@ -472,6 +492,19 @@ func refreshCRL(ctx context.Context, ca *pki.CA, every time.Duration, log *slog.
 			if _, err := ca.CurrentCRL(); err != nil {
 				log.Warn("CRL refresh failed", "err", err)
 			}
+			reissue(ca, log) // a clock step (NTP after a cold boot) can invalidate certificates
 		}
+	}
+}
+
+// reissue re-issues stale component certificates and logs the result.
+func reissue(ca *pki.CA, log *slog.Logger) {
+	done, err := ca.ReissueStale(pki.DefaultReissueWithin)
+	for _, r := range done {
+		log.Warn("pki: re-issued component certificate", "event", "pki.reissued", "component", r.Component, "reason", r.Reason,
+			"serial", r.Serial, "not_after", r.NotAfter)
+	}
+	if err != nil {
+		log.Error("pki: re-issuing component certificates failed", "err", err)
 	}
 }

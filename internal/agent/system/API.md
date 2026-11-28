@@ -32,12 +32,14 @@ Each route is wrapped with `httpx.Guard(authz, action)`. `system.IdentityActions
 |---|---|---|---|
 | `system.read` | every `GET /agent/v1/system/*` | ✓ | ✓ |
 | `system.write` | `PUT system/timezone`, `POST system/services/{name}/restart` | ✓ | — |
-| `system.update` | `POST system/update/stage`, `POST system/update/activate`, `POST system/update/commit` | ✓ | — |
+| `system.update` | `POST system/update/stage`, `activate`, `commit`, `trust`, `POST system/images/load` | ✓ | — |
 | `system.rollback` | `POST system/update/rollback` | ✓ | ✓ |
 | `system.packages` | `POST system/packages/upgrade`, `GET system/packages/upgradable?refresh=1` (checked in addition to `system.read`) | ✓ | — |
 | `system.power` | `POST system/reboot`, `POST system/shutdown`, `DELETE system/power` | ✓ | ✓ |
 | `storage.read` | `GET storage/*` | ✓ | — |
 | `storage.write` | `PUT`/`DELETE storage/mounts/{id}`, `POST storage/mounts/{id}/trim` | ✓ | — |
+
+The agent (`agentd.SystemActions`) also grants `csdctl` `system.read`, `system.write`, `system.update` and `system.rollback`. `csdctl` has no storage action: `/agent/v1/storage` is app-only in the path matrix.
 
 ## Jobs (async operations)
 
@@ -73,48 +75,89 @@ own health gate and auto-rollback). Apt jobs get 1 h and are then stopped.
 
 ## Core updates
 
+The agent installs only what it verified itself. A compromised `csd` user (the app identity) cannot
+make it install anything that is not signed by a key in `/etc/csd/trusted-keys`, nor an older
+signed release.
+
 ```jsonc
 // POST /agent/v1/system/update/stage   (system.update) -> 202 job (kind update.stage)
-{"path": "/var/lib/csd/updates/staging/<bundle-id>/core",   // verified + extracted bundle dir
- "version": "1.5.0",
- "files": {"bin/csd-agent": "<sha256 hex>", "...": "..."}}  // optional: exact expected file set
-// result: {"version","path":"/var/lib/csd/updates/staged/1.5.0","files":{rel: sha256},"bytes","staged_at","source"}
+{"bundle_path": "/var/lib/csd/updates/uploads/01JD….csdb",   // the uploaded signed bundle
+ "target_id": "payload/core/csd-1.5.0-linux-arm64.tar.gz",     // optional: manifest member path
+ "version": "1.5.0", "bundle_id": "01JDBUNDLE…"}               // optional: must match the manifest
+// result (also staged/<ver>/STAGED.json):
+{"version":"1.5.0","path":"/var/lib/csd/system/staged/1.5.0","files":{"bin/csd-agent":"<sha256>"},"bytes":31457280,
+ "staged_at":"RFC3339","source":"<bundle_path>","bundle_id":"…","key_id":"8A1B2C3D4E5F6071","channel":"stable",
+ "release_seq":42,"target":"payload/core/…","target_sha256":"…"}
 ```
 
-- `path` must be a clean absolute path strictly inside `StageSourceRoots`, by default
-  `/var/lib/csd/updates/staging` and `/var/lib/csd/updates/incoming`.
-- `version` follows the installer's `sanitize_version` rules: 1–64 of `[A-Za-z0-9._+-]`, no leading
-  dot, not `current`, `previous` or `recovery`.
-- The bundle must have the release-tarball layout that `installer/install.sh resolve_source` needs:
-  - `bin/{csd-agent,csd-broker,csd-app,csd-recovery,csdctl}`;
-  - `deploy/systemd/{csd.target,csd-agent.service,csd-broker.service,csd-app.service,csd-recovery.service,csd-escalate@.service}`;
-  - `scripts/csd-escalate.sh`;
-  - optional: `installer/install.sh`, `VERSION` (must equal `version`), `ARCH`.
-- Only regular files and directories are accepted (symlinks or special files fail the job). Limits:
-  at most 512 entries, 1 GiB in total, nesting depth 8, names matching `[A-Za-z0-9@._+-]`.
-- The tree is **copied** into a root-only (0700) directory and hashed while it is copied, so the
-  installed bytes are exactly the hashed bytes. The source is usually writable by the `csd` user. When
-  `files` is given, the copy must match it exactly (no missing files, no unlisted files, no
-  mismatches).
-- The copy goes to `staged/.tmp-<ver>-<rand>` and is renamed atomically to `staged/<ver>`, with
-  `STAGED.json` (0600). Only one staged release is kept. Partial `.tmp-*` directories are removed at
-  agent start.
-- **Deviation from the brief:** staging does not write `/usr/lib/csd/<version>/`. The agent cannot
-  write there (`ProtectSystem=strict`). The installer would also `rm -rf` any version directory
-  without its own `MANIFEST`. `csd-install --upgrade --from` performs the atomic
-  `/usr/lib/csd/<ver>.tmp.$$` → `/usr/lib/csd/<ver>` copy itself, so there is one code path.
+1. **Path.** `bundle_path` must be a plain file name directly inside `Config.UploadDir` (default
+   `/var/lib/csd/updates/uploads`, written by the app). Every directory component is `lstat`ed (no
+   symlinks); the file is opened with `O_NOFOLLOW|O_NONBLOCK` and must be a regular file of at most 2 GiB.
+2. **Copy first, verify the copy.** The bundle is copied into `<state>/system/bundles/.in-<rand>.csdb`
+   (root 0600) while `bundle.Verify` reads the same stream: signature against `Config.TrustDir`
+   (`/etc/csd/trusted-keys`, re-read per request; no keys = `403`), manifest rules, every payload
+   SHA-256 and size. Only the copy is used afterwards (no TOCTOU on the csd-writable upload).
+   Signature problems are `403`, malformed bundles `400`, too little free space `resource_limit`.
+3. **Target.** `target_id` selects a `core` target by member path; without it the only core target for
+   the host arch (`Config.Arch`, default `bundle.HostArch()`) is used. Nothing else the caller sends
+   is trusted; `version`/`bundle_id` must match the verified manifest. The version must be a valid
+   release name (installer `sanitize_version`).
+4. **Release policy** (`409 conflict`):
+   - `release_seq` must be ≥ the anti-rollback floor (the `release_seq` of the last activated bundle,
+     `update-state.json`, never lowered; a bundle without `release_seq` is refused once the floor is > 0);
+   - `min_from_version` must be ≤ the running `current` (a non-semver `current` such as `dev-*` fails it);
+   - the core version must not be older than `current` (when both are semantic versions).
+   `system/update/rollback` is the only way back to an older release.
+5. **Extract.** The verified core member is copied to a root-only temp file (digest checked at EOF),
+   then untarred (gzip): only regular files and directories, names `[A-Za-z0-9@._+-]` per component, no
+   `..` or absolute paths, no duplicates, ≤ 512 entries, ≤ 1 GiB, depth ≤ 8, modes fixed (0755 for
+   `bin/` and executables, 0644 otherwise). A single top-level directory is stripped. The tree must have
+   the installer layout (`bin/{csd-agent,csd-broker,csd-app,csd-recovery,csdctl}`,
+   `deploy/systemd/{csd.target,csd-agent.service,csd-broker.service,csd-app.service,csd-recovery.service,csd-escalate@.service}`,
+   `scripts/csd-escalate.sh`; optional `installer/install.sh`, `VERSION` = version, `ARCH`).
+6. **Stage.** The tree goes to `<state>/system/staged/.tmp-*` and is renamed to `staged/<ver>` with
+   `STAGED.json`; one staged release is kept. The verified header (manifest + signature) is kept in
+   `<state>/system/releases/<ver>.json` for `system/update/trust`. Everything lives below
+   `<state>/system` (root 0700), never below the csd-owned `updates/`. Leftovers are removed at start.
+- Staging does not write `/usr/lib/csd/<version>/` (`ProtectSystem=strict`); `csd-install --upgrade
+  --from` does the atomic copy.
+
+```jsonc
+// POST /agent/v1/system/update/trust (system.update)
+{"version": "1.5.0",                       // optional, default last_known_good; must be the committed version
+ "add_keys": ["RWQ…"], "revoke_keys": ["8A1B2C3D4E5F6071"]}   // optional subset; empty = whole rotation
+// -> 200 {"version":"1.5.0","added":["…"],"revoked":["…"],"trusted":["…"]}
+```
+
+Applies the key rotation announced by the committed bundle: the stored header is re-verified against
+the current trust store, `TrustStore.Rotation` is re-derived, and only entries announced by that
+manifest are accepted (`400` otherwise); applied entries are skipped (idempotent). Writes
+`<id>.pub` (0644) and appends to `revoked` in `Config.TrustDir` (0755). `409` before the commit or when
+the signing key is no longer trusted, `404` when the version was not staged by this agent.
+
+```jsonc
+// POST /agent/v1/system/images/load (system.update) -> 202 job (kind images.load) | 501
+{"bundle_path": "/var/lib/csd/updates/uploads/….csdb", "target_id": "payload/images/csd-app-1.5.0.oci.tar"}
+// result: {"component":"csd-app","version":"1.5.0","runtime":"podman","digest":"sha256:…","output":"Loaded image: …"}
+```
+
+Container profile: the bundle is imported and verified as for stage (release_seq floor and arch
+checked), the `images` target is extracted to a root-only file and loaded with `docker load -i` (or
+`podman load -i`; first found on `PATH`, 30 min timeout). Without a runtime: **501** with code
+`unavailable`. An image path supplied by the app is never loaded (the app cannot prove it).
+
 
 ```jsonc
 // POST /agent/v1/system/update/activate (system.update) -> 202 job (kind update.activate)
 {"version": "1.5.0", "health_timeout": "180s", "force": false}
 ```
 
-Requires `staged/<version>/STAGED.json` (otherwise `not_found`). `health_timeout` must be between
+Requires `staged/<version>/STAGED.json` (otherwise `not_found`) and that its `release_seq` is still ≥ the anti-rollback floor (`409`). A successful activation raises the floor to that `release_seq`. `health_timeout` must be between
 30 s and 30 min (default 180 s) and is passed in whole seconds. It runs:
 
 ```
 systemd-run --unit=csd-update-<id>.service --description=csd upgrade to 1.5.0 --property=RemainAfterExit=yes \
-  --no-ask-password --quiet -- /usr/local/sbin/csd-install --upgrade --from /var/lib/csd/updates/staged/1.5.0 \
+  --no-ask-password --quiet -- /usr/local/sbin/csd-install --upgrade --from /var/lib/csd/system/staged/1.5.0 \
   --version-label 1.5.0 --health-timeout 180
 ```
 

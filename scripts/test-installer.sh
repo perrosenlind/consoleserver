@@ -513,6 +513,71 @@ eq "apt failure is fatal" "$RC" 1
 out_has "apt failure hint" "skip-deps"
 rm -f "$FAKE_STATE/apt-fail"
 
+covers has_rtc
+reset_fakes
+RTCR="$WORK/rtcroot"
+mkdir -p "$RTCR/sys/class/rtc"
+lib "ROOT='$RTCR'; CSD_TEST_SYSTEM=1; install_deps"
+file_has "installs traceroute" "$FAKE_LOG" " traceroute"
+file_has "installs python3 by default" "$FAKE_LOG" " python3"
+file_has "no RTC: installs fake-hwclock" "$FAKE_LOG" " fake-hwclock"
+lib "ROOT='$RTCR'; has_rtc"
+eq "has_rtc false without rtc devices" "$RC" 1
+reset_fakes
+: >"$RTCR/sys/class/rtc/rtc0"
+lib "ROOT='$RTCR'; CSD_TEST_SYSTEM=1; WITH_PYTHON=0; install_deps"
+file_lacks "RTC present: no fake-hwclock" "$FAKE_LOG" "fake-hwclock"
+file_lacks "--no-python: no python3" "$FAKE_LOG" "python3"
+file_has "still installs traceroute" "$FAKE_LOG" " traceroute"
+# Offline upgrade of an older install: only the newer "soft" packages are missing and apt fails.
+reset_fakes
+for p in tcpdump dnsmasq-base hostapd nftables iw iproute2 util-linux ca-certificates openssh-client chrony uhubctl rfkill; do
+	echo "$p" >>"$FAKE_STATE/pkgs"
+done
+touch "$FAKE_STATE/apt-fail"
+lib "ROOT='$RTCR'; CSD_TEST_SYSTEM=1; install_deps"
+eq "missing soft packages do not fail an offline install" "$RC" 0
+out_has "soft package warning" "could not install traceroute python3"
+rm -f "$FAKE_STATE/apt-fail"
+
+covers valid_pubkey install_trust_key ensure_trust_keys
+KEYS="$WORK/keys"
+mkdir -p "$KEYS" "$WORK/keybundle/deploy/keys"
+KEYB64="RWQ$(printf 'A%.0s' $(seq 1 53))"
+printf 'untrusted comment: minisign public key 0123456789ABCDEF\n%s\n' "$KEYB64" >"$KEYS/release.pub"
+printf '%s\n' "$KEYB64" >"$KEYS/bare key.pub"
+printf 'untrusted comment: minisign encrypted secret key\n%s\n' "$KEYB64" >"$KEYS/secret.pub"
+printf '%s\n%s\n' "$KEYB64" "$KEYB64" >"$KEYS/two.pub"
+printf 'untrusted comment: x\nnot a key\n' >"$KEYS/junk.pub"
+printf '%s\nextra line\n' "$KEYB64" >"$KEYS/extra.pub"
+ln -sf "$KEYS/release.pub" "$KEYS/link.pub"
+lib "valid_pubkey '$KEYS/release.pub' && valid_pubkey '$KEYS/bare key.pub'"
+eq "valid_pubkey accepts minisign public keys" "$RC" 0
+for k in secret two junk extra link missing; do
+	lib "valid_pubkey '$KEYS/$k.pub'"
+	eq "valid_pubkey refuses $k" "$RC" 1
+done
+TR="$WORK/trustroot"
+lib "ROOT='$TR'; TRUST_KEYS='$KEYS/release.pub
+$KEYS/bare key.pub
+'; ensure_dir \"\$TRUST_DIR\" 0755 root:root; ensure_trust_keys"
+eq "ensure_trust_keys with --trust-key" "$RC" 0
+eq "trust key mode 0644" "$(mode_of "$TR/etc/csd/trusted-keys/release.pub")" "-rw-r--r--"
+eq "trust dir mode 0755" "$(mode_of "$TR/etc/csd/trusted-keys")" "drwxr-xr-x"
+exists "key name sanitised" "$TR/etc/csd/trusted-keys/bare_key.pub"
+lib "ROOT='$TR'; TRUST_KEYS='$KEYS/junk.pub'; ensure_trust_keys"
+eq "invalid --trust-key is fatal" "$RC" 1
+out_has "invalid key message" "not a minisign public key"
+cp "$KEYS/release.pub" "$WORK/keybundle/deploy/keys/project.pub"
+TR2="$WORK/trustroot2"
+lib "ROOT='$TR2'; ensure_trust_keys"
+out_has "warns without any key" "no update signing key"
+lib "ROOT='$TR2'; BUNDLE_DIR='$WORK/keybundle'; ensure_trust_keys"
+exists "bundle key installed on first install" "$TR2/etc/csd/trusted-keys/project.pub"
+cp "$KEYS/release.pub" "$WORK/keybundle/deploy/keys/sneaky.pub"
+lib "ROOT='$TR2'; BUNDLE_DIR='$WORK/keybundle'; ensure_trust_keys"
+absent "bundle keys ignored once a key is trusted" "$TR2/etc/csd/trusted-keys/sneaky.pub"
+
 covers ensure_users strip_groups
 reset_fakes
 echo "csd-shell dialout sudo users" >"$FAKE_STATE/usergroups/csd-shell"
@@ -632,6 +697,7 @@ exists "binary installed" "$S/usr/lib/csd/1.0.0/bin/csd-agent"
 eq "current symlink" "$(readlink "$S/usr/lib/csd/current")" "1.0.0"
 eq "/usr/local/bin link" "$(readlink "$S/usr/local/bin/csdctl")" "/usr/lib/csd/current/bin/csdctl"
 exists "units installed" "$S/etc/systemd/system/csd-agent.service"
+file_has "agent may open /dev/vcio (vcgencmd)" "$S/etc/systemd/system/csd-agent.service" "DeviceAllow=/dev/vcio rw"
 exists "escalate unit installed" "$S/etc/systemd/system/csd-escalate@.service"
 exists "safe recovery copy" "$S/usr/lib/csd/recovery/csd-recovery"
 exists "safe escalate copy" "$S/usr/lib/csd/recovery/csd-escalate.sh"
@@ -643,6 +709,11 @@ exists "pki broker cert" "$S/var/lib/csd/pki/broker/cert.pem"
 eq "pki key mode 0600" "$(mode_of "$S/var/lib/csd/pki/app/key.pem")" "-rw-------"
 eq "pki/ca dir mode 0700" "$(mode_of "$S/var/lib/csd/pki/ca")" "drwx------"
 eq "vault mode 0700" "$(mode_of "$S/var/lib/csd/vault")" "drwx------"
+eq "agent system dir root-only" "$(mode_of "$S/var/lib/csd/system")" "drwx------"
+eq "trusted-keys dir 0755" "$(mode_of "$S/etc/csd/trusted-keys")" "drwxr-xr-x"
+exists "app dir for self-signed TLS" "$S/var/lib/csd/app/tls"
+exists "ssh dir for known_hosts" "$S/var/lib/csd/ssh"
+exists "csdctl certificate issued" "$S/var/lib/csd/pki/csdctl/cert.pem"
 exists "files/pcap dir" "$S/var/lib/csd/files/pcap"
 exists "modules-load.d" "$S/etc/modules-load.d/csd.conf"
 absent "no watchdog conf without /dev/watchdog" "$S/etc/systemd/system.conf.d/csd-watchdog.conf"
@@ -659,6 +730,11 @@ out_has "config left untouched message" "leaving it untouched"
 stage "$S" --dry-run --from "$DIST1"
 SNAP3="$(snapshot "$S")"
 eq "dry-run on installed root changes nothing" "$SNAP3" "$SNAP2"
+stage "$WORK/stage-tk" --from "$DIST1" --mgmt-address 192.0.2.10:443 --trust-key "$KEYS/release.pub" --no-python --with-python
+eq "install with --trust-key" "$RC" 0
+exists "--trust-key installed" "$WORK/stage-tk/etc/csd/trusted-keys/release.pub"
+stage "$WORK/stage-tk2" --from "$DIST1" --mgmt-address 192.0.2.10:443 --trust-key
+eq "--trust-key needs a value" "$RC" 1
 stage "$S" --from "$WORK/dist1/linux-amd64-missing" --mgmt-address 192.0.2.10:443
 eq "missing source refused" "$RC" 1
 mkdir -p "$WORK/wrong/linux-amd64"

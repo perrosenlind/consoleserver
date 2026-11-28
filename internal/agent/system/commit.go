@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"path"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +30,10 @@ type updateState struct {
 	CommitDeadline time.Time `json:"commit_deadline,omitzero"`
 	LastKnownGood  string    `json:"last_known_good,omitempty"`
 	LastError      string    `json:"last_error,omitempty"`
+	// ReleaseSeq is the anti-rollback floor: the release_seq of the last
+	// activated bundle (ReleaseVersion). Staging refuses lower values.
+	ReleaseSeq     uint64 `json:"release_seq,omitempty"`
+	ReleaseVersion string `json:"release_version,omitempty"`
 	retries        int
 	timer          sys.Timer
 }
@@ -44,6 +49,7 @@ type UpdateStatus struct {
 	CommitDeadline time.Time `json:"commit_deadline,omitzero"`
 	LastError      string    `json:"last_error,omitempty"`
 	Job            string    `json:"job,omitempty"` // running update job id
+	ReleaseSeq     uint64    `json:"release_seq"`   // anti-rollback floor
 }
 
 // CommitRequest marks an activated version good.
@@ -59,6 +65,7 @@ func (s *Service) saveUpdateStateLocked() {
 	u := s.update
 	if err := sys.SaveJSON(s.deps.FS, s.updateStatePath(), map[string]any{
 		"pending": u.Pending, "commit_deadline": u.CommitDeadline, "last_known_good": u.LastKnownGood, "last_error": u.LastError,
+		"release_seq": u.ReleaseSeq, "release_version": u.ReleaseVersion,
 	}, 0o600); err != nil {
 		s.log.Warn("save update state", "err", err)
 	}
@@ -71,6 +78,8 @@ func (s *Service) loadUpdateState() string {
 		CommitDeadline time.Time `json:"commit_deadline"`
 		LastKnownGood  string    `json:"last_known_good"`
 		LastError      string    `json:"last_error"`
+		ReleaseSeq     uint64    `json:"release_seq"`
+		ReleaseVersion string    `json:"release_version"`
 	}
 	if _, err := sys.LoadJSON(s.deps.FS, s.updateStatePath(), &st); err != nil {
 		s.log.Warn("load update state", "err", err)
@@ -80,6 +89,7 @@ func (s *Service) loadUpdateState() string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.Pending, u.CommitDeadline, u.LastKnownGood, u.LastError = st.Pending, st.CommitDeadline, st.LastKnownGood, st.LastError
+	u.ReleaseSeq, u.ReleaseVersion = st.ReleaseSeq, st.ReleaseVersion
 	if u.Pending != "" {
 		s.armCommitLocked(u.CommitDeadline.Sub(s.deps.Clock.Now()))
 	}
@@ -113,6 +123,12 @@ func (s *Service) expectCommit(version string, timeout time.Duration) {
 	u := s.update
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	// The new app may already have committed (Commit accepts current ==
+	// version) before this job noticed the installer exit: never re-open a
+	// window that would roll back a healthy, committed update.
+	if lkg := u.LastKnownGood; lkg != "" && (lkg == version || strings.HasPrefix(version, lkg+"+")) {
+		return
+	}
 	u.Pending, u.CommitDeadline, u.LastError, u.retries = version, s.deps.Clock.Now().Add(timeout), "", 0
 	s.saveUpdateStateLocked()
 	s.armCommitLocked(timeout)
@@ -201,6 +217,7 @@ func (s *Service) UpdateState() UpdateStatus {
 	u := s.update
 	u.mu.Lock()
 	st.Pending, st.LastKnownGood, st.CommitDeadline, st.LastError = u.Pending, u.LastKnownGood, u.CommitDeadline, u.LastError
+	st.ReleaseSeq = u.ReleaseSeq
 	u.mu.Unlock()
 	j := s.jobs.busy()
 	switch {

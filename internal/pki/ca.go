@@ -69,7 +69,7 @@ type CAOptions struct {
 // IssueOptions configures a component certificate.
 type IssueOptions struct {
 	Lifetime    time.Duration // default DefaultCertLifetime
-	NotBefore   time.Time     // default now - 5m (clock skew)
+	NotBefore   time.Time     // default now - NotBeforeSkew (48 h, ADR-017)
 	DNSNames    []string      // optional extra SANs
 	IPAddresses []net.IP      // optional extra SANs
 }
@@ -129,7 +129,7 @@ func InitCA(stateDir string, opts CAOptions) (*CA, error) {
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: opts.CommonName, Organization: []string{"csd"}},
-		NotBefore:             now.Add(-clockSkew),
+		NotBefore:             now.Add(-NotBeforeSkew),
 		NotAfter:              now.Add(opts.Lifetime),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
@@ -246,14 +246,18 @@ func (ca *CA) sign(component string, pub *ecdsa.PublicKey, opts IssueOptions) (*
 	if opts.Lifetime <= 0 {
 		opts.Lifetime = DefaultCertLifetime
 	}
+	// The validity end is computed from now, not from the back-dated
+	// NotBefore, so the skew does not shorten the usable lifetime.
+	notAfter := opts.NotBefore.Add(opts.Lifetime).UTC()
 	if opts.NotBefore.IsZero() {
-		opts.NotBefore = ca.now().Add(-clockSkew)
+		now := ca.now()
+		opts.NotBefore = now.Add(-NotBeforeSkew)
+		notAfter = now.Add(opts.Lifetime).UTC()
 	}
 	serial, err := randomSerial()
 	if err != nil {
 		return nil, err
 	}
-	notAfter := opts.NotBefore.Add(opts.Lifetime).UTC()
 	if notAfter.After(ca.cert.NotAfter) {
 		notAfter = ca.cert.NotAfter
 	}

@@ -45,7 +45,6 @@ type Options struct {
 	EscalateCmd  string
 	RevertAfter  time.Duration
 	AllowedHosts []string // extra Host names (CSD_RECOVERY_ALLOWED_HOSTS)
-	AgentAddr    string   // agent mTLS port, only probed for reachability (default 127.0.0.1:7443)
 	Runner       Runner
 	Logger       *slog.Logger
 	Now          func() time.Time
@@ -77,9 +76,6 @@ func (o *Options) defaults() {
 	}
 	if o.RevertAfter <= 0 {
 		o.RevertAfter = DefaultRevertAfter
-	}
-	if o.AgentAddr == "" {
-		o.AgentAddr = "127.0.0.1:7443"
 	}
 	if o.Runner == nil {
 		o.Runner = ExecRunner{}

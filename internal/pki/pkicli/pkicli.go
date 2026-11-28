@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/config"
+	"github.com/perrosenlind/consoleserver/internal/contracts"
 	"github.com/perrosenlind/consoleserver/internal/pki"
 )
 
@@ -23,6 +24,9 @@ commands:
   issue <component>         issue a certificate into <state>/pki/<component>/
   revoke <component|serial> revoke all certificates of a component, or one serial
   list                      list issued certificates
+
+issue, revoke and list also work remotely with --agent https://HOST:7443, authenticating
+with the csdctl certificate in <state>/pki/csdctl/; issue --agent --out DIR keeps the key local.
 
 common flags:
   --state-dir DIR   state directory (default from config / $CSD_STATE_DIR)
@@ -140,12 +144,17 @@ func runIssue(args []string, stdout, stderr io.Writer) error {
 	lifetime := c.fs.Duration("lifetime", pki.DefaultCertLifetime, "certificate lifetime")
 	dns := c.fs.String("dns", "", "comma-separated extra DNS SANs")
 	ips := c.fs.String("ip", "", "comma-separated extra IP SANs")
+	agent := c.fs.String("agent", "", "issue through the agent at this https:// URL (csdctl certificate from <state>/pki/csdctl)")
+	out := c.fs.String("out", "", "with --agent: generate the key here and write cert.pem/key.pem/ca.pem to this directory")
 	pos, err := c.parse(args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 {
 		return usageError{"usage: issue <component>"}
+	}
+	if *out != "" && *agent == "" {
+		return usageError{"--out needs --agent"}
 	}
 	opts := pki.IssueOptions{Lifetime: *lifetime, DNSNames: splitList(*dns)}
 	for _, s := range splitList(*ips) {
@@ -159,11 +168,19 @@ func runIssue(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if *agent != "" {
+		r, err := newRemote(dir, *agent)
+		if err != nil {
+			return err
+		}
+		return r.issue(contracts.PKIIssueRequest{Component: pos[0], Lifetime: contracts.Duration(*lifetime),
+			DNSNames: opts.DNSNames, IPAddresses: splitList(*ips)}, *out, stdout)
+	}
 	ca, err := pki.LoadCA(dir)
 	if err != nil {
 		return err
 	}
-	iss, err := ca.IssueToDisk(pos[0], opts)
+	iss, err := ca.IssueToDiskOwned(pos[0], opts)
 	if err != nil {
 		return err
 	}
@@ -174,6 +191,7 @@ func runIssue(args []string, stdout, stderr io.Writer) error {
 
 func runRevoke(args []string, stdout, stderr io.Writer) error {
 	c := newFlags("revoke", stderr)
+	agent := c.fs.String("agent", "", "revoke through the agent at this https:// URL")
 	pos, err := c.parse(args)
 	if err != nil {
 		return err
@@ -184,6 +202,13 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 	dir, err := c.resolveStateDir()
 	if err != nil {
 		return err
+	}
+	if *agent != "" {
+		r, err := newRemote(dir, *agent)
+		if err != nil {
+			return err
+		}
+		return r.revoke(pos[0], stdout)
 	}
 	ca, err := pki.LoadCA(dir)
 	if err != nil {
@@ -199,6 +224,7 @@ func runRevoke(args []string, stdout, stderr io.Writer) error {
 
 func runList(args []string, stdout, stderr io.Writer) error {
 	c := newFlags("list", stderr)
+	agent := c.fs.String("agent", "", "list through the agent at this https:// URL")
 	pos, err := c.parse(args)
 	if err != nil {
 		return err
@@ -210,13 +236,23 @@ func runList(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ca, err := pki.LoadCA(dir)
-	if err != nil {
-		return err
-	}
-	recs, err := ca.List()
-	if err != nil {
-		return err
+	var recs []pki.Record
+	if *agent != "" {
+		r, err := newRemote(dir, *agent)
+		if err != nil {
+			return err
+		}
+		if recs, err = r.list(); err != nil {
+			return err
+		}
+	} else {
+		ca, err := pki.LoadCA(dir)
+		if err != nil {
+			return err
+		}
+		if recs, err = ca.List(); err != nil {
+			return err
+		}
 	}
 	sort.SliceStable(recs, func(i, j int) bool {
 		if recs[i].Component != recs[j].Component {

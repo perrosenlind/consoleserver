@@ -482,7 +482,7 @@ How each tool runs:
 
 **`Status`** is `{spec, paths, process}`.
 
-Rendered to `/run/csd/dnsmasq/<id>.conf`:
+Rendered to `/run/csd/agent/dnsmasq/<id>.conf` (`RunDir=/run/csd/agent`, the agent's `RuntimeDirectory=csd/agent`):
 
 - Directives: `bind-interfaces`, `interface=`, `except-interface=lo`.
 - `no-resolv` unless `use_system_resolv` is set. `port=0` when DNS is disabled.
@@ -542,7 +542,7 @@ chain) and `ip csd_nat` (postrouting masquerade).
 
 **Passphrase handling:**
 
-- The passphrase exists only at call time and in `/run/csd/hostapd/<id>.conf` (tmpfs, mode 0600).
+- The passphrase exists only at call time and in `/run/csd/agent/hostapd/<id>.conf` (tmpfs, mode 0600).
 - That file is zero-filled and removed on stop.
 - It is never persisted, logged or returned.
 

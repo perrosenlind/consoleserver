@@ -31,7 +31,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatalf("issue: %d %q %q", code, out, errs)
 	}
 	cert, err := pki.ParseCertPEM(mustRead(t, filepath.Join(pki.ComponentDir(dir, "broker"), pki.CertFile)))
-	if err != nil || len(cert.DNSNames) != 1 || len(cert.IPAddresses) != 1 || cert.NotAfter.Sub(cert.NotBefore).Hours() != 48 {
+	if err != nil || len(cert.DNSNames) != 1 || len(cert.IPAddresses) != 1 || cert.NotAfter.Sub(cert.NotBefore).Hours() != 96 {
 		t.Fatalf("cert %+v %v", cert, err)
 	}
 	if code, _, _ := run("issue", "app", "--state-dir", dir); code != 0 {

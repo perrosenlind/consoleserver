@@ -84,6 +84,9 @@ DeviceAllow=/dev/ptmx rw
 DeviceAllow=char-pts rw
 DeviceAllow=/dev/tty rw
 DeviceAllow=/dev/rfkill rw
+# Raspberry Pi firmware mailbox: vcgencmd get_throttled (undervoltage/throttling flags, health).
+# Absent on other hosts; systemd ignores a missing path.
+DeviceAllow=/dev/vcio rw
 
 [Install]
 WantedBy=csd.target

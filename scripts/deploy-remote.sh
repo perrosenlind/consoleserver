@@ -153,6 +153,8 @@ stage_bundle() {
 	done
 	cp "$REPO_DIR/installer/install.sh" "$out/installer/install.sh"
 	cp -R "$REPO_DIR/deploy/systemd" "$out/deploy/systemd"
+	# Public update signing keys (installed only on a device that trusts none yet).
+	if [ -d "$REPO_DIR/deploy/keys" ]; then cp -R "$REPO_DIR/deploy/keys" "$out/deploy/keys"; fi
 	cp "$REPO_DIR/scripts/csd-escalate.sh" "$out/scripts/csd-escalate.sh"
 	version_string >"$out/VERSION"
 	printf '%s\n' "$dist" >"$out/ARCH"

@@ -18,6 +18,11 @@ type Tree interface {
 	// Lstat does not follow symlinks.
 	Lstat(path string) (sys.FileInfo, error)
 	Open(path string) (io.ReadCloser, error)
+	// OpenRegular opens an existing regular file without following a
+	// symlink in the last path component and without blocking on FIFOs, and
+	// returns its size as seen on the open descriptor. Anything but a regular
+	// file is refused. Used for files in directories the csd user can write.
+	OpenRegular(path string) (io.ReadCloser, int64, error)
 	// Create creates a new file exclusively (it must not exist) with perm.
 	Create(path string, perm os.FileMode) (io.WriteCloser, error)
 	MkdirAll(path string, perm os.FileMode) error
