@@ -156,6 +156,24 @@ type fgStyle struct {
 	iface bool // verbosity 4-6
 	hex   bool
 	crlf  bool
+	// spaces expands tabs at 8-column stops, as a terminal copy does.
+	spaces bool
+}
+
+func expandTabs(l string) string {
+	var sb strings.Builder
+	col := 0
+	for i := 0; i < len(l); i++ {
+		if l[i] == '\t' {
+			n := 8 - col%8
+			sb.WriteString(strings.Repeat(" ", n))
+			col += n
+			continue
+		}
+		sb.WriteByte(l[i])
+		col++
+	}
+	return sb.String()
 }
 
 func renderFG(pkts []testPkt, s fgStyle) string {
@@ -185,7 +203,11 @@ func renderFG(pkts []testPkt, s fgStyle) string {
 		if s.hex {
 			for off := 0; off < len(p.data); off += 16 {
 				row := p.data[off:min(off+16, len(p.data))]
-				fmt.Fprintf(&sb, "0x%04x\t %s\t%s%s", off, groups(row, 2, false, " "), asciiCol(row), nl)
+				line := fmt.Sprintf("0x%04x\t %s\t%s", off, groups(row, 2, false, " "), asciiCol(row))
+				if s.spaces {
+					line = expandTabs(line)
+				}
+				sb.WriteString(line + nl)
 			}
 			sb.WriteString(nl)
 		}

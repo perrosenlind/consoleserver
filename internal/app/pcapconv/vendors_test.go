@@ -201,6 +201,8 @@ var fixtures = map[string]string{
 	"cisco_iosxe_dump.txt":  "cisco.iosxe.epc",
 	"tcpdump_XX_tttt.txt":   "tcpdump.hex",
 	"fortigate_v4_hdrs.txt": "fortigate.sniffer",
+	"tshark_x.txt":          "cisco.iosxe.epc",
+	"tshark_Px.txt":         "cisco.iosxe.epc",
 }
 
 func TestDetectFixtures(t *testing.T) {
@@ -281,6 +283,8 @@ func TestFixtureOthers(t *testing.T) {
 		{"cisco_iosxe_dump.txt", CiscoIOSXE{}, 2, 0},
 		{"tcpdump_XX_tttt.txt", Tcpdump{}, 2, 0},
 		{"fortigate_v4_hdrs.txt", FortiGate{}, 0, 3},
+		{"tshark_x.txt", CiscoIOSXE{}, 2, 0},
+		{"tshark_Px.txt", CiscoIOSXE{}, 2, 0},
 	}
 	rep := unhexS("45000024567840003f01f90ec6336414c000020a00005c35123400016162636465666768")
 	for _, c := range cases {
@@ -294,6 +298,9 @@ func TestFixtureOthers(t *testing.T) {
 		}
 		if c.packets > 0 && !bytes.Contains(w.pkts[1].Data, rep) {
 			t.Errorf("%s: reply %x", c.file, w.pkts[1].Data)
+		}
+		if c.file == "tshark_Px.txt" && !w.pkts[1].Time.Equal(time.Unix(0, 545000)) {
+			t.Errorf("tshark -P relative time %v", w.pkts[1].Time)
 		}
 	}
 }

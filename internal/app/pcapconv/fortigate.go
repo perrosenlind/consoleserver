@@ -39,7 +39,7 @@ var (
 	fgHeaderRe    = regexp.MustCompile(`^(?:(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)|(\d+\.\d{6,9}))?\s*(?:([A-Za-z][\w.\-:/@]*)\s+(in|out|--)\s+)?(\S.*)$`)
 	fgFlowRe      = regexp.MustCompile(`^[0-9A-Fa-f:.]+ -> [0-9A-Fa-f:.]+|^arp (who-has|reply)\b`)
 	fgIfacesRe    = regexp.MustCompile(`^interfaces=\[([^\]]*)\]`)
-	fgRowTabRe    = regexp.MustCompile(`^0x[0-9a-fA-F]{4}\t`)
+	fgRowTabRe    = regexp.MustCompile(`^0x[0-9a-fA-F]{4}[\t ]`) // tabs may arrive expanded to spaces
 	fgCmdRe       = regexp.MustCompile(`diag(nose)? sniffer packet`)
 	fgPartialTSRe = regexp.MustCompile(`^\d{4}-\d{2}(-\d{0,2}([ T][\d:.]*)?)?$`)
 )

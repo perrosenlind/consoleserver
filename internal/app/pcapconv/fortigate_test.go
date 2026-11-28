@@ -52,11 +52,16 @@ func TestFortiGateTimestampFormats(t *testing.T) {
 		{"relative", fgStyle{ts: 'r', iface: true, hex: true}, Options{BaseTime: t0}, true},
 		{"relative-crlf", fgStyle{ts: 'r', iface: true, hex: true, crlf: true}, Options{BaseTime: t0}, true},
 		{"none-v3", fgStyle{hex: true}, Options{}, false},
+		{"absolute-spaces", fgStyle{ts: 'a', iface: true, hex: true, spaces: true}, Options{}, true},
+		{"relative-spaces-v3", fgStyle{ts: 'r', hex: true, spaces: true}, Options{BaseTime: t0}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w, st := parseFGString(t, renderFG(want, c.style), c.o)
 			wantPackets(t, w.pkts, want, c.check, c.style.iface)
+			if p, _, err := Default.Detect([]byte(renderFG(want, c.style))); err != nil || p.ID() != "fortigate.sniffer" {
+				t.Errorf("detect: %v %v", p, err)
+			}
 			if st.Skipped != 0 {
 				t.Fatalf("skipped %v", st.SkipReasons)
 			}
@@ -163,6 +168,24 @@ func TestFortiGateDefects(t *testing.T) {
 			t.Fatalf("pkts=%+v stats=%+v", w.pkts, st)
 		}
 	})
+}
+
+func TestFortiGateSpacesSingleSpaceASCII(t *testing.T) {
+	// A 6-byte last row expands to exactly one space before the ASCII
+	// column; the header's total length must bound the packet.
+	pkt := ipv4(ipA, ipB, 6, tcpSeg(1, 2, []byte("ab")))[:38]
+	pkt[3] = 38
+	pkt[10], pkt[11] = 0, 0
+	ck := Checksum(pkt[:20])
+	pkt[10], pkt[11] = byte(ck>>8), byte(ck)
+	in := renderFG([]testPkt{{t0, "port1", DirIn, pkt}}, fgStyle{ts: 'a', iface: true, hex: true, spaces: true})
+	if !strings.Contains(in, "0x0020   "+groups(pkt[32:], 2, false, " ")+" ") {
+		t.Fatalf("fixture does not have a single-space ASCII column:\n%s", in)
+	}
+	w, st := parseFGString(t, in, Options{})
+	if st.Skipped != 0 || len(w.pkts) != 1 || !bytes.Equal(w.pkts[0].Data, pkt) {
+		t.Fatalf("%+v %x", st, w.pkts)
+	}
 }
 
 func TestFortiGateAmbiguousLastRow(t *testing.T) {
