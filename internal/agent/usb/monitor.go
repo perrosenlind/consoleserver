@@ -202,12 +202,17 @@ func (m *Monitor) Adapters() []Adapter {
 	return out
 }
 
-// Resolve maps an adapter key to its current device node.
+// Resolve maps an adapter key to its current device node. The cached node
+// is re-verified against sysfs so that a node name reused by a different
+// adapter (unplug A, plug B, before the next scan) is never returned for A.
 func (m *Monitor) Resolve(key string) (string, contracts.AdapterIdentity, bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	a, ok := m.cur[key]
-	return a.DevNode, a.Identity, ok
+	m.mu.Unlock()
+	if !ok || !m.Scanner.Verify(a) {
+		return "", contracts.AdapterIdentity{}, false
+	}
+	return a.DevNode, a.Identity, true
 }
 
 // PortInfos lists present adapters as closed PortInfos.

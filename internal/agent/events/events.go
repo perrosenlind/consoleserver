@@ -2,7 +2,8 @@
 // (GET /agent/v1/events?since=<seq>).
 //
 // Semantics: since=N returns events with Seq > N (oldest first). since=0
-// returns everything retained. If events after N were already evicted from
+// returns everything retained. since beyond the current head (a cursor from
+// a previous agent run) is treated as 0. If events after N were already evicted from
 // the bounded log, the response starts with a synthetic event of type
 // "events.gap" (Seq 0) whose Data["lost"] is the number of missed events.
 // When nothing newer than N exists the handler waits up to `wait`
@@ -81,6 +82,11 @@ func (l *Log) Since(since uint64, limit int) ([]contracts.HostEvent, <-chan stru
 	var out []contracts.HostEvent
 	if l.n == 0 {
 		return out, l.changed
+	}
+	if since > l.nextSeq-1 {
+		// Cursor from a previous agent run (seqs reset): restart from the
+		// beginning so the client sees lower seqs and can resync.
+		since = 0
 	}
 	oldest := l.buf[l.start].Seq
 	if since+1 < oldest {

@@ -118,6 +118,24 @@ func (s *Scanner) Adapters() ([]Adapter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("usb: read %s: %w", classDir, err)
 	}
+	ctx := s.scanCtx()
+	var out []Adapter
+	for _, e := range ents {
+		if a, ok := s.adapterFor(ctx, e.Name()); ok {
+			out = append(out, a)
+		}
+	}
+	assignKeys(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].Identity.Key < out[j].Identity.Key })
+	return out, nil
+}
+
+type scanCtx struct {
+	classDir, devRoot string
+	include, consoles map[string]bool
+}
+
+func (s *Scanner) scanCtx() scanCtx {
 	devRoot, err := filepath.EvalSymlinks(s.sys("devices"))
 	if err != nil {
 		devRoot = s.sys("devices")
@@ -126,58 +144,71 @@ func (s *Scanner) Adapters() ([]Adapter, error) {
 	for _, n := range s.IncludePlatform {
 		include[n] = true
 	}
-	consoles := s.consoles()
-	var out []Adapter
-	for _, e := range ents {
-		name := e.Name()
-		devDir, err := filepath.EvalSymlinks(filepath.Join(classDir, name, "device"))
-		if err != nil {
-			continue // virtual tty (tty1, console, ptmx, ...)
-		}
-		ifDir, okIf := findUp(devDir, "bInterfaceNumber", devRoot)
-		if okIf {
-			usbDir, ok := findUp(filepath.Dir(ifDir), "idVendor", devRoot)
-			if !ok {
-				continue
-			}
-			ifn, _ := strconv.ParseInt(readAttr(ifDir, "bInterfaceNumber"), 16, 32)
-			driver := linkBase(filepath.Join(ifDir, "driver"))
-			if driver == "" {
-				driver = linkBase(filepath.Join(devDir, "driver"))
-			}
-			out = append(out, Adapter{
-				TTY: name, DevNode: s.dev(name), sysDev: usbDir,
-				Identity: contracts.AdapterIdentity{
-					VendorID: strings.ToLower(readAttr(usbDir, "idVendor")), ProductID: strings.ToLower(readAttr(usbDir, "idProduct")),
-					SerialNumber: readAttr(usbDir, "serial"), Manufacturer: readAttr(usbDir, "manufacturer"),
-					Product: readAttr(usbDir, "product"), Interface: int(ifn),
-					USBPath: filepath.Base(usbDir), Driver: driver,
-				},
-			})
-			continue
-		}
-		// Platform UART.
-		if !include[name] {
-			if consoles[name] || hasSerdevChild(devDir) {
-				continue
-			}
-			if strings.HasPrefix(name, "ttyS") {
-				// 8250 placeholders without hardware report type 0 (PORT_UNKNOWN).
-				if t := readAttr(filepath.Join(classDir, name), "type"); t == "" || t == "0" {
-					continue
-				}
-			}
-		}
-		out = append(out, Adapter{
-			TTY: name, DevNode: s.dev(name), Platform: true,
-			Identity: contracts.AdapterIdentity{
-				Key: PlatformKey(filepath.Base(devDir)), Driver: linkBase(filepath.Join(devDir, "driver")),
-			},
-		})
+	return scanCtx{classDir: s.sys("class", "tty"), devRoot: devRoot, include: include, consoles: s.consoles()}
+}
+
+// adapterFor derives the adapter behind tty name (without its key for USB
+// devices; see assignKeys). ok=false for virtual or excluded ttys.
+func (s *Scanner) adapterFor(c scanCtx, name string) (Adapter, bool) {
+	devDir, err := filepath.EvalSymlinks(filepath.Join(c.classDir, name, "device"))
+	if err != nil {
+		return Adapter{}, false // virtual tty (tty1, console, ptmx, ...)
 	}
-	assignKeys(out)
-	sort.Slice(out, func(i, j int) bool { return out[i].Identity.Key < out[j].Identity.Key })
-	return out, nil
+	if ifDir, ok := findUp(devDir, "bInterfaceNumber", c.devRoot); ok {
+		usbDir, ok := findUp(filepath.Dir(ifDir), "idVendor", c.devRoot)
+		if !ok {
+			return Adapter{}, false
+		}
+		ifn, _ := strconv.ParseInt(readAttr(ifDir, "bInterfaceNumber"), 16, 32)
+		driver := linkBase(filepath.Join(ifDir, "driver"))
+		if driver == "" {
+			driver = linkBase(filepath.Join(devDir, "driver"))
+		}
+		return Adapter{
+			TTY: name, DevNode: s.dev(name), sysDev: usbDir,
+			Identity: contracts.AdapterIdentity{
+				VendorID: strings.ToLower(readAttr(usbDir, "idVendor")), ProductID: strings.ToLower(readAttr(usbDir, "idProduct")),
+				SerialNumber: readAttr(usbDir, "serial"), Manufacturer: readAttr(usbDir, "manufacturer"),
+				Product: readAttr(usbDir, "product"), Interface: int(ifn),
+				USBPath: filepath.Base(usbDir), Driver: driver,
+			},
+		}, true
+	}
+	// Platform UART.
+	if !c.include[name] {
+		if c.consoles[name] || hasSerdevChild(devDir) {
+			return Adapter{}, false
+		}
+		if strings.HasPrefix(name, "ttyS") {
+			// 8250 placeholders without hardware report type 0 (PORT_UNKNOWN).
+			if t := readAttr(filepath.Join(c.classDir, name), "type"); t == "" || t == "0" {
+				return Adapter{}, false
+			}
+		}
+	}
+	return Adapter{
+		TTY: name, DevNode: s.dev(name), Platform: true,
+		Identity: contracts.AdapterIdentity{
+			Key: PlatformKey(filepath.Base(devDir)), Driver: linkBase(filepath.Join(devDir, "driver")),
+		},
+	}, true
+}
+
+// Verify reports whether a's tty still belongs to the same hardware (vid,
+// pid, serial, USB path, interface; or platform device). Used before opening
+// a cached device node so a node reused by another adapter is never opened
+// under the wrong identity.
+func (s *Scanner) Verify(a Adapter) bool {
+	cur, ok := s.adapterFor(s.scanCtx(), a.TTY)
+	if !ok || cur.Platform != a.Platform {
+		return false
+	}
+	if a.Platform {
+		return cur.Identity.Key == a.Identity.Key
+	}
+	x, y := cur.Identity, a.Identity
+	return x.VendorID == y.VendorID && x.ProductID == y.ProductID && x.SerialNumber == y.SerialNumber &&
+		x.USBPath == y.USBPath && x.Interface == y.Interface
 }
 
 // assignKeys sets USB keys, demoting serial numbers that are unusable or

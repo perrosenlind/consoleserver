@@ -549,6 +549,42 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
+// A device node reused by another adapter before the next scan must not be
+// resolved for the old adapter's key.
+func TestResolveRejectsReusedNode(t *testing.T) {
+	root := buildSysfs(t, "sysfs-pi3.txt")
+	m := &Monitor{Scanner: &Scanner{SysRoot: root}}
+	must(t, m.Scan())
+	key := "usb-serial:0403:6001:FT000001"
+	if _, _, ok := m.Resolve(key); !ok {
+		t.Fatal("should resolve")
+	}
+	// Unplug FT000001; the PL2303's tty now appears as ttyUSB0 (no rescan yet).
+	link := filepath.Join(root, "class/tty/ttyUSB0")
+	must(t, os.Remove(link))
+	pl, _ := os.Readlink(filepath.Join(root, "class/tty/ttyUSB3"))
+	must(t, os.Symlink(pl, link))
+	if dev, _, ok := m.Resolve(key); ok {
+		t.Fatalf("resolved %s to another adapter's node", dev)
+	}
+	// Gone entirely.
+	must(t, os.Remove(link))
+	if _, _, ok := m.Resolve(key); ok {
+		t.Fatal("resolved a missing tty")
+	}
+	// Platform UART verification by device identity.
+	s := m.Scanner
+	if !s.Verify(Adapter{TTY: "ttyAMA1", Platform: true, Identity: contracts.AdapterIdentity{Key: "platform:3f201a00.serial"}}) {
+		t.Fatal("platform verify")
+	}
+	if s.Verify(Adapter{TTY: "ttyAMA1", Platform: true, Identity: contracts.AdapterIdentity{Key: "platform:other"}}) {
+		t.Fatal("platform mismatch")
+	}
+	if s.Verify(Adapter{TTY: "ttyAMA1", Platform: false}) {
+		t.Fatal("kind mismatch")
+	}
+}
+
 func TestParseUevent(t *testing.T) {
 	msg := []byte("add@/devices/platform/soc/usb1/1-1/1-1.4\x00ACTION=add\x00SUBSYSTEM=usb\x00DEVTYPE=usb_device\x00\x00")
 	kv := parseUevent(msg)

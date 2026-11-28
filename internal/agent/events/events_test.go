@@ -37,7 +37,7 @@ func TestEmitSinceAndEviction(t *testing.T) {
 		{3, 0, []uint64{4, 5}, 0},
 		{3, 1, []uint64{4}, 0},
 		{5, 0, nil, 0},
-		{99, 0, nil, 0},
+		{99, 0, []uint64{0, 3, 4, 5}, 2}, // cursor from a previous agent run: restart
 	}
 	for _, c := range cases {
 		evs, _ := l.Since(c.since, c.limit)
