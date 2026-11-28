@@ -1,0 +1,735 @@
+openapi: 3.1.0
+info:
+  title: csd-app public API
+  version: "1"
+  description: |
+    Public REST API of the console server (docs/02-interfaces.md §5).
+    v1 has no authentication (ADR-006): every request runs as principal
+    "anonymous" with source WEB (header `X-CSD-Client: web`) or REST.
+    `X-CSD-Client-Id` carries a stable client id (needed for config locks and
+    exclusive TX); without it a random id is generated per request.
+    Errors use the envelope `{"error":{"code","message","details"}}`.
+    Mutating POSTs honour `Idempotency-Key` (replays carry `Idempotent-Replayed: true`).
+servers:
+  - url: /api/v1
+tags:
+  - name: system
+  - name: adapters
+  - name: devices
+  - name: groups
+  - name: sessions
+  - name: events
+paths:
+  /health:
+    get:
+      tags: [system]
+      summary: Aggregated component health
+      operationId: getHealth
+      responses:
+        "200": { description: Health report, content: { application/json: { schema: { $ref: "#/components/schemas/HealthReport" } } } }
+  /system/info:
+    get:
+      tags: [system]
+      summary: Version, hostname, platform, uptime
+      operationId: getSystemInfo
+      responses:
+        "200": { description: System info, content: { application/json: { schema: { $ref: "#/components/schemas/SystemInfo" } } } }
+  /openapi.yaml:
+    get:
+      tags: [system]
+      summary: This document
+      operationId: getOpenAPI
+      responses:
+        "200": { description: OpenAPI document, content: { application/yaml: { schema: { type: string } } } }
+
+  /adapters:
+    get:
+      tags: [adapters]
+      summary: List serial adapters
+      operationId: listAdapters
+      parameters:
+        - { name: configured, in: query, schema: { type: boolean }, description: "false lists newly discovered adapters" }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200": { description: Page of adapters, content: { application/json: { schema: { $ref: "#/components/schemas/AdapterPage" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /adapters/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [adapters]
+      operationId: getAdapter
+      responses:
+        "200": { description: Adapter, content: { application/json: { schema: { $ref: "#/components/schemas/Adapter" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [adapters]
+      summary: Update user-configured adapter fields
+      operationId: patchAdapter
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AdapterPatch" } } }
+      responses:
+        "200": { description: Updated adapter, content: { application/json: { schema: { $ref: "#/components/schemas/Adapter" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /adapters/{id}/identify:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post:
+      tags: [adapters]
+      summary: Physically identify the adapter's USB port (LED/power blink)
+      operationId: identifyAdapter
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties: { duration: { $ref: "#/components/schemas/Duration", description: "1s..5m, default 10s" } }
+      responses:
+        "202": { description: Identify started, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /usb/topology:
+    get:
+      tags: [adapters]
+      summary: Physical USB topology tree
+      operationId: getUSBTopology
+      responses:
+        "200": { description: Root node, content: { application/json: { schema: { $ref: "#/components/schemas/USBNode" } } } }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /devices:
+    get:
+      tags: [devices]
+      operationId: listDevices
+      parameters:
+        - { name: group, in: query, schema: { type: string }, description: Only devices in this group id }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200": { description: Page of devices, content: { application/json: { schema: { $ref: "#/components/schemas/DevicePage" } } } }
+    post:
+      tags: [devices]
+      operationId: createDevice
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /devices/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [devices]
+      operationId: getDevice
+      responses:
+        "200": { description: Device, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [devices]
+      operationId: patchDevice
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/DevicePatch" } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [devices]
+      operationId: deleteDevice
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /groups:
+    get:
+      tags: [groups]
+      operationId: listGroups
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: Page of groups, content: { application/json: { schema: { $ref: "#/components/schemas/GroupPage" } } } }
+    post:
+      tags: [groups]
+      operationId: createGroup
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/DeviceGroup" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceGroup" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /groups/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [groups]
+      operationId: getGroup
+      responses:
+        "200": { description: Group, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceGroup" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [groups]
+      operationId: patchGroup
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/GroupPatch" } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceGroup" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [groups]
+      operationId: deleteGroup
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /sessions:
+    get:
+      tags: [sessions]
+      operationId: listSessions
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: Page of sessions, content: { application/json: { schema: { $ref: "#/components/schemas/SessionPage" } } } }
+    post:
+      tags: [sessions]
+      summary: Open a session (serial returns the existing session for the adapter)
+      operationId: openSession
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, target]
+              properties:
+                kind: { $ref: "#/components/schemas/SessionKind" }
+                target: { type: string, maxLength: 256, description: "adapter id, ssh/telnet profile id, or local" }
+                title: { type: string, maxLength: 128 }
+                cols: { type: integer, minimum: 0, maximum: 1000 }
+                rows: { type: integer, minimum: 0, maximum: 1000 }
+      responses:
+        "201": { description: Session, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /sessions/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [sessions]
+      operationId: getSession
+      responses:
+        "200": { description: Session, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [sessions]
+      operationId: closeSession
+      responses:
+        "204": { description: Closed }
+        "404": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/input:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post:
+      tags: [sessions]
+      summary: Send input (tagged with the caller's source)
+      operationId: sendInput
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              description: Exactly one of text or data_b64; decoded size <= 64 KiB.
+              properties:
+                text: { type: string }
+                data_b64: { type: string, contentEncoding: base64 }
+              oneOf: [{ required: [text] }, { required: [data_b64] }]
+      responses:
+        "202": { description: Accepted, content: { application/json: { schema: { type: object, properties: { bytes: { type: integer } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/output:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [sessions]
+      summary: Long-poll session output
+      description: |
+        Returns frames with seq > from_seq (exclusive; 0 = live tail). Waits up
+        to `wait` for the first frame. `next_seq` is the seq of the last
+        returned frame (or the session head if none); pass it as from_seq next.
+        Frames older than the broker ring are reported as a `gap` event frame.
+      operationId: readOutput
+      parameters:
+        - { name: from_seq, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: wait, in: query, schema: { type: string, examples: ["5s"] }, description: "Go duration (or ms), max 60s" }
+        - { name: max_bytes, in: query, schema: { type: integer, minimum: 1, maximum: 1048576, default: 65536 } }
+      responses:
+        "200": { description: Output, content: { application/json: { schema: { $ref: "#/components/schemas/Output" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/resize:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post:
+      tags: [sessions]
+      operationId: resizeSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [cols, rows]
+              properties: { cols: { type: integer, minimum: 1, maximum: 1000 }, rows: { type: integer, minimum: 1, maximum: 1000 } }
+      responses:
+        "204": { description: Resized }
+        "400": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/tx-mode:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    put:
+      tags: [sessions]
+      summary: Change TX mode (owner defaults to the caller for exclusive)
+      operationId: setTXMode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode]
+              properties: { mode: { $ref: "#/components/schemas/TXMode" }, owner: { type: string } }
+      responses:
+        "200": { description: Session, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/config-lock:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post:
+      tags: [sessions]
+      summary: Acquire the configuration lock lease
+      operationId: acquireConfigLock
+      requestBody: { $ref: "#/components/requestBodies/LockTTL" }
+      responses:
+        "200": { description: Lease, content: { application/json: { schema: { $ref: "#/components/schemas/Lease" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [sessions]
+      summary: Heartbeat (extend) the lease
+      operationId: heartbeatConfigLock
+      responses:
+        "200": { description: Lease, content: { application/json: { schema: { $ref: "#/components/schemas/Lease" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [sessions]
+      summary: Release the lease
+      operationId: releaseConfigLock
+      responses:
+        "204": { description: Released }
+        "409": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/config-lock/force-release:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post:
+      tags: [sessions]
+      summary: Force-release another holder's lock (audited)
+      operationId: forceReleaseConfigLock
+      responses:
+        "204": { description: Released }
+        "404": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/config-lock/force-takeover:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post:
+      tags: [sessions]
+      summary: Take over the lock (audited)
+      operationId: forceTakeoverConfigLock
+      requestBody: { $ref: "#/components/requestBodies/LockTTL" }
+      responses:
+        "200": { description: Lease, content: { application/json: { schema: { $ref: "#/components/schemas/Lease" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/settings:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    put:
+      tags: [sessions]
+      summary: Apply serial settings (requires the config lock)
+      operationId: applySettings
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SerialSettings" } } }
+      responses:
+        "200": { description: Session, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/lines:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    put:
+      tags: [sessions]
+      summary: Set DTR/RTS (requires the config lock)
+      operationId: setLines
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [dtr, rts]
+              properties: { dtr: { type: boolean }, rts: { type: boolean } }
+      responses:
+        "204": { description: Applied }
+        "409": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/break:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post:
+      tags: [sessions]
+      summary: Send BREAK
+      operationId: sendBreak
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties: { duration: { $ref: "#/components/schemas/Duration", description: "1ms..10s, default 250ms" } }
+      responses:
+        "204": { description: Sent }
+        "400": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/logging:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    put:
+      tags: [sessions]
+      operationId: setLogging
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [enabled], properties: { enabled: { type: boolean } } }
+      responses:
+        "200": { description: Session, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+  /sessions/{id}/bookmarks:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [sessions]
+      operationId: listBookmarks
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: Page of bookmarks, content: { application/json: { schema: { $ref: "#/components/schemas/BookmarkPage" } } } }
+    post:
+      tags: [sessions]
+      operationId: addBookmark
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, properties: { comment: { type: string, maxLength: 1024 } } }
+      responses:
+        "201": { description: Bookmark, content: { application/json: { schema: { $ref: "#/components/schemas/Bookmark" } } } }
+  /sessions/{id}/log:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [sessions]
+      summary: Download the session log (proxied from the broker)
+      operationId: downloadLog
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: format, in: query, schema: { type: string, enum: [text, raw, csl], default: text } }
+      responses:
+        "200": { description: Log file (attachment), content: { text/plain: { schema: { type: string } }, application/octet-stream: { schema: { type: string, contentEncoding: binary } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /sessions/{id}/stream:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [sessions]
+      summary: WebSocket terminal stream (JSON text messages, see docs/02-interfaces.md §5)
+      operationId: streamSession
+      parameters:
+        - { name: client_id, in: query, schema: { type: string } }
+        - { name: from_seq, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "101": { description: Switching protocols }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /events:
+    get:
+      tags: [events]
+      operationId: listEvents
+      parameters:
+        - { name: since, in: query, schema: { type: string }, description: Exclusive event id cursor (use next_cursor) }
+        - { name: category, in: query, schema: { type: string } }
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200": { description: Page of events, content: { application/json: { schema: { $ref: "#/components/schemas/EventPage" } } } }
+
+components:
+  parameters:
+    ID: { name: id, in: path, required: true, schema: { type: string } }
+    Cursor: { name: cursor, in: query, schema: { type: string }, description: Opaque cursor from next_cursor }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+    IdempotencyKey: { name: Idempotency-Key, in: header, schema: { type: string, maxLength: 255 } }
+  requestBodies:
+    LockTTL:
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            properties: { ttl: { $ref: "#/components/schemas/Duration", description: "1s..1h; default broker lock_ttl" } }
+  responses:
+    Error:
+      description: Error envelope
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } }
+  schemas:
+    Duration: { type: string, description: 'Go duration, e.g. "30s"', examples: ["30s", "250ms"] }
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [not_found, invalid_argument, conflict, locked, tx_denied, risk_blocked, approval_required, resource_limit, unavailable, internal, forbidden]
+            message: { type: string }
+            details: { type: object }
+    HealthReport:
+      type: object
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        version: { type: string }
+        components: { type: object, additionalProperties: { $ref: "#/components/schemas/Health" } }
+    Health:
+      type: object
+      properties:
+        component: { type: string }
+        status: { type: string, enum: [ok, degraded, failing] }
+        version: { type: string }
+        uptime: { $ref: "#/components/schemas/Duration" }
+        checks: { type: object, additionalProperties: { type: string } }
+    SystemInfo:
+      type: object
+      properties:
+        version: { type: string }
+        hostname: { type: string }
+        platform: { type: string }
+        go_version: { type: string }
+        started_at: { type: string, format: date-time }
+        uptime: { $ref: "#/components/schemas/Duration" }
+    SerialSettings:
+      type: object
+      additionalProperties: false
+      required: [baud, data_bits, parity, stop_bits, flow]
+      properties:
+        baud: { type: integer, minimum: 50, maximum: 4000000 }
+        data_bits: { type: integer, minimum: 5, maximum: 8 }
+        parity: { type: string, enum: [none, odd, even, mark, space] }
+        stop_bits: { type: number, enum: [1, 1.5, 2] }
+        flow: { type: string, enum: [none, rtscts, xonxoff, dtrdsr] }
+    AdapterIdentity:
+      type: object
+      properties:
+        key: { type: string }
+        vendor_id: { type: string }
+        product_id: { type: string }
+        serial_number: { type: string }
+        manufacturer: { type: string }
+        product: { type: string }
+        interface: { type: integer }
+        usb_path: { type: string }
+        driver: { type: string }
+    Adapter:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        identity: { $ref: "#/components/schemas/AdapterIdentity" }
+        configured: { type: boolean }
+        state: { type: string, enum: [present, absent] }
+        dev_node: { type: string }
+        settings: { $ref: "#/components/schemas/SerialSettings" }
+        background_logging: { type: boolean }
+        device_id: { type: string }
+        first_seen: { type: string, format: date-time }
+        last_seen: { type: string, format: date-time }
+        reconnect_count: { type: integer }
+    AdapterPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        settings: { $ref: "#/components/schemas/SerialSettings" }
+        background_logging: { type: boolean }
+        device_id: { type: string }
+        configured: { type: boolean }
+    AdapterPage: { $ref: "#/components/schemas/PageBase", properties: { items: { type: array, items: { $ref: "#/components/schemas/Adapter" } } } }
+    USBNode:
+      type: object
+      properties:
+        kind: { type: string, enum: [root, hub, port, device] }
+        path: { type: string }
+        bus: { type: integer }
+        port: { type: integer }
+        vendor_id: { type: string }
+        product_id: { type: string }
+        product: { type: string }
+        manufacturer: { type: string }
+        serial: { type: string }
+        speed: { type: string }
+        adapter_key: { type: string }
+        children: { type: array, items: { $ref: "#/components/schemas/USBNode" } }
+        unstable: { type: boolean }
+        identifiable: { type: boolean }
+    InventoryField:
+      type: object
+      additionalProperties: false
+      properties: { value: { type: string }, source: { type: string }, locked: { type: boolean } }
+    DeviceInventory:
+      type: object
+      additionalProperties: false
+      properties:
+        vendor: { $ref: "#/components/schemas/InventoryField" }
+        platform: { $ref: "#/components/schemas/InventoryField" }
+        hostname: { $ref: "#/components/schemas/InventoryField" }
+        model: { $ref: "#/components/schemas/InventoryField" }
+        serial: { $ref: "#/components/schemas/InventoryField" }
+        version: { $ref: "#/components/schemas/InventoryField" }
+        ha_role: { $ref: "#/components/schemas/InventoryField" }
+    Device:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        id: { type: string, readOnly: true }
+        name: { type: string, minLength: 1, maxLength: 64 }
+        groups: { type: array, maxItems: 64, items: { type: string } }
+        inventory: { $ref: "#/components/schemas/DeviceInventory" }
+        labels: { type: object, additionalProperties: { type: string, maxLength: 256 } }
+    DevicePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        groups: { type: array, items: { type: string } }
+        inventory: { $ref: "#/components/schemas/DeviceInventory" }
+        labels: { type: object, additionalProperties: { type: string } }
+    DevicePage: { $ref: "#/components/schemas/PageBase", properties: { items: { type: array, items: { $ref: "#/components/schemas/Device" } } } }
+    DeviceGroup:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        id: { type: string, readOnly: true }
+        name: { type: string, minLength: 1, maxLength: 64 }
+        description: { type: string, maxLength: 1024 }
+        labels: { type: object, additionalProperties: { type: string } }
+    GroupPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        description: { type: string, maxLength: 1024 }
+        labels: { type: object, additionalProperties: { type: string } }
+    GroupPage: { $ref: "#/components/schemas/PageBase", properties: { items: { type: array, items: { $ref: "#/components/schemas/DeviceGroup" } } } }
+    SessionKind: { type: string, enum: [serial, ssh, telnet, shell] }
+    TXMode: { type: string, enum: [shared, exclusive, readonly] }
+    Attachment:
+      type: object
+      properties:
+        client_id: { type: string }
+        source: { $ref: "#/components/schemas/Source" }
+        remote: { type: string }
+        attached_at: { type: string, format: date-time }
+        interactive: { type: boolean }
+    Lease:
+      type: object
+      properties:
+        holder: { type: string }
+        source: { $ref: "#/components/schemas/Source" }
+        acquired_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        ttl: { $ref: "#/components/schemas/Duration" }
+    Source: { type: string, enum: [WEB, REST, MCP, MACRO, WORKFLOW, RFC2217, TCP, TRIGGER, SYSTEM] }
+    Session:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { $ref: "#/components/schemas/SessionKind" }
+        target: { type: string }
+        title: { type: string }
+        state: { type: string, enum: [starting, active, degraded, closed] }
+        tx_mode: { $ref: "#/components/schemas/TXMode" }
+        tx_owner: { type: string }
+        logging: { type: boolean }
+        clients: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
+        config_lock: { $ref: "#/components/schemas/Lease" }
+        created_at: { type: string, format: date-time }
+        cols: { type: integer }
+        rows: { type: integer }
+        head_seq: { type: integer, description: Newest seq in the session ring }
+    SessionPage: { $ref: "#/components/schemas/PageBase", properties: { items: { type: array, items: { $ref: "#/components/schemas/Session" } } } }
+    SessionEvent:
+      type: object
+      properties:
+        type: { type: string, examples: [gap, log_overflow, tx_mode_changed, lock_changed, settings_changed, break, lines_changed, attach, detach, device_gone, device_back, bookmark, closed] }
+        count: { type: integer }
+        message: { type: string }
+        data: { type: object }
+    Frame:
+      type: object
+      properties:
+        seq: { type: integer }
+        ts: { type: integer, description: Unix nanoseconds UTC }
+        dir: { type: string, enum: [rx, tx, event] }
+        source: { $ref: "#/components/schemas/Source" }
+        client: { type: string }
+        data: { type: string, contentEncoding: base64 }
+        event: { $ref: "#/components/schemas/SessionEvent" }
+    Output:
+      type: object
+      required: [frames, next_seq]
+      properties:
+        frames: { type: array, items: { $ref: "#/components/schemas/Frame" } }
+        next_seq: { type: integer }
+        bytes: { type: integer }
+        gaps: { type: integer, description: Frames lost (sum of gap events) }
+    Bookmark:
+      type: object
+      properties:
+        id: { type: string }
+        session_id: { type: string }
+        adapter_id: { type: string }
+        ts: { type: string, format: date-time }
+        comment: { type: string }
+        created_by: { $ref: "#/components/schemas/Source" }
+    BookmarkPage: { $ref: "#/components/schemas/PageBase", properties: { items: { type: array, items: { $ref: "#/components/schemas/Bookmark" } } } }
+    Event:
+      type: object
+      properties:
+        id: { type: string }
+        ts: { type: string, format: date-time }
+        severity: { type: string }
+        category: { type: string }
+        type: { type: string }
+        message: { type: string }
+        session_id: { type: string }
+        adapter_id: { type: string }
+        device_id: { type: string }
+        source: { $ref: "#/components/schemas/Source" }
+        data: { type: object }
+    EventPage: { $ref: "#/components/schemas/PageBase", properties: { items: { type: array, items: { $ref: "#/components/schemas/Event" } } } }
+    PageBase:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array }
+        next_cursor: { type: string }
