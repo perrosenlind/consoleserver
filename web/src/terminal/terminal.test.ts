@@ -103,6 +103,7 @@ describe('TermController', () => {
     const { c, inputs, stream, term } = makeCtl();
     expect(stream().started).toBe(true);
     stream().h.onHello!(session({ id: 's1', state: 'degraded' }), 0, false);
+    expect(c.lines.value).toBeNull(); // unknown until the server reports it
     expect(c.session.value?.id).toBe('s1');
     expect(c.degraded.value).toBe(true);
     expect(stream().resized).toEqual([[80, 4]]);
@@ -118,6 +119,17 @@ describe('TermController', () => {
     stream().h.onStatus!('open');
     expect(c.status.value).toBe('open');
     expect(c.sendRaw(textToBytes('x'))).toBe(true);
+  });
+
+  it('seeds DTR/RTS from Session.lines when present', () => {
+    const { c, stream } = makeCtl();
+    stream().h.onHello!(session({ id: 's1' }), 0, false);
+    expect(c.lines.value).toBeNull();
+    stream().h.onHello!(session({ id: 's1', lines: { dtr: false, rts: true } }), 0, false);
+    expect(c.lines.value).toEqual({ dtr: false, rts: true });
+    stream().h.onHello!(session({ id: 's1', lines: { dtr: 'x' } as never }), 0, false);
+    expect(c.lines.value).toEqual({ dtr: false, rts: true });
+    c.dispose();
   });
 
   it('handles events, gaps and notices', async () => {
@@ -273,6 +285,13 @@ describe('registry & input routing', () => {
     expect(plan.skipped.map((s) => s.reason).sort()).toEqual(['no-session', 'not-writable']);
     routeInput(ids[0]!, textToBytes('b'));
     expect(streams.map((s) => s.sent.length)).toEqual([2, 1, 0]);
+    // one broadcast id per fan-out, shared by every target; none for local input
+    expect(streams[0]!.bids[0]).toBeUndefined();
+    const bid = streams[0]!.bids[1];
+    expect(bid).toMatch(/^bc/);
+    expect(streams[1]!.bids[0]).toBe(bid);
+    routeInput(ids[0]!, textToBytes('d'));
+    expect(streams[0]!.bids[2]).not.toBe(bid);
     streams[1]!.connected = false;
     routeInput(ids[0]!, textToBytes('c'));
     expect(toasts.value.at(-1)?.text).toMatch(/not delivered to 1/);

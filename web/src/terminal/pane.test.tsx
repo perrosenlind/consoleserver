@@ -435,7 +435,7 @@ describe('app shell', () => {
     fireEvent.click(screen.getByText('Events'));
     expect(currentView.value).toBe('events');
     expect(location.hash).toBe('#/events');
-    for (const label of ['Adapters / Ports', 'Devices & Groups', 'Sessions', 'Workspaces', 'USB Topology', 'Health', 'Macros', 'Settings', 'Terminals']) {
+    for (const label of ['Adapters / Ports', 'Devices & Groups', 'Sessions', 'Workspaces', 'USB Topology', 'Health', 'Workflows', 'Network', 'Files', 'Operations', 'Policy', 'Terminal Tools', 'Settings', 'Terminals']) {
       fireEvent.click(screen.getAllByText(label)[0]!);
     }
     fireEvent.click(screen.getByLabelText('Open command palette'));

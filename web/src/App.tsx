@@ -17,7 +17,8 @@ import { DevicesView } from './views/DevicesView';
 import { EventsView } from './views/EventsView';
 import { HealthView } from './views/HealthView';
 import { Placeholder, SettingsView } from './views/Placeholder';
-import { VIEWS, viewById } from './views/registry';
+import { resolveViewId, VIEWS, viewById } from './views/registry';
+import { featureAvailable, FeatureView } from './views/FeatureView';
 import { SessionsView } from './views/SessionsView';
 import { UsbView } from './views/UsbView';
 import { WorkspacesView } from './views/WorkspacesView';
@@ -41,6 +42,7 @@ function Sidebar() {
   const sections: [string, string][] = [
     ['console', 'Console'],
     ['inventory', 'Inventory'],
+    ['tools', 'Tools & automation'],
     ['system', 'System'],
     ['later', 'Coming later'],
   ];
@@ -55,7 +57,7 @@ function Sidebar() {
         <div class="nav-sec">
           <div class="nav-title">{title}</div>
           {VIEWS.filter((v) => v.section === sec).map((v) => (
-            <button class={`nav-item${currentView.value === v.id ? ' on' : ''}${v.milestone ? ' later' : ''}`} onClick={() => (currentView.value = v.id)} aria-current={currentView.value === v.id ? 'page' : undefined}>
+            <button class={`nav-item${currentView.value === v.id ? ' on' : ''}${v.milestone || (v.feature && !featureAvailable(v.feature)) ? ' later' : ''}`} onClick={() => (currentView.value = v.id)} aria-current={currentView.value === v.id ? 'page' : undefined}>
               <Icon name={v.icon} />
               <span>{v.label}</span>
               {v.id === 'adapters' && fresh > 0 && <span class="badge badge-new">{fresh}</span>}
@@ -147,6 +149,7 @@ function MainView() {
       return <SettingsView />;
     default: {
       const v = viewById(id);
+      if (v?.feature) return <FeatureView view={v} />;
       return v ? <Placeholder view={v} /> : <Placeholder view={{ id, label: id, icon: 'info', section: 'later' }} />;
     }
   }
@@ -165,7 +168,7 @@ export function App() {
   // Hash routing for views (survives reload, deep-linkable).
   useEffect(() => {
     const fromHash = () => {
-      const v = location.hash.replace(/^#\/?/, '');
+      const v = resolveViewId(location.hash.replace(/^#\/?/, ''));
       if (v && viewById(v)) currentView.value = v;
     };
     fromHash();

@@ -45,10 +45,12 @@ export type ViewId =
   | 'usb'
   | 'health'
   | 'terminals'
-  | 'macros'
-  | 'workflows'
+  | 'terminal-plus'
+  | 'workflow-editor'
   | 'network'
   | 'files'
+  | 'ops'
+  | 'policy'
   | 'captures'
   | 'settings';
 
@@ -97,8 +99,10 @@ const VIEW_WORDS: Record<string, ViewId> = {
   usb: 'usb', topology: 'usb', tree: 'usb', hubs: 'usb',
   health: 'health', status: 'health', system: 'health',
   terminals: 'terminals', terminal: 'terminals', consoles: 'terminals',
-  macros: 'macros', macro: 'macros',
-  workflows: 'workflows', workflow: 'workflows',
+  macros: 'terminal-plus', macro: 'terminal-plus', triggers: 'terminal-plus', trigger: 'terminal-plus',
+  workflows: 'workflow-editor', workflow: 'workflow-editor', automation: 'workflow-editor',
+  approvals: 'ops', approval: 'ops', operations: 'ops',
+  policy: 'policy', policies: 'policy', redaction: 'policy',
   network: 'network', interfaces: 'network', dhcp: 'network', dns: 'network',
   files: 'files', file: 'files', firmware: 'files',
   captures: 'captures', capture: 'captures', pcap: 'captures',

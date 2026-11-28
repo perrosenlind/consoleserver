@@ -62,7 +62,12 @@ src/
                 splits, dividers, grid picker), sessionActions.tsx, timestamps.ts (RX line gutter),
                 SerialSettingsDialog.tsx, ExportDialog.tsx, clipboard.ts
   views/        Adapters, USB topology, Devices & Groups, Sessions, Workspaces, Events, Health,
-                placeholders for later milestones (Macros, Workflows, Network, Files, Captures)
+                registry.ts (sidebar + hash aliases), FeatureView.tsx (lazy feature mount),
+                Placeholder.tsx (later milestones, e.g. Captures)
+  features/     feature areas built separately: workflow-editor, terminal-plus, network,
+                files, ops, policy. Each `features/<name>/index.tsx` default-exports its view
+                component; FeatureView finds them with `import.meta.glob`, so a missing feature
+                just shows a placeholder and each present one becomes its own lazy chunk
   ui/           in-app dialogs (never window.alert/confirm/prompt), settings modal, icons, toasts
   test/fakes.ts routable fake backend for the real ApiClient, fake xterm, fake stream
 mock/           dev-only fake backend (Vite plugin)
@@ -86,36 +91,46 @@ mock/           dev-only fake backend (Vite plugin)
   tracks it through `window.closed` polling plus a BroadcastChannel, and shows a placeholder in the
   pane. After a reload it offers to reopen the windows, because browsers only allow `window.open`
   from a user gesture.
+- **Workspaces.** Named workspaces are stored on the server (`/api/v1/workspaces`, the whole
+  serialised `Workspace` goes into the opaque `layout` field) by `ApiWorkspaceStore`.
+  localStorage is the cache and the fallback: when the API answers 404/405/5xx or the
+  network fails, saves go to localStorage and are marked pending, then uploaded on the next
+  successful list. The server list is authoritative; cached entries deleted on the server
+  are pruned. The live auto-saved layout stays per-browser (never sent to the server).
+- **Feature routes.** View ids are the feature names (`#/files`, `#/network`, `#/ops`, …).
+  Old hashes `#/macros`, `#/workflows` and `#/approvals` map to `terminal-plus`,
+  `workflow-editor` and `ops`.
 - **Layout.** The layout is saved to localStorage, debounced. Each pane remembers its session
   *target*, so a layout restored after a broker restart reopens the sessions.
 
 ## Bundle size
 
-At this commit (`npm run build`): JS 567 KB minified / **159 KB gzip** (xterm.js is about 2/3 of
-that) and CSS 29 KB / 6.6 KB gzip. That is about **166 KB gzip total**, against a budget of 400 KB.
+At this commit (`npm run build`, no feature modules present): JS 572 KB minified / **161 KB gzip**
+(xterm.js is about 2/3 of that) and CSS 29 KB / 6.6 KB gzip. That is about **168 KB gzip total**,
+against a budget of 400 KB. Feature modules load as separate lazy chunks.
 
-## Contract gaps (provisional frontend types)
+## Contract status
 
-These are guessed in `src/api/types.ts` and marked `PROVISIONAL`:
+The backend closed the gaps the M1 frontend had guessed:
 
-1. **`Group` type.** It is missing from `internal/contracts`. The UI assumes `{id, name, description?}`
-   and full CRUD at `/api/v1/groups[/{id}]`. `Device.groups` is ambiguous (ids or names?), so
-   the UI accepts both.
-2. **`GET /api/v1/health` and `GET /api/v1/system/info`.** No response shapes are defined. The UI
-   accepts a `Health` or `{status, components: Health[]}`, and expects
-   `SystemInfo{version, hostname, platform, uptime, timezone?}`.
-3. **Display timezone.** It is not exposed. The UI reads `system/info.timezone` if present, and
-   otherwise falls back to the browser zone; users can override it in Preferences.
-4. **DTR/RTS state.** There is no way to read the current DTR/RTS state. Toggles show `?` until set,
-   or until a `lines_changed` event carries `data.dtr/rts`. Suggested fix: a `lines` field on
-   `Session`, or `GET /sessions/{id}/lines`.
-5. **`broadcast_id`.** The WS protocol has no `broadcast_id`; `TXRequest` has one. Broadcast sends
-   plain `in` messages to each session. Suggested fix: an optional `"bid"` on `{"t":"in"}`.
-6. **Pagination cursor.** The cursor query parameter name is unspecified. The UI sends `?cursor=`.
-7. **Config-lock acquire.** The body is `{ttl?}` and the principal comes from headers. Heartbeat
-   relies on WS ping as documented, and `PUT config-lock` is available too.
-8. **Workspaces API.** Not in M1. `WorkspaceStore` is the seam for an `ApiWorkspaceStore`.
-9. **Server SPA fallback.** `csd-app` must serve `index.html` for client routes, at least
-   `/popout/session/*`, and must not rewrite `/api/*` or `/assets/*`.
-10. **Bookmark list.** The UI uses `GET /sessions/{id}/bookmarks` as a `Page<Bookmark>`, for
-    exporting between bookmarks.
+| Topic | Contract now used |
+|---|---|
+| Groups | `contracts.DeviceGroup{id, name, description?, labels?}`; `Device.groups` holds group ids (names are still accepted for old data) |
+| `GET /api/v1/system/info` | `{version, hostname, platform, arch, go_version, started_at, uptime (Go duration), uptime_seconds, timezone}`. Health prefers `uptime_seconds` |
+| `GET /api/v1/health` | `{status: ok\|degraded\|down, components: Health[]}` (a bare `Health` is still accepted) |
+| Display timezone | `system/info.timezone`, overridable in Preferences |
+| DTR/RTS state | `Session.lines {dtr, rts}` seeds the toggles (hello and session refresh); `lines_changed` events still update them; `?` while absent |
+| Broadcast id | `{"t":"in","d":…,"bid":…}`; one `bid` per fan-out, the same on every target session; local input has none |
+| Pagination | `?cursor=` / `next_cursor` |
+| Config-lock acquire | `POST … {ttl?}`; heartbeat via WS ping or `PUT config-lock` |
+| Workspaces | `GET/PUT/DELETE /api/v1/workspaces[/{id}]`, ids `[A-Za-z0-9._:-]{1,128}` (client-chosen) |
+| SPA fallback | served by `csd-app` for `/popout/*` |
+| Log download | `GET /sessions/{id}/log?…&client=web&client_id=<id>` (downloads cannot set headers) |
+| Bookmarks | `GET /sessions/{id}/bookmarks` → `Page<Bookmark>` |
+
+Remaining notes:
+
+1. **Event severity filter.** `internal/app/events/http.go` names it `min_severity` (not
+   `severity_min`); `EventQuery` uses the server name.
+2. **Feature areas** (Macros/Workflows incl. the graphical workflow editor, Network tools, Files
+   + editor + diff, Approvals/ops, Policy) live in `src/features/*` and own their API calls.

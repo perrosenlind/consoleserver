@@ -219,9 +219,9 @@ describe('ApiClient', () => {
 
   it('builds log and stream URLs', () => {
     const c = new ApiClient({ clientId: 'web-x' });
-    expect(c.logUrl('s1')).toBe('/api/v1/sessions/s1/log?format=text');
+    expect(c.logUrl('s1')).toBe('/api/v1/sessions/s1/log?format=text&client=web&client_id=web-x');
     expect(c.logUrl('s1', { from: '2026-01-01T00:00:00Z', format: 'raw' })).toBe(
-      '/api/v1/sessions/s1/log?format=raw&from=2026-01-01T00%3A00%3A00Z',
+      '/api/v1/sessions/s1/log?format=raw&from=2026-01-01T00%3A00%3A00Z&client=web&client_id=web-x',
     );
     expect(c.streamUrl('s1', {}, { protocol: 'https:', host: 'csd.example' })).toBe(
       'wss://csd.example/api/v1/sessions/s1/stream?client_id=web-x',

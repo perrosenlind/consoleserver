@@ -157,12 +157,15 @@ export class TerminalStream {
     this.connect();
   }
 
-  /** Send TX bytes. Returns false if not connected (input is dropped, never queued). */
-  send(data: Uint8Array | string): boolean {
+  /**
+   * Send TX bytes. Returns false if not connected (input is dropped, never queued).
+   * `bid` tags the input as part of one broadcast (same id on every session).
+   */
+  send(data: Uint8Array | string, bid?: string): boolean {
     if (!this.connected) return false;
     const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
     if (bytes.length === 0) return true;
-    return this.sendMsg({ t: 'in', d: bytesToB64(bytes) });
+    return this.sendMsg(bid ? { t: 'in', d: bytesToB64(bytes), bid } : { t: 'in', d: bytesToB64(bytes) });
   }
 
   resize(cols: number, rows: number): void {
