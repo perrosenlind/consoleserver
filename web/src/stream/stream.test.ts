@@ -450,7 +450,7 @@ describe('TerminalStream error frames', () => {
     last().rx(6);
     last().msg({ t: 'error', error: { code: 'risk_blocked', message: 'blocked', details: { rule_id: 'r1' } } });
     last().msg({ t: 'error', error: { code: 'tx_denied' } }); // message missing -> ''
-    last().msg({ t: 'error', error: { code: 'invalid', message: 'x', details: ['nope'] } }); // array details dropped
+    last().msg({ t: 'error', error: { code: 'invalid_argument', message: 'x', details: ['nope'] } }); // array details dropped
     last().msg({ t: 'error' });
     last().msg({ t: 'error', error: 'str' });
     last().msg({ t: 'error', error: { code: 7 } });
@@ -458,7 +458,7 @@ describe('TerminalStream error frames', () => {
     expect(errors).toEqual([
       { code: 'risk_blocked', message: 'blocked', details: { rule_id: 'r1' } },
       { code: 'tx_denied', message: '' },
-      { code: 'invalid', message: 'x' },
+      { code: 'invalid_argument', message: 'x' },
     ]);
     expect(s.seq).toBe(6);
     last().rx(7);

@@ -266,8 +266,10 @@ vendor, else the app's persisted passive identification (settings key `inventory
 JSON `{"vendor": ...}`), normalized to a vendor profile id (id, name or alias; unknown names count as
 unknown). While the vendor is unknown, the vendor-scoped `approval`/`confirm`/`block` rules of **all**
 vendors apply (never their `allow` rules or vendor-scoped pre-authorizations), so destructive-command
-protection does not depend on identification. The broker caches targets per session (30 s; 5 s while the
-vendor is unknown) and drops the cache on every policy reload.
+protection does not depend on identification. SSH/Telnet sessions (target = profile) are vendor-unknown by
+design; local shell sessions use vendor `linux` (no union, global rules only). The broker caches targets
+per session (30 s; 5 s while the vendor is unknown) and drops the cache on every policy reload. Broker
+events older than 2 min when imported are stored without live fan-out (no stale notifications).
 
 Interactive refusal details (WS `{"t":"error"}` / HTTP error envelope): `risk_blocked` and
 `approval_required` carry `details` `{rule_id, rule_name, scope, consequence?, critical?, command (redacted),

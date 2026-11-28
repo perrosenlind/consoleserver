@@ -62,6 +62,9 @@ const (
 	unknownTargetTTL = 5 * time.Second
 )
 
+// LocalShellVendor is the risk target vendor of local shell sessions.
+const LocalShellVendor = "linux"
+
 // identifiedPrefix is the settings key prefix of the app's persisted passive
 // identification per adapter (internal/app/inventory).
 const identifiedPrefix = "inventory.identified."
@@ -387,7 +390,13 @@ func (p *Policy) resolveTarget(ctx context.Context, id string, kind contracts.Se
 	var t risk.Target
 	switch kind {
 	case contracts.KindSSH, contracts.KindTelnet:
+		// The far end is unknown (could be network gear): the unknown-vendor
+		// union applies.
 		t.Profile = target
+	case contracts.KindShell:
+		// The console server's own Linux shell is known not to be network
+		// gear: no vendor union (global rules still apply).
+		t.Vendor = LocalShellVendor
 	case contracts.KindSerial:
 		if p.cfg.DB != nil && target != "" {
 			var err error

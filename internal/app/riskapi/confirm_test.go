@@ -3,6 +3,7 @@ package riskapi
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/risk"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
@@ -105,6 +106,7 @@ func TestCheckConfirmPhrase(t *testing.T) {
 // Critical approvals (e.g. an in-pane confirm of a factory reset) require
 // the typed phrase on approve; deny never does.
 func TestApproveCriticalNeedsPhrase(t *testing.T) {
+	shortMirrorWait(t, 50*time.Millisecond)
 	e := newEnv(t)
 	ctx := context.Background()
 	st := e.s.Approvals()

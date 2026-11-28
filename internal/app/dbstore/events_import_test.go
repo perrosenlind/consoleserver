@@ -101,3 +101,30 @@ func TestRunImportStopsOnCancel(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// A backlog of old broker events (first import after an upgrade) is stored
+// but not fanned out, so notification routes do not fire for stale events.
+func TestImportForeignOldEventsNotFannedOut(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newEventStore(t)
+	bs := brokerstore.NewDB(s.d)
+	if err := bs.AppendEvent(ctx, contracts.Event{TS: t0.Add(-time.Hour), Category: "risk", Type: "risk.blocked"}); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := s.Subscribe(events.Filter{}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	if n, err := s.ImportForeign(ctx, 0); err != nil || n != 1 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if p, _ := s.Query(ctx, events.Query{Categories: []string{"risk"}}); len(p.Items) != 1 {
+		t.Fatal("old event not stored")
+	}
+	select {
+	case ev := <-sub.C():
+		t.Fatalf("stale event fanned out: %+v", ev)
+	case <-time.After(50 * time.Millisecond):
+	}
+}

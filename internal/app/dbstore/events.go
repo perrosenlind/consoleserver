@@ -109,6 +109,10 @@ func NewEventStore(ctx context.Context, d *db.DB, o Options) (*EventStore, error
 
 // Publish validates, assigns ID/TS, persists and fans out ev.
 func (s *EventStore) Publish(ctx context.Context, ev contracts.Event) (contracts.Event, error) {
+	return s.publish(ctx, ev, true)
+}
+
+func (s *EventStore) publish(ctx context.Context, ev contracts.Event, fanout bool) (contracts.Event, error) {
 	if ev.Type == "" {
 		return ev, contracts.Errf(contracts.ErrInvalid, "event type required")
 	}
@@ -135,7 +139,9 @@ func (s *EventStore) Publish(ctx context.Context, ev contracts.Event) (contracts
 		return contracts.Event{}, err
 	}
 	s.seq++
-	s.hub.Fanout(ev)
+	if fanout {
+		s.hub.Fanout(ev)
+	}
 	return ev, nil
 }
 
@@ -402,10 +408,16 @@ func (s *EventStore) RunRetention(ctx context.Context, interval time.Duration) {
 // DefaultImportBatch bounds the foreign events moved per ImportForeign call.
 const DefaultImportBatch = 500
 
+// ImportFanoutMaxAge: imported events older than this are stored without
+// live fan-out, so the first import after an upgrade (a backlog of old
+// broker events) does not trigger notifications for stale events.
+var ImportFanoutMaxAge = 2 * time.Minute
+
 // ImportForeign moves events that other processes wrote straight into the
 // events table (the broker: risk, audit and lock events with ULID or
 // "<type>:<session>:<ts>" ids) into this store's id sequence: each is
-// re-published (new ev_ id, original timestamp, live fan-out) and its
+// re-published (new ev_ id, original timestamp, live fan-out unless older
+// than ImportFanoutMaxAge) and its
 // original row deleted. Without this, queries — which only cover ev_ ids —
 // would never return them. At most limit rows (<= 0: DefaultImportBatch)
 // are moved, oldest first. A crash between publish and delete can
@@ -440,7 +452,8 @@ func (s *EventStore) ImportForeign(ctx context.Context, limit int) (int, error) 
 		if ev.Type == "" {
 			ev.Type = "unknown"
 		}
-		if _, err := s.Publish(ctx, ev); err != nil {
+		live := s.now().Sub(ev.TS) < ImportFanoutMaxAge
+		if _, err := s.publish(ctx, ev, live); err != nil {
 			return n, err
 		}
 		if _, err := s.d.ExecContext(ctx, s.d.Rebind("DELETE FROM events WHERE id = ?"), orig); err != nil {

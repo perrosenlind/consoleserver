@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Approval } from '../features/policy/api';
-import { decidedNote, EMPTY_RISK, phraseOk, promptFromApproval, RateLimiter, reduceRiskError, riskInfo, riskRuleHref, scopeText, type RiskState } from './riskNotice';
+import { approvalMatches, decidedNote, EMPTY_RISK, phraseOk, promptFromApproval, RateLimiter, reduceRiskError, riskInfo, riskRuleHref, scopeText, type RiskState } from './riskNotice';
 
 const BLOCK = { rule_id: 'fortinet.factoryreset', rule_name: 'Factory reset', scope: 'vendor:fortinet', consequence: 'Wipes the configuration.', command: 'execute factoryreset full', vendor: 'fortinet', device_id: 'd1', device_name: 'FGT-LAB-A' };
 
@@ -153,5 +153,15 @@ describe('riskRuleHref', () => {
     expect(riskRuleHref('global.erase')).toBe('#/policy/risk/global.erase');
     expect(riskRuleHref('a/b')).toBe('#/policy/risk/a%2Fb');
     expect(riskRuleHref('')).toBe('#/policy/risk');
+  });
+});
+
+describe('approvalMatches', () => {
+  it('matches the id or the mirror of a broker-held approval', () => {
+    const a = { id: 'app1', context: { broker_approval_id: 'apr-b1' } } as unknown as Approval;
+    expect(approvalMatches(a, 'app1')).toBe(true);
+    expect(approvalMatches(a, 'apr-b1')).toBe(true);
+    expect(approvalMatches(a, 'other')).toBe(false);
+    expect(approvalMatches({ id: 'x', context: { broker_approval_id: '' } } as unknown as Approval, '')).toBe(false);
   });
 });

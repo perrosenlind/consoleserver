@@ -14,7 +14,7 @@ import { ApiError, errorText } from '../api/client';
 import { approve as approveRequest, type Approval } from '../features/policy/api';
 import { approvals, isPending, nowTick, subscribeApprovals, upsertApproval } from '../features/policy/approvalsStore';
 import { toast } from '../state/toasts';
-import { CTRL_U, decidedNote, EMPTY_RISK, phraseOk, promptFromApproval, RateLimiter, reduceRiskError, type RiskState } from './riskNotice';
+import { approvalMatches, CTRL_U, decidedNote, EMPTY_RISK, phraseOk, promptFromApproval, RateLimiter, reduceRiskError, type RiskState } from './riskNotice';
 import type { GapInfo, StreamHandlers, StreamStatus, TerminalStream } from '../stream/stream';
 import { textToBytes } from '../util/base64';
 import { LineTimestamps } from './timestamps';
@@ -476,7 +476,7 @@ export class TermController {
   onWsError(err: ErrorBody): void {
     if (this.disposed) return;
     const now = Date.now();
-    const r = reduceRiskError(this.risk.peek(), err, now, (id) => approvals.peek().find((a) => a.id === id));
+    const r = reduceRiskError(this.risk.peek(), err, now, (id) => approvals.peek().find((a) => approvalMatches(a, id)));
     this.risk.value = r.state;
     if (r.toast && (!r.toast.key || this.errLimiter.allow(r.toast.key, now))) toast(r.toast.text, r.toast.kind);
     if (r.opened) this.watchApproval(r.opened);
@@ -495,7 +495,7 @@ export class TermController {
     this.riskWatch = w;
     w.stop = effect(() => {
       const now = nowTick.value;
-      const a = approvals.value.find((x) => x.id === id);
+      const a = approvals.value.find((x) => approvalMatches(x, id));
       if (a) this.onApprovalUpdate(a, now);
     });
     // Closed during the first run (already decided): drop the effect too.
@@ -512,13 +512,13 @@ export class TermController {
   /** Visible for tests: the prompt's approval changed in the queue. */
   onApprovalUpdate(a: Approval, now = Date.now()): void {
     const p = this.risk.peek().prompt;
-    if (this.disposed || !p || p.approvalId !== a.id) return;
+    if (this.disposed || !p || !approvalMatches(a, p.approvalId)) return;
     if (isPending(a, now)) {
       if (p.partial) this.risk.value = { ...this.risk.peek(), prompt: promptFromApproval(a, p) };
       return;
     }
     this.closePrompt();
-    if (this.deciding === a.id) return; // our own Approve/Cancel; no "elsewhere" note
+    if (this.deciding === p.approvalId) return; // our own Approve/Cancel; no "elsewhere" note
     const note = decidedNote(a, now);
     if (note) this.flash({ kind: a.state === 'approved' ? 'info' : 'warning', text: note }, 8000);
   }
@@ -538,7 +538,7 @@ export class TermController {
       if (res && typeof res === 'object' && 'id' in res) upsertApproval(res);
       else {
         // No body: only update an entry the queue already has (never insert a partial approval).
-        const cur = approvals.peek().find((x) => x.id === p.approvalId);
+        const cur = approvals.peek().find((x) => approvalMatches(x, p.approvalId));
         if (cur) upsertApproval({ ...cur, state: 'approved' });
       }
       return null;

@@ -92,6 +92,15 @@ export function scopeText(scope: string, vendor?: string): string {
   return scope.replace(':', ' ');
 }
 
+/**
+ * True when queue entry `a` is approval `id`: either the same id, or the
+ * app-side mirror of the broker-held approval `id` (context.broker_approval_id;
+ * the WS refusal carries the broker's id).
+ */
+export function approvalMatches(a: Approval, id: string): boolean {
+  return a.id === id || (a.context?.['broker_approval_id'] === id && id !== '');
+}
+
 /** Builds a prompt from an approval in the queue (context carries mode/phrase/consequence). */
 export function promptFromApproval(a: Approval, base?: Partial<RiskPrompt>): RiskPrompt {
   const c = a.context ?? {};

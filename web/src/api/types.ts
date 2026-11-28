@@ -41,7 +41,6 @@ export type ErrorCode =
   | 'conflict'
   | 'locked'
   | 'tx_denied'
-  | 'invalid'
   | 'risk_blocked'
   | 'approval_required'
   | 'resource_limit'

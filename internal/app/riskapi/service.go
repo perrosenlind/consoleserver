@@ -1099,11 +1099,12 @@ func (s *Service) DecideWith(ctx context.Context, id string, approve bool, p con
 	if len(comment) > 4096 {
 		return contracts.Approval{}, "", restInvalid("comment", "too long")
 	}
+	cur, err := s.resolveApproval(ctx, id)
+	if err != nil {
+		return cur, "", err
+	}
+	id = cur.ID
 	if approve {
-		cur, err := s.store.Get(ctx, id)
-		if err != nil {
-			return cur, "", err
-		}
 		if err := CheckConfirmPhrase(cur, o.Confirm); err != nil {
 			return contracts.Approval{}, "", err
 		}
@@ -1113,10 +1114,7 @@ func (s *Service) DecideWith(ctx context.Context, id string, approve bool, p con
 		st = contracts.ApprovalApproved
 	}
 	by := DecidedBy(p)
-	var (
-		a   contracts.Approval
-		err error
-	)
+	var a contracts.Approval
 	store := s.store
 	if ps, ok := store.(*publishingStore); ok {
 		store = ps.Store
@@ -1139,6 +1137,52 @@ func (s *Service) DecideWith(ctx context.Context, id string, approve bool, p con
 		}
 	}
 	return a, warn, nil
+}
+
+// CtxBrokerApproval is the approval Context key linking an app approval to
+// the broker-held approval it mirrors (set by the app's broker mirror).
+const CtxBrokerApproval = "broker_approval_id"
+
+// Mirror lookup bounds: an interactive client gets the broker's approval id
+// in the refusal, and the app-side mirror may appear up to one mirror poll
+// later.
+var (
+	mirrorWait = 5 * time.Second
+	mirrorPoll = 100 * time.Millisecond
+)
+
+// resolveApproval returns the app approval id refers to: the approval
+// itself, or the mirror of the broker-held approval id (waiting up to
+// mirrorWait for the mirror to appear).
+func (s *Service) resolveApproval(ctx context.Context, id string) (contracts.Approval, error) {
+	a, err := s.store.Get(ctx, id)
+	if err == nil || !isNotFound(err) {
+		return a, err
+	}
+	deadline := time.Now().Add(mirrorWait)
+	for {
+		as, lerr := s.store.List(ctx, risk.ListFilter{})
+		if lerr == nil {
+			for _, m := range as {
+				if bid, _ := m.Context[CtxBrokerApproval].(string); bid == id {
+					return m, nil
+				}
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return a, err
+		}
+		select {
+		case <-ctx.Done():
+			return a, err
+		case <-time.After(mirrorPoll):
+		}
+	}
+}
+
+func isNotFound(err error) bool {
+	ce, ok := err.(*contracts.Error)
+	return ok && ce.Code == contracts.ErrNotFound
 }
 
 // ListApprovals filters approvals (creation order; GET /approvals serves them newest first unless ?order=asc).

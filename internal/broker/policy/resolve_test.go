@@ -192,6 +192,23 @@ func TestResolveCacheTTLAndUnknownNames(t *testing.T) {
 	}
 }
 
+// The local Linux shell is not network gear: vendor rules (e.g. extreme
+// "rm <file>") must not prompt there; SSH sessions keep the union.
+func TestLocalShellAndSSHTargets(t *testing.T) {
+	f := newBare(t)
+	if tg, _ := f.p.resolveTarget(ctxb, "sh1", contracts.KindShell, ""); tg.Vendor != LocalShellVendor {
+		t.Fatal(tg)
+	}
+	sh := session.SessionInfo{ID: "sh1", Kind: contracts.KindShell, TXMode: contracts.TXShared}
+	if d := typeLine(t, f.p, sh, "rm notes.txt\r"); d.Action != session.Allow {
+		t.Fatalf("local shell rm: %+v", d)
+	}
+	ssh := session.SessionInfo{ID: "ssh1", Kind: contracts.KindSSH, Target: "01PROFILE", TXMode: contracts.TXShared}
+	if d := typeLine(t, f.p, ssh, "execute factoryreset\r"); d.Action != session.NeedsApproval {
+		t.Fatalf("ssh unknown vendor: %+v", d)
+	}
+}
+
 func TestResolveIdentificationDecodeError(t *testing.T) {
 	f := newBare(t)
 	if err := f.d.Settings().Set(ctxb, identifiedPrefix+f.aid, "not-an-object"); err != nil {
