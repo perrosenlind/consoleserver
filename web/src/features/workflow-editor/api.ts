@@ -58,7 +58,11 @@ export function problemsOf(err: unknown): string[] | null {
   if (!(err instanceof ApiError)) return null;
   const p = err.details?.['problems'];
   if (Array.isArray(p)) return p.map(String);
-  if (err.code === 'invalid_argument') return [err.message];
+  if (err.code === 'invalid_argument') {
+    // Go ValidationError.Error(): "invalid workflow: a; b"
+    const m = /^invalid (?:workflow|macro|schedule): (.*)$/s.exec(err.message);
+    return m ? m[1]!.split('; ') : [err.message];
+  }
   return null;
 }
 
