@@ -41,6 +41,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/app/mcptools"
 	"github.com/perrosenlind/consoleserver/internal/app/netapi"
 	"github.com/perrosenlind/consoleserver/internal/app/notify"
+	"github.com/perrosenlind/consoleserver/internal/app/opsapi"
 	"github.com/perrosenlind/consoleserver/internal/app/plugin"
 	"github.com/perrosenlind/consoleserver/internal/app/restx"
 
@@ -109,8 +110,9 @@ type App struct {
 	// Services exposes the built services (tests, csdctl-in-process).
 	Services *Services
 
-	log      *slog.Logger
-	runners  []func(ctx context.Context)
+	log       *slog.Logger
+	listeners *liveListeners
+	runners   []func(ctx context.Context)
 	closers  []func(ctx context.Context) error
 	wg       sync.WaitGroup
 	startMu  sync.Mutex
@@ -255,7 +257,8 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	a.onClose(func(ctx context.Context) error { s.Servers.Close(ctx); return nil })
 
 	// ---- storage + retention ---------------------------------------------
-	scfg := storage.Config{Events: storage.EventSinkFunc(func(e contracts.Event) { sink.Emit(e) })}
+	scfg := storage.Config{Events: storage.EventSinkFunc(func(e contracts.Event) { sink.Emit(e) }),
+		Persist: s.Stores.Storage, Authz: o.Authz}
 	if err := s.Stores.Storage.LoadInto(ctx, &scfg); err != nil {
 		log.Warn("storage config", "err", err)
 	}
@@ -403,7 +406,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	if o.Agent != nil {
 		hopts.USB = o.Agent
 		hopts.AgentEvents = o.Agent
-		// TODO: hopts.Agent = health.AgentHealthFunc(agent /health/system) once agentclient has it.
+		hopts.Agent = health.AgentHealthFunc(o.Agent.HealthSystem)
 	}
 	if s.Health, err = health.New(hopts); err != nil {
 		return nil, fmt.Errorf("health: %w", err)
@@ -435,6 +438,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	}
 	if s.Diag, err = diag.New(diag.Config{Redactor: red, ProductVersion: o.Version, Providers: diag.Providers{
 		Console: consoleLogs{o.Broker}, Events: diagEvents{s.Events}, Bookmarks: bookmarkSource{s.Stores.Bookmarks},
+		PCAP: filesPcaps{s.Files},
 	}}); err != nil {
 		return nil, fmt.Errorf("diag: %w", err)
 	}
@@ -444,9 +448,23 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		return nil, fmt.Errorf("admin api: %w", err)
 	}
 
+	odeps := opsapi.Deps{Backup: s.Backup, BackupRegistry: reg, TempDir: sub("run", "tmp"), Diag: s.Diag,
+		BundleDir: filepath.Join(c.FilesDir(), "bundles"), Pcaps: filesPcaps{s.Files}, Authz: o.Authz, Logger: log}
+	if o.Agent != nil {
+		odeps.System = o.Agent
+	}
+	if err := os.MkdirAll(odeps.TempDir, 0o700); err != nil {
+		return nil, err
+	}
+	ops, err := opsapi.New(odeps)
+	if err != nil {
+		return nil, fmt.Errorf("ops api: %w", err)
+	}
+
 	// ---- settings ---------------------------------------------------------
+	a.listeners = &liveListeners{added: map[string]bool{}, base: map[string]bool{}, log: log}
 	sdeps := settingsapi.Deps{DB: o.DB, Authz: o.Authz, Adapters: s.Stores.Adapters, TLSDir: sub("app", "tls"),
-		DefaultTimezone: c.Timezone, Logger: log}
+		DefaultTimezone: c.Timezone, Logger: log, Listeners: a.listeners}
 	if s.Vault != nil {
 		sdeps.Secrets = vaultPutter{s.Vault}
 	}
@@ -479,7 +497,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	routes := []restx.Routes{
 		&events.API{Store: s.Events}, s.Triggers, s.Notify, s.Scripts, s.Timeline, s.Files,
 		diff.NewHandler(s.Files), &transfer.Handler{Jobs: s.Transfers, Services: s.Servers}, s.Storage, s.Config,
-		s.Plugins, admin, s.Risk, s.Vendor, s.Flows, s.Network, s.Settings, s.Inventory, s.Health,
+		s.Plugins, admin, s.Risk, s.Vendor, s.Flows, s.Network, s.Settings, s.Inventory, s.Health, ops,
 		// TODO(update agent): mount update.Register(mux) once internal/app/update lands on main.
 	}
 	a.API = api.New(api.Deps{Broker: o.Broker, Logs: o.Broker, Agent: apiAgent,

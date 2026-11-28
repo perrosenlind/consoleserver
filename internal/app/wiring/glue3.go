@@ -4,8 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"path"
+	"strings"
 
 	"github.com/perrosenlind/consoleserver/internal/app/api"
+	"github.com/perrosenlind/consoleserver/internal/app/files"
+	"github.com/perrosenlind/consoleserver/internal/app/opsapi"
 	"github.com/perrosenlind/consoleserver/internal/app/mcp"
 	"github.com/perrosenlind/consoleserver/internal/app/plugin"
 	"github.com/perrosenlind/consoleserver/internal/app/risk"
@@ -163,4 +168,43 @@ func (p pluginTools) Tools() []mcp.Tool {
 			},
 		},
 	}
+}
+
+// filesPcaps lists and opens captures stored under files pcap/ (for
+// diagnostics bundles). Ids are file names relative to pcap/.
+type filesPcaps struct{ m *files.Manager }
+
+func (f filesPcaps) ListPcaps(ctx context.Context) ([]opsapi.PcapInfo, error) {
+	var out []opsapi.PcapInfo
+	cursor := ""
+	for range 10 { // ≤ 10 pages
+		p, err := f.m.List(ctx, "pcap", cursor, 500)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range p.Items {
+			if !e.Dir {
+				out = append(out, opsapi.PcapInfo{ID: e.Name, Name: e.Name, Size: e.Size})
+			}
+		}
+		if p.NextCursor == "" || len(out) >= opsapi.MaxPcaps {
+			break
+		}
+		cursor = p.NextCursor
+	}
+	if len(out) > opsapi.MaxPcaps {
+		out = out[:opsapi.MaxPcaps]
+	}
+	return out, nil
+}
+
+func (f filesPcaps) OpenPCAP(ctx context.Context, id string) (io.ReadCloser, error) {
+	if id == "" || strings.ContainsAny(id, "/\\") || path.Clean(id) != id {
+		return nil, contracts.Errf(contracts.ErrInvalid, "bad capture id")
+	}
+	fh, _, err := f.m.Open(ctx, "pcap/"+id)
+	if err != nil {
+		return nil, err
+	}
+	return fh, nil
 }

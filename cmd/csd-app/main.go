@@ -90,11 +90,9 @@ func listeners(ctx context.Context, o *options, c *config.Config, d *db.DB, log 
 			l.AllowAny = o.allowWildcard
 			ls = append(ls, l)
 		}
-	} else if d != nil {
-		if st, ok := wiring.StoredListeners(ctx, d, "", "", log); ok {
-			ls = st
-		}
 	}
+	// Listeners saved through the settings API are bound on top of these
+	// after start (wiring.App.AttachServer); csd.yaml listeners always stay.
 	if ls == nil {
 		var err error
 		if ls, err = wiring.MapListeners(c.App.Listeners); err != nil {
@@ -117,6 +115,12 @@ func healthcheck(ctx context.Context, ls []server.Listener, stdout io.Writer) er
 		return errors.New("no listeners configured")
 	}
 	l := ls[0]
+	for _, c := range ls { // /api/v1 is not served on mcp-only listeners
+		if c.Service != server.ServiceMCP {
+			l = c
+			break
+		}
+	}
 	host, port, err := net.SplitHostPort(l.Address)
 	if err != nil {
 		return err
@@ -239,8 +243,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var srvRef *server.Server
 	srv, err := server.New(server.Config{Listeners: ls, StateDir: c.StateDir, Logger: log,
 		OnStarted: func() {
+			go app.AttachServer(ctx, srvRef, ls)
 			if err := obs.Notify(obs.NotifyReady); err != nil {
 				log.Warn("sd_notify READY", "err", err)
 			}
@@ -251,6 +257,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	srvRef = srv
 	bg, cancelBG := context.WithCancel(ctx)
 	defer cancelBG()
 	app.Start(bg)
