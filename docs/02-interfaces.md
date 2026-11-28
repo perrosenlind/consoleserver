@@ -4,19 +4,65 @@ These are binding for all components. Types referenced are in `internal/contract
 
 ## 1. Filesystem layout (native install)
 
-| Path | Purpose | Owner |
-|---|---|---|
-| `/etc/csd/csd.yaml` | Main config (all components read their section) | root:csd 0640 |
-| `/var/lib/csd/` | State root (`CSD_STATE_DIR` overrides) | csd |
-| `/var/lib/csd/db/csd.db` | SQLite database | csd |
-| `/var/lib/csd/pki/ca/` | Internal CA (key 0600) | root |
-| `/var/lib/csd/pki/<component>/` | `cert.pem`, `key.pem`, `ca.pem` per component | component user |
-| `/var/lib/csd/logs/` | Session logs (`<adapter-id>/<YYYY-MM-DD>/<session-id>.csl`+`.idx`) | csd |
-| `/var/lib/csd/files/` | File manager root (firmware/, configs/, pcap/, exports/, scripts/, bundles/, misc/) | csd |
-| `/var/lib/csd/vault/` | Secrets vault | csd 0700 |
-| `/run/csd/` | Runtime sockets/pids | — |
+Source of truth: `installer/install.sh` (`ensure_dirs`, `ensure_pki`, `install_version_dir`) and
+[`deploy/README.md`](../deploy/README.md). The state root is **root-owned** so that the unprivileged `csd`
+user cannot replace the root-trusted `pki/` tree.
 
-Container profile: same paths mounted as volumes.
+| Path | Purpose | Owner / mode |
+|---|---|---|
+| `/etc/csd/` | Config directory | root:csd 0750 |
+| `/etc/csd/csd.yaml` | Main config (all components read their section). Created once, never overwritten | root:csd 0640 |
+| `/etc/csd/trusted-keys/` | Update-bundle signing keys: `*.pub` (minisign) and `revoked` (doc 13 §3.1). Not created by the installer; the operator installs the keys | root:root 0755, files 0644 |
+| `/etc/csd/escalate.env` | Optional watchdog tunables (doc 13 §6) | root |
+| `/usr/lib/csd/<version>/` | Immutable release: `bin/`, `libexec/` (`install.sh`, `csd-escalate.sh`), `systemd/`, `VERSION`, `MANIFEST` | root:root 0755 |
+| `/usr/lib/csd/current`, `previous` | Symlinks to the active and the rollback release | root |
+| `/usr/lib/csd/recovery/` | Last known-good `csd-recovery` and `csd-escalate.sh` (+ `VERSION`), promoted only after a healthy upgrade | root:root 0755 |
+| `/usr/local/bin/{csd-agent,csd-broker,csd-app,csd-recovery,csdctl}`, `/usr/local/sbin/{csd-install,csd-escalate}` | Symlinks into `current` / `recovery` | root |
+| `/var/lib/csd/` | State root (`CSD_STATE_DIR` overrides) | root:csd 0750 |
+| `/var/lib/csd/db/` | `csd.db` (SQLite, with `-wal`/`-shm`) and the broker's SSH `known_hosts` | csd:csd 0750 |
+| `/var/lib/csd/logs/` | Session logs `<log-key>/<YYYY-MM-DD>/<session-id>.csl` + `.idx` (doc 12 §4) | csd:csd 0750 |
+| `/var/lib/csd/files/` | File manager root: `firmware/ configs/ pcap/ exports/ scripts/ bundles/ misc/` (each 0750) | csd:csd 0750 |
+| `/var/lib/csd/vault/` | Secrets vault (`master.key`, `keyring.json`, `records/`) | csd:csd 0700 |
+| `/var/lib/csd/updates/` | Update service state: uploads, tmp, images, backups, `jobs.json` (`internal/app/update`) | csd:csd 0750 |
+| `/var/lib/csd/vendor-profiles/` | Vendor profile releases `releases/<v>/` and the `current` symlink | csd:csd 0750 |
+| `/var/lib/csd/acme/` | ACME account key and certificate (`internal/app/acme`) | csd:csd 0700 |
+| `/var/lib/csd/pki/` | PKI root | root:csd 0750 |
+| `/var/lib/csd/pki/ca/` | Internal CA (keys 0600, CRL) | root:root 0700 |
+| `/var/lib/csd/pki/agent/`, `pki/recovery/` | `cert.pem`, `key.pem`, `ca.pem` | root:root 0700 |
+| `/var/lib/csd/pki/broker/`, `pki/app/` | `cert.pem`, `key.pem` (0600), `ca.pem` | csd:csd 0700 |
+| `/var/lib/csd/watchdog/` | Escalation state: `history.jsonl`, `reboots`, `reboot-streak`, `recovery-mode`, `recovery.env`, `maintenance` (doc 13 §6) | root:root 0755 |
+| `/var/lib/csd/backups/` | Installer backups `pre-upgrade-*`, `pre-rollback-*`, `pre-restore-*` (`.tar.gz`) and `last-upgrade` | root:root 0700 |
+| `/var/lib/csd/installer/` | Installer records (`masked-units`) | root:root 0755 |
+| `/var/lib/csd/recovery/` | Recovery UI `audit.log` and `tls/` (created by `csd-recovery` on first use) | root (created at runtime) |
+| `/var/lib/csd-shell/` | Home of local shell sessions | csd-shell:csd-shell 0750 |
+| `/run/csd/agent/`, `/run/csd/broker/`, `/run/csd/app/` | `RuntimeDirectory=` of each unit (tmpfs). The agent keeps `dnsmasq/`, `hostapd/` and `mnt/` (SMB credential files) below `/run/csd/agent` | root / csd, 0750 |
+
+Directories created at runtime by the agent (root, under `/var/lib/csd`; not by the installer):
+
+| Path | Content |
+|---|---|
+| `netsvc/` | `services.json` (persistent network service specs), `iface-pending.json` (unconfirmed management change), `nat-state.json` |
+| `dnsmasq/` | DHCP lease files `<id>.leases` |
+| `files/pcap/` | One-shot captures `<id>.pcap` (the `files/pcap` directory is csd-owned, the files are written by the agent) |
+| `pcap-ring/<id>/` | Pre-trigger ring files |
+| `system/` | `jobs.json`, `mounts.json`, `update-state.json` |
+| `updates/staged/<version>/` | Verified-by-hash copy of the release to install (root 0700, one kept) |
+| `mnt/<target-id>/` | Mount points of storage targets (marker `.csd-target`) |
+| `run/last-reboot.json` | Reason of the last manual reboot |
+
+Also written at runtime by the app: `/var/lib/csd/app/tls/` (self-signed HTTPS certificate, see Known gaps).
+
+Container profile: the same paths are bind-mounted (`/etc/csd` read-only, `/var/lib/csd` read-write), see
+[`14-deployment.md`](14-deployment.md) §3.
+
+**Known gaps.**
+- The installer creates none of the agent runtime directories above. The agent creates them on demand
+  (`mnt/<id>`, `updates/staged`, `run/`, `netsvc/`, ...).
+- `/var/lib/csd/app/tls/` is created by `csd-app` (user `csd`), but the state root is `root:csd 0750`, so `csd`
+  cannot create `app/` on a fresh install. The installer should create it as `csd:csd 0700`.
+- `/etc/csd/trusted-keys/` is not created or populated by the installer, so every update bundle is rejected until the
+  operator installs a public key.
+- There is no `plugins/`, `syslog/`, `pcap/` (rings use `pcap-ring/`), `spool/` or `clock.last` in the implemented layout.
 
 ## 2. Config file (`csd.yaml`)
 
