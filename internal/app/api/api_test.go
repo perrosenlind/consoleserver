@@ -356,7 +356,14 @@ func TestSessionLifecycle(t *testing.T) {
 	} {
 		e.expect(e.do("POST", "/api/v1/sessions", body), 400, "invalid_argument")
 	}
+	e.fb.Fail = func(m string) error {
+		if m == "OpenSession" {
+			return contracts.Errf(contracts.ErrNotFound, "adapter not found")
+		}
+		return nil
+	}
 	e.expect(e.do("POST", "/api/v1/sessions", map[string]any{"kind": "serial", "target": "nope"}), 404, "not_found")
+	e.fb.Fail = nil
 	e.expect(e.do("POST", "/api/v1/sessions", map[string]any{"kind": "ssh", "target": "profile-1"}), 201, "")
 
 	r = e.do("GET", "/api/v1/sessions?limit=1", nil)

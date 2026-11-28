@@ -224,11 +224,7 @@ func (c *core) openSession(ctx context.Context, call Call) (*Result, error) {
 	if a.Target == "" || len(a.Target) > 256 || utf8.RuneCountInString(a.Title) > 128 {
 		return nil, InvalidParams("target is required (max 256 chars); title max 128 chars")
 	}
-	if a.Kind == contracts.KindSerial {
-		if _, err := c.d.Adapters.GetAdapter(ctx, a.Target); err != nil {
-			return nil, err
-		}
-	}
+	// Target validity (adapter exists/present) is decided by the broker.
 	s, err := c.d.Broker.OpenSession(ctx, contracts.OpenSessionRequest{Kind: a.Kind, Target: a.Target, Title: a.Title, Principal: call.Principal})
 	if err != nil {
 		return nil, err
@@ -375,8 +371,14 @@ func (c *core) sendAndExpect(ctx context.Context, call Call) (*Result, error) {
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// Attach before sending so the reply cannot be missed.
-	sub, err := c.d.Broker.Attach(ctx, a.SessionID, call.Principal, 0, false)
+	// Attach from the current head before sending so the reply cannot be
+	// missed even if the broker registers the subscriber after the stream
+	// handshake (the ring replays anything after head).
+	sess, err := c.d.Broker.GetSession(ctx, a.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	sub, err := c.d.Broker.Attach(ctx, a.SessionID, call.Principal, sess.HeadSeq, false)
 	if err != nil {
 		return nil, err
 	}

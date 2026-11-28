@@ -87,12 +87,8 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, e)
 		return
 	}
-	if b.Kind == contracts.KindSerial {
-		if _, err := a.d.Adapters.GetAdapter(r.Context(), b.Target); err != nil {
-			WriteError(w, err)
-			return
-		}
-	}
+	// Target validity (adapter exists/present) is decided by the broker,
+	// which owns adapter presence.
 	s, err := a.d.Broker.OpenSession(r.Context(), contracts.OpenSessionRequest{
 		Kind: b.Kind, Target: b.Target, Title: b.Title, Cols: b.Cols, Rows: b.Rows, Principal: p,
 	})

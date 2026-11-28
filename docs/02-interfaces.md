@@ -161,6 +161,8 @@ Web UI WebSocket protocol (`/api/v1/sessions/{id}/stream`), JSON text messages:
   first message is `{"t":"hello","session":Session,"head_seq":N}`. Errors for a client message (e.g.
   `tx_denied`, invalid input) arrive as `{"t":"error","error":contracts.Error}` without closing the socket.
   A slow browser loses frames, reported as one `ev` of type `gap` (message "websocket client too slow").
+  Close codes: 1000 after an `ev` of type `closed` (session closed); 1013 (try again later) when the
+  stream ended otherwise (e.g. broker restart) — reconnect with `from_seq` = last seen seq.
 - client→server: `{"t":"in","d":"<base64>"}`, `{"t":"resize","cols":N,"rows":N}`,
   `{"t":"ping"}` (server replies `{"t":"pong"}`; also keeps config-lock heartbeats alive for this client).
 - Browsers cannot set headers on the upgrade, so the stream principal has source `WEB` and its client id

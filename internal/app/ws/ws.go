@@ -190,8 +190,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		err := br.writeLoop(ctx, write)
 		switch {
-		case err == nil && br.closed.Load():
+		case err == nil && br.closed.Load() && br.sawClosed.Load():
 			_ = conn.Close(websocket.StatusNormalClosure, "session closed")
+		case err == nil && br.closed.Load():
+			// Stream ended without a "closed" event (e.g. broker restart):
+			// tell the client to reconnect with from_seq.
+			_ = conn.Close(websocket.StatusTryAgainLater, "stream interrupted; reconnect")
 		case err != nil && ctx.Err() == nil:
 			h.log.Debug("ws write ended", "session", id, "client", p.ClientID, "err", err)
 		}
@@ -213,15 +217,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // bridge is one browser attachment.
 type bridge struct {
-	h        *Handler
-	id       string
-	p        contracts.Principal
-	sub      contracts.Subscription
-	out      chan []byte // data messages (bounded)
-	ctl      chan []byte // control replies (pong, error), bounded, may drop
-	dropped  atomic.Uint64
-	lockHint atomic.Int32 // 0 unknown, 1 held, 2 not held
-	closed   atomic.Bool  // broker ended the subscription
+	h         *Handler
+	id        string
+	p         contracts.Principal
+	sub       contracts.Subscription
+	out       chan []byte // data messages (bounded)
+	ctl       chan []byte // control replies (pong, error), bounded, may drop
+	dropped   atomic.Uint64
+	lockHint  atomic.Int32 // 0 unknown, 1 held, 2 not held
+	closed    atomic.Bool  // broker ended the subscription
+	sawClosed atomic.Bool  // an EvClosed frame was seen (session really closed)
 }
 
 const (
@@ -260,8 +265,13 @@ func (br *bridge) pump(ctx context.Context) {
 			br.closed.Store(true)
 			return
 		}
-		if f.Dir == contracts.DirEvent && f.Event != nil && f.Event.Type == contracts.EvLockChanged {
-			br.lockHint.Store(lockUnknown)
+		if f.Dir == contracts.DirEvent && f.Event != nil {
+			switch f.Event.Type {
+			case contracts.EvLockChanged:
+				br.lockHint.Store(lockUnknown)
+			case contracts.EvClosed:
+				br.sawClosed.Store(true)
+			}
 		}
 		if pending > 0 {
 			gap := mustJSON(ServerMsg{T: "ev", Seq: lastSeq, TS: f.TS, Ev: &contracts.SessionEvent{Type: contracts.EvGap, Count: pending, Message: "websocket client too slow"}})

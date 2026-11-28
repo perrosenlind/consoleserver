@@ -509,10 +509,16 @@ func TestToolArgumentValidation(t *testing.T) {
 			t.Errorf("%s %v: %s", b.tool, b.args, o.raw)
 		}
 	}
-	// open serial on unknown adapter -> isError not_found
+	e.fb.Fail = func(m string) error {
+		if m == "OpenSession" {
+			return contracts.Errf(contracts.ErrNotFound, "adapter not found")
+		}
+		return nil
+	}
 	if r, _ := e.tool("open_session", map[string]any{"kind": "serial", "target": "zz"}); r["isError"] != true {
 		t.Fatalf("%v", r)
 	}
+	e.fb.Fail = nil
 	// agent missing / failing
 	if r, _ := e.tool("get_usb_topology", nil); r["isError"] != true {
 		t.Fatalf("%v", r)
