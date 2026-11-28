@@ -38,20 +38,22 @@ func TestCapWriter(t *testing.T) {
 }
 
 func TestExecRunner(t *testing.T) {
-	dir := t.TempDir()
-	ok := filepath.Join(dir, "ok.sh")
-	os.WriteFile(ok, []byte("#!/bin/sh\necho out; echo err >&2\n"), 0o755)
-	slow := filepath.Join(dir, "slow.sh")
-	os.WriteFile(slow, []byte("#!/bin/sh\nexec sleep 5\n"), 0o755)
-	r := ExecRunner{Timeout: 200 * time.Millisecond}
-	out, err := r.Run(context.Background(), ok)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ExecRunner{Timeout: 10 * time.Second}
+	t.Setenv("RECOVERY_TEST_HELPER", "ok")
+	out, err := r.Run(context.Background(), self)
 	if err != nil || !strings.Contains(string(out), "out") || !strings.Contains(string(out), "err") {
 		t.Fatalf("%v %q", err, out)
 	}
-	if _, err := r.Run(context.Background(), slow); err == nil || !strings.Contains(err.Error(), "timed out") {
+	t.Setenv("RECOVERY_TEST_HELPER", "slow")
+	if _, err := (ExecRunner{Timeout: time.Second}).Run(context.Background(), self); err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("err = %v", err)
 	}
-	if !r.LookPath(ok) || r.LookPath(filepath.Join(dir, "none")) {
+	dir := t.TempDir()
+	if !r.LookPath(self) || r.LookPath(filepath.Join(dir, "none")) {
 		t.Fatal("LookPath")
 	}
 	if _, err := (ExecRunner{}).Run(context.Background(), filepath.Join(dir, "none")); err == nil {

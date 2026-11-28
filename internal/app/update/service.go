@@ -56,15 +56,17 @@ type Config struct {
 	Channel   *ChannelConfig     // optional online channel (§77); never contacted automatically
 	FreeSpace func(path string) (uint64, error)
 
-	MaxUploadBytes int64
-	MaxUploads     int
-	HistoryMax     int
-	ReserveBytes   int64 // free space that must remain after an upload/apply
-	GateTimeout    time.Duration
-	GateStable     time.Duration
-	GatePoll       time.Duration
-	Now            func() time.Time
-	Logger         *slog.Logger
+	MaxUploadBytes  int64
+	MaxUploads      int
+	HistoryMax      int
+	ReserveBytes    int64 // free space that must remain after an upload/apply
+	GateTimeout     time.Duration
+	GateStable      time.Duration
+	GatePoll        time.Duration
+	RollbackWait    time.Duration // how long a requested rollback may take before the job is failed (default GateTimeout+60s)
+	DownloadTimeout time.Duration // overall online download deadline (default 30m + 1s per 100 KiB)
+	Now             func() time.Time
+	Logger          *slog.Logger
 }
 
 // Service runs update jobs. Create with New, call Start once.
@@ -126,6 +128,9 @@ func New(cfg Config) (*Service, error) {
 	if cfg.GatePoll <= 0 {
 		cfg.GatePoll = DefaultGatePoll
 	}
+	if cfg.RollbackWait <= 0 {
+		cfg.RollbackWait = cfg.GateTimeout + time.Minute
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -178,13 +183,13 @@ func (s *Service) Start(ctx context.Context) {
 		s.mu.Unlock()
 		s.wg.Go(func() { s.runGate(ctx, j.ID) })
 	case j.State == StateRollingBack && j.Kind == KindApply:
-		if cur != j.ToVersion {
+		if !sameVersion(cur, j.ToVersion) {
 			s.finish(j.ID, StateRolledBack, "rolled back to "+cur, "")
 		} else {
 			s.finish(j.ID, StateFailed, "", "rollback did not take effect: still running "+cur)
 		}
 	case j.Kind == KindRollback:
-		if cur != j.FromVersion {
+		if !sameVersion(cur, j.FromVersion) {
 			s.finish(j.ID, StateSucceeded, "rolled back to "+cur, "")
 		} else {
 			s.finish(j.ID, StateFailed, "", "rollback did not take effect: still running "+cur)
@@ -192,6 +197,15 @@ func (s *Service) Start(ctx context.Context) {
 	default:
 		s.finish(j.ID, StateFailed, "", "interrupted by a restart during step "+j.Step+"; the steps before activation are idempotent, apply again")
 	}
+}
+
+// sameVersion compares release versions semantically, so the link-time "v1.5.0" (git describe)
+// or "1.5.0+abc" (dev build) matches the manifest's "1.5.0".
+func sameVersion(a, b string) bool {
+	if a == b {
+		return true
+	}
+	return bundle.CompareVersions(a, b) == 0 && a != "" && b != ""
 }
 
 // Wait blocks until background jobs have finished (tests, shutdown).
@@ -385,7 +399,7 @@ func (s *Service) plan(m *bundle.Manifest) []TargetResult {
 		switch {
 		case !t.AppliesTo(s.cfg.Arch):
 			r.Status, r.Note = "skipped", "not for "+s.cfg.Arch
-		case t.Kind == bundle.KindCore && r.Version == cur:
+		case t.Kind == bundle.KindCore && sameVersion(r.Version, cur):
 			r.Status, r.Note = "skipped", "already installed"
 		case t.Kind == bundle.KindCore && s.cfg.Installer == nil,
 			t.Kind == bundle.KindPlugins && s.cfg.Plugins == nil,
@@ -617,7 +631,7 @@ func (s *Service) Apply(ctx context.Context, uploadID string, opt ApplyOptions) 
 			core = &tc
 		}
 	}
-	if declaresCore && core == nil && m.Version != cur && s.cfg.Installer != nil {
+	if declaresCore && core == nil && !sameVersion(m.Version, cur) && s.cfg.Installer != nil {
 		return nil, errf(contracts.ErrInvalid, "no core target for %s in this bundle", s.cfg.Arch)
 	}
 	if pending == 0 {
@@ -842,7 +856,7 @@ func (s *Service) runGate(ctx context.Context, id string) {
 	for {
 		now := s.cfg.Now()
 		cur := s.cfg.Version()
-		if cur == j.ToVersion {
+		if sameVersion(cur, j.ToVersion) {
 			herr := error(nil)
 			if s.cfg.Health != nil {
 				hctx, cancel := context.WithTimeout(ctx, s.cfg.GatePoll)
@@ -875,15 +889,17 @@ func (s *Service) runGate(ctx context.Context, id string) {
 }
 
 func (s *Service) gateExpired(ctx context.Context, id string, j *Job, cur string) {
-	switch cur {
-	case j.ToVersion:
+	switch {
+	case sameVersion(cur, j.ToVersion):
 		s.update(id, func(j *Job) { j.State, j.Step = StateRollingBack, "rollback" })
 		s.emit("update.rolled_back", "error", "csd "+j.ToVersion+" failed its health gate; rolling back", map[string]any{"job_id": id})
 		if err := s.cfg.Installer.Rollback(ctx, RollbackRequest{To: j.FromVersion, Reason: "health gate failed"}); err != nil {
 			s.finish(id, StateFailed, "", "health gate failed and rollback request failed: "+err.Error())
+			return
 		}
 		// On success the agent restarts the stack; Start (old version) records rolled_back.
-	case j.FromVersion:
+		s.awaitRestart(ctx, id)
+	case sameVersion(cur, j.FromVersion):
 		s.emit("update.rolled_back", "error", "csd "+j.ToVersion+" did not become healthy; running "+cur, map[string]any{"job_id": id})
 		s.finish(id, StateRolledBack, "activation did not take effect or was rolled back by the agent; running "+cur, "")
 	default:
@@ -938,6 +954,20 @@ func (s *Service) applyRotation(ctx context.Context, id string) {
 	}
 }
 
+// awaitRestart frees the job slot if the restart that completes a rollback never happens.
+func (s *Service) awaitRestart(ctx context.Context, id string) {
+	t := time.NewTimer(s.cfg.RollbackWait)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-t.C:
+	}
+	if j, err := s.Job(id); err == nil && j.State == StateRollingBack {
+		s.finish(id, StateFailed, "", "rollback was requested but the stack was not restarted within "+s.cfg.RollbackWait.String()+"; check csd-agent and the recovery UI")
+	}
+}
+
 // RollbackOptions confirm a manual rollback.
 type RollbackOptions struct {
 	Confirm bool   `json:"confirm"`
@@ -979,6 +1009,7 @@ func (s *Service) Rollback(ctx context.Context, opt RollbackOptions) (*Job, erro
 			j.State, j.Progress, j.Message = StateRollingBack, 50, "rollback requested; the stack restarts"
 		})
 		// Start() of the restarted (old) version completes the job.
+		s.awaitRestart(rctx, j.ID)
 	})
 	return &c, nil
 }

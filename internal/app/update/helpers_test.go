@@ -196,11 +196,12 @@ func newEnv(t *testing.T) *env {
 			e.backups.Add(1)
 			return "/var/lib/csd/backups/x.tar.gz", nil
 		}),
-		Events:      e.events,
-		FreeSpace:   func(string) (uint64, error) { return 1 << 40, nil },
-		GateTimeout: 2 * time.Second,
-		GateStable:  20 * time.Millisecond,
-		GatePoll:    5 * time.Millisecond,
+		Events:       e.events,
+		FreeSpace:    func(string) (uint64, error) { return 1 << 40, nil },
+		GateTimeout:  2 * time.Second,
+		GateStable:   20 * time.Millisecond,
+		GatePoll:     5 * time.Millisecond,
+		RollbackWait: 300 * time.Millisecond,
 	}
 	return e
 }

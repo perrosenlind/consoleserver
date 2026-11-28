@@ -635,3 +635,38 @@ func TestEventsErrorIsLogged(t *testing.T) {
 	e.cfg.Events = nil
 	e.svc().emit("x", "info", "m", nil)
 }
+
+func TestVersionPrefixesAndStuckRollback(t *testing.T) {
+	e := newEnv(t)
+	e.version.Store("v1.0.0")
+	e.inst.onActive = func() { e.version.Store("v1.5.0+abc123") }
+	s := e.svc()
+	s.Start(context.Background())
+	u := upload(t, s, coreBundle(e, "1.5.0"))
+	j, err := s.Apply(context.Background(), u.ID, ApplyOptions{Confirm: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := waitJob(t, s, j.ID, StateSucceeded, StateFailed, StateRolledBack); d.State != StateSucceeded {
+		t.Fatalf("job = %+v", d)
+	}
+	s.Wait()
+	if u2, _ := s.GetUpload(u.ID); u2.Plan[0].Status != "skipped" {
+		t.Fatalf("plan = %+v", u2.Plan)
+	}
+	if !sameVersion("v1.5.0", "1.5.0") || sameVersion("", "") == false || sameVersion("1.5.0", "1.5.1") || sameVersion("dev", "") {
+		t.Fatal("sameVersion")
+	}
+	// A requested rollback whose restart never comes frees the slot.
+	j2, err := s.Rollback(context.Background(), RollbackOptions{Confirm: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := waitJob(t, s, j2.ID, StateFailed); !strings.Contains(d.Error, "not restarted") {
+		t.Fatalf("job = %+v", d)
+	}
+	s.Wait()
+	if s.Status(context.Background()).Busy {
+		t.Fatal("still busy")
+	}
+}

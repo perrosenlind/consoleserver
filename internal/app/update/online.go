@@ -165,8 +165,14 @@ func (s *Service) Download(ctx context.Context) (*Job, error) {
 	}
 	c := *j
 	rctx := s.ctx()
+	timeout := s.cfg.DownloadTimeout
+	if timeout <= 0 {
+		timeout = 30*time.Minute + time.Duration(info.Size/(100<<10))*time.Second
+	}
 	s.wg.Go(func() {
-		u, err := s.download(rctx, info)
+		dctx, cancel := context.WithTimeout(rctx, timeout)
+		defer cancel()
+		u, err := s.download(dctx, info)
 		if err != nil {
 			s.fail(j.ID, "download", err)
 			return

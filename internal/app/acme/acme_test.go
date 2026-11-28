@@ -446,15 +446,16 @@ func TestCheckFailingWhileValid(t *testing.T) {
 }
 
 func TestExecHook(t *testing.T) {
-	dir := t.TempDir()
-	ok := filepath.Join(dir, "ok.sh")
-	os.WriteFile(ok, []byte("#!/bin/sh\nexit 0\n"), 0o755)
-	bad := filepath.Join(dir, "bad.sh")
-	os.WriteFile(bad, []byte("#!/bin/sh\necho "+strings.Repeat("x", 600)+"\nexit 3\n"), 0o755)
-	if err := execHook(context.Background(), ok, "present", "a", "b", "c"); err != nil {
+	self, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := execHook(context.Background(), bad, "present", "a", "b", "c"); err == nil || len(err.Error()) > 700 {
+	t.Setenv("ACME_TEST_HELPER", "ok")
+	if err := execHook(context.Background(), self, "present", "a", "b", "c"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACME_TEST_HELPER", "fail")
+	if err := execHook(context.Background(), self, "present", "a", "b", "c"); err == nil || len(err.Error()) > 700 {
 		t.Fatalf("err = %v", err)
 	}
 }

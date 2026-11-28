@@ -120,7 +120,7 @@ func TestHTTP(t *testing.T) {
 	if c, _ := do(t, mux, "POST", p+"/rollback", strings.NewReader(`{"confirm":true}`), ""); c != 202 {
 		t.Fatal("rollback")
 	}
-	s.Wait()
+	defer s.Wait()
 	if c, out := do(t, mux, "GET", p+"/os-packages", nil, ""); c != 200 || len(out["items"].([]any)) != 1 {
 		t.Fatal("os list")
 	}

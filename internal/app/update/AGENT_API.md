@@ -19,7 +19,9 @@ svc, _ := update.New(update.Config{
     VendorDir: "/var/lib/csd/vendor-profiles",  // csd-writable; vendor.Options.Dir = VendorDir+"/current"
     TrustDir:  bundle.DefaultTrustDir,          // /etc/csd/trusted-keys (read-only for csd)
     Installer: inst,
-    Backup:    update.BackupFunc(preUpdateBackup), // backup service: config archive + VACUUM INTO copy
+    // Mandatory pre-update backup (config archive + `VACUUM INTO` DB copy, ADR-025). It must live in a
+    // csd-writable dir: /var/lib/csd/backups is root:root 0700 (installer/recovery backups).
+    Backup:    update.ExportBackup("/var/lib/csd/updates/backups", "tar.gz", exportConfigAndDB),
     Reload:    func() error { _, err := vendorStore.Reload(); return err },
     Plugins:   pluginAdapter{m: pluginManager},   // Install(r) for new ids, Update(id, r) otherwise
     OS:        agentPackages{c: agentClient},     // optional
@@ -137,7 +139,8 @@ operator and the archive stays in `/var/lib/csd/updates/images/`.
 
 | Path | Owner | Notes |
 |---|---|---|
-| `/var/lib/csd/updates/` | csd:csd 0750 | created by the installer; uploads, tmp, images, `jobs.json` |
+| `/var/lib/csd/updates/` | csd:csd 0750 | created by the installer (`ensure_dirs`); uploads, tmp, images, backups, `jobs.json` |
+| `/var/lib/csd/acme/` | csd:csd 0700 | ACME account key and certificate (internal/app/acme) |
 | `/var/lib/csd/updates/staging/` | root | agent only |
 | `/var/lib/csd/vendor-profiles/` | csd:csd 0750 | `releases/<v>/`, `current` symlink |
 | `/etc/csd/trusted-keys/` | root:root 0755, keys 0644 | `*.pub` (minisign), `revoked` |
