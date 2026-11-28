@@ -142,6 +142,7 @@ export function controllerDeps(paneId: string): ControllerDeps {
     },
     paste: () => pasteWithFallback(paneId),
     theme: () => cssTermTheme(),
+    createTerminal: services().createTerminal,
   };
 }
 

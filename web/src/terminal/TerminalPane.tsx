@@ -251,7 +251,7 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
       null,
     );
     if (!res) return;
-    const ok = await attempt(() => api().applySettings(s.id, res.settings), 'Apply settings');
+    const ok = await attempt(() => api().applySettings(s.id, res.settings).then(() => true), 'Apply settings');
     if (ok === undefined) return;
     toast(`Applied ${formatSerial(res.settings)} to ${label.title}`, 'success');
     if (res.saveAsDefault && adapter) {

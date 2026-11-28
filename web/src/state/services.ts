@@ -4,12 +4,15 @@ import { ApiClient } from '../api/client';
 import { getClientId, safeLocalStorage } from '../api/clientId';
 import { LocalWorkspaceStore, MemoryKV, type WorkspaceStore } from '../layout/store';
 import { TerminalStream, type StreamHandlers, type WebSocketCtor } from '../stream/stream';
+import type { ControllerDeps } from '../terminal/controller';
 
 export interface Services {
   api: ApiClient;
   store: WorkspaceStore;
   /** Creates a session stream (overridable for tests). */
   openStream(sessionId: string, handlers: StreamHandlers): TerminalStream;
+  /** xterm factory (tests inject a fake; undefined = real xterm.js). */
+  createTerminal?: ControllerDeps['createTerminal'];
 }
 
 function defaultServices(): Services {

@@ -15,6 +15,7 @@ import {
   applyLayout,
   currentView,
   openMany,
+  openTarget,
   targetForAdapter,
   updateWorkspace,
   workspace,
@@ -68,8 +69,13 @@ export async function executeIntent(actions: IntentAction[]): Promise<number> {
         const { targets, missing } = resolveTargets(a.targets);
         if (missing.length) toast(`No adapter is assigned to ${missing.join(', ')}`, 'warning');
         if (targets.length === 0) break;
-        const ss = await attempt(() => openMany(targets, a.layout ?? (targets.length > 1 ? { kind: 'grid' } : { kind: 'tabs' })), 'Open');
-        if (ss) opened = ss.map((s) => s.id);
+        if (targets.length === 1 && !a.layout) {
+          const s = await attempt(() => openTarget(targets[0]!, 'auto'), 'Open');
+          if (s) opened = [s.id];
+        } else {
+          const ss = await attempt(() => openMany(targets, a.layout ?? { kind: 'grid' }), 'Open');
+          if (ss) opened = ss.map((s) => s.id);
+        }
         n++;
         break;
       }

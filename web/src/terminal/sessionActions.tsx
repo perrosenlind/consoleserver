@@ -121,17 +121,17 @@ export async function sendBreak(s: Session, c?: TermController, skipConfirm = fa
     });
     if (!ok) return;
   }
-  const r = await attempt(() => api().sendBreak(s.id, dur), 'BREAK');
+  const r = await attempt(() => api().sendBreak(s.id, dur).then(() => true), 'BREAK');
   if (r !== undefined) c?.flash({ kind: 'warning', text: `BREAK (${dur}) sent` });
 }
 
 export async function setLines(s: Session, lines: { dtr: boolean; rts: boolean }, c?: TermController): Promise<void> {
-  const r = await attempt(() => api().setLines(s.id, lines), 'DTR/RTS');
+  const r = await attempt(() => api().setLines(s.id, lines).then(() => true), 'DTR/RTS');
   if (r !== undefined && c) c.lines.value = lines;
 }
 
 export async function setLogging(s: Session, enabled: boolean, c?: TermController): Promise<void> {
-  const r = await attempt(() => api().setLogging(s.id, enabled), 'Logging');
+  const r = await attempt(() => api().setLogging(s.id, enabled).then(() => true), 'Logging');
   if (r !== undefined) toast(`Logging ${enabled ? 'started' : 'stopped'} on ${s.title}`, 'success');
   await refresh(c, s.id);
 }

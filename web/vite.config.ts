@@ -54,7 +54,7 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => {
           },
     },
     test: {
-      environment: 'node',
+      environment: 'jsdom',
       include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
       coverage: {
         provider: 'v8',
