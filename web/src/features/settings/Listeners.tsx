@@ -5,6 +5,7 @@ import { confirmDialog, openDialog } from '../../ui/dialogs';
 import { Icon } from '../../ui/Icon';
 import { countdown, useLoad, useNow } from '../policy/lib/hooks';
 import { ErrorCallout, SectionHead, StringList, Toggle } from '../policy/lib/ui';
+import { PendingChangesBanner } from './pending';
 import {
   isCurrentListener,
   isWildcardHost,
@@ -99,7 +100,7 @@ export function PendingDialog({ pending, url, close }: { pending: PendingListene
               .
             </p>
             <p>
-              Open the new address and confirm there, so you know it is reachable:{' '}
+              Open the new address and confirm there (Settings → Listeners shows a confirm banner), so you know it is reachable:{' '}
               <a href={pending.confirm_url ?? url} target="_blank" rel="noopener" class="mono">
                 {pending.confirm_url ?? url}
               </a>
@@ -436,6 +437,7 @@ export function ListenersTab({ loc }: { loc?: LocationLike }) {
   return (
     <>
       <NoAuthWarning />
+      <PendingChangesBanner kinds={['listener']} />
       <ListenersCard loc={loc} />
       <TlsUploadCard />
       <AcmeCard />

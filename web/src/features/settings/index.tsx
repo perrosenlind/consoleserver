@@ -12,11 +12,15 @@ import { ListenersTab } from './Listeners';
 import { ProfilesTab } from './Profiles';
 import { SecretsTab } from './Secrets';
 import { SerialOverIpTab } from './SerialOverIp';
+import { WirelessTab } from './Wireless';
+
+export { PendingChangesBanner } from './pending';
 
 export const SETTINGS_TABS: TabDef[] = [
   { id: 'listeners', label: 'Listeners & HTTPS' },
   { id: 'soip', label: 'Serial-over-IP' },
   { id: 'profiles', label: 'SSH/Telnet profiles' },
+  { id: 'wireless', label: 'Wireless' },
   { id: 'secrets', label: 'Secrets vault' },
   { id: 'general', label: 'General' },
 ];
@@ -36,6 +40,7 @@ export default function SettingsPage({ initialTab = 'listeners', loc }: { initia
       {tab === 'listeners' && <ListenersTab loc={loc} />}
       {tab === 'soip' && <SerialOverIpTab />}
       {tab === 'profiles' && <ProfilesTab />}
+      {tab === 'wireless' && <WirelessTab />}
       {tab === 'secrets' && <SecretsTab />}
       {tab === 'general' && <GeneralTab />}
     </div>

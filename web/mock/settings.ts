@@ -82,6 +82,8 @@ export function createSettingsMock(now: () => number = Date.now) {
     { id: 'sec-0002', name: 'ntfy-token', kind: 'token', created_at: '2026-01-03T03:04:05Z', updated_at: '2026-02-01T03:04:05Z', fingerprint: fakeFingerprint('y'), integrity: 'ok' },
   ];
 
+  const wifi = createWifiMock(now);
+
   function validateListeners(ls: unknown): string | null {
     if (!Array.isArray(ls)) return 'listeners must be an array';
     for (const l of ls as Listener[]) {
@@ -233,8 +235,255 @@ export function createSettingsMock(now: () => number = Date.now) {
         return { status: 204 };
       }
     }
+    return wifi.handle(method, path, b, _query);
+  }
+
+  return { handle, _state: () => ({ listeners, pending, secrets, profiles, soip, cert, wifi: wifi.state }) };
+}
+
+// ---------------------------------------------------------------- Wi-Fi
+// /network/wifi/*, /services/wifiap, /network/transactions/*. Passphrases are
+// accepted but never stored or returned (only has_passphrase). Changes that
+// touch the active management network return {transaction} and auto-revert
+// after 90 s unless confirmed.
+
+interface WifiProfileM {
+  id: string;
+  ssid: string;
+  hidden: boolean;
+  security: string;
+  has_passphrase: boolean;
+  passphrase_ref?: string;
+  autoconnect: boolean;
+  priority: number;
+  interface: string;
+  ipv4: Json;
+  active: boolean;
+  signal?: number;
+  is_management: boolean;
+  csd_managed: boolean;
+}
+
+export function createWifiMock(now: () => number = Date.now) {
+  let seq = 100;
+  const nid = (p: string) => `${p}${(++seq).toString(36)}`;
+  const iso = (off = 0) => new Date(now() + off).toISOString();
+  const interfaces = [
+    { name: 'wlan0', driver: 'brcmfmac', capabilities: { sta: true, ap: true, ap_sta_concurrent: false, bands: ['2.4GHz', '5GHz'] }, state: 'connected' },
+    { name: 'wlan1', driver: 'mt7601u', capabilities: { sta: true, ap: true, ap_sta_concurrent: true, bands: ['2.4GHz'] }, state: 'disconnected' },
+  ];
+  let profiles: WifiProfileM[] = [
+    { id: 'wf-1', ssid: 'Lab-Mgmt', hidden: false, security: 'wpa2-psk', has_passphrase: true, autoconnect: true, priority: 30, interface: 'wlan0', ipv4: { method: 'auto' }, active: true, signal: -52, is_management: true, csd_managed: true },
+    { id: 'wf-2', ssid: 'Site-B', hidden: false, security: 'wpa3-sae', has_passphrase: true, autoconnect: true, priority: 20, interface: 'wlan0', ipv4: { method: 'manual', address: '198.51.100.50/24', gateway: '198.51.100.1', dns: ['198.51.100.53'] }, active: false, is_management: false, csd_managed: true },
+    { id: 'wf-3', ssid: 'Corp-8021X', hidden: false, security: 'wpa2-enterprise', has_passphrase: false, autoconnect: false, priority: 10, interface: 'wlan0', ipv4: { method: 'auto' }, active: false, is_management: false, csd_managed: false },
+  ];
+  const scan = [
+    { ssid: 'Lab-Mgmt', bssid: '02:00:00:00:00:01', signal: -52, channel: 36, security: 'wpa2-psk', interface: 'wlan0' },
+    { ssid: 'Guest', bssid: '02:00:00:00:00:02', signal: -71, channel: 6, security: 'none', interface: 'wlan0' },
+    { ssid: 'Warehouse', bssid: '02:00:00:00:00:03', signal: -80, channel: 11, security: 'wpa3-sae', interface: 'wlan1' },
+  ];
+  let aps: Json[] = [
+    { id: 'ap-1', name: 'Rescue AP', interface: 'wlan1', ssid: 'csd-rescue', security: 'wpa2-psk', has_passphrase: true, channel: 6, band: '2.4GHz', hidden: false, address_cidr: '192.0.2.1/24', active: false },
+  ];
+  let roaming: Json = { fallback: { enabled: false, ap_profile_id: 'ap-1', timeout_s: 120, retry_interval_s: 300 } };
+  const txns = new Map<string, { id: string; expires_at: string; interface?: string; snapshot: { profiles: WifiProfileM[]; aps: Json[] } }>();
+  const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+  const mgmt = () => profiles.find((p) => p.is_management && p.active);
+
+  function guard(iface: string | undefined, risky: boolean, apply: () => unknown): MockResult {
+    if (!risky) return { status: 200, body: apply() ?? undefined };
+    const snapshot = { profiles: clone(profiles), aps: clone(aps) };
+    apply();
+    const t = { id: nid('tx-'), expires_at: iso(90_000), interface: iface, snapshot };
+    txns.set(t.id, t);
+    return { status: 202, body: { transaction: { id: t.id, expires_at: t.expires_at, interface: iface } } };
+  }
+  function expire() {
+    for (const t of txns.values()) {
+      if (Date.parse(t.expires_at) <= now()) {
+        profiles = t.snapshot.profiles;
+        aps = t.snapshot.aps;
+        txns.delete(t.id);
+      }
+    }
+  }
+  function input(b: Json, cur?: WifiProfileM): WifiProfileM | string {
+    const ssid = String(b.ssid ?? '');
+    if (!ssid) return 'ssid required';
+    const security = String(b.security ?? 'wpa2-psk');
+    if (!['none', 'wpa2-psk', 'wpa3-sae'].includes(security) && security !== cur?.security) return `unsupported security ${security}`;
+    const psk = security === 'wpa2-psk' || security === 'wpa3-sae';
+    const has = !!b.passphrase || !!b.passphrase_ref || (!!cur?.has_passphrase && cur.security === security);
+    if (psk && !has) return 'passphrase required';
+    if (b.passphrase && (String(b.passphrase).length < 8 || String(b.passphrase).length > 63)) return 'passphrase must be 8-63 characters';
+    return {
+      id: cur?.id ?? nid('wf-'),
+      ssid,
+      hidden: !!b.hidden,
+      security,
+      has_passphrase: psk && has,
+      passphrase_ref: b.passphrase_ref ? String(b.passphrase_ref) : undefined,
+      autoconnect: b.autoconnect !== false,
+      priority: typeof b.priority === 'number' ? b.priority : (cur?.priority ?? Math.min(0, ...profiles.map((p) => p.priority)) - 10),
+      interface: String(b.interface ?? 'wlan0'),
+      ipv4: (b.ipv4 as Json) ?? { method: 'auto' },
+      active: cur?.active ?? false,
+      signal: cur?.signal,
+      is_management: cur?.is_management ?? false,
+      csd_managed: true,
+    };
+  }
+
+  function status(): Json {
+    return {
+      management_interface: mgmt()?.interface,
+      interfaces: interfaces.map((i) => {
+        const p = profiles.find((x) => x.active && x.interface === i.name);
+        return { interface: i.name, state: p ? 'connected' : 'disconnected', ssid: p?.ssid, signal: p?.signal, ipv4: p ? '192.0.2.77/24' : undefined, profile_id: p?.id };
+      }),
+    };
+  }
+
+  function handle(method: string, path: string, b: Json, query: URLSearchParams): MockResult | undefined {
+    expire();
+    const seg = path.split('/').filter(Boolean).map(decodeURIComponent);
+    if (seg[0] === 'network' && seg[1] === 'transactions') {
+      if (seg.length === 2 && method === 'GET') return { status: 200, body: { items: [...txns.values()].map(({ snapshot: _s, ...t }) => t) } };
+      const t = txns.get(seg[2] ?? '');
+      if (!t) return err(404, 'not_found', 'transaction not found or already expired');
+      if (method === 'POST' && seg[3] === 'confirm') {
+        txns.delete(t.id);
+        return { status: 204 };
+      }
+      if (method === 'POST' && seg[3] === 'revert') {
+        profiles = t.snapshot.profiles;
+        aps = t.snapshot.aps;
+        txns.delete(t.id);
+        return { status: 204 };
+      }
+      return undefined;
+    }
+    if (seg[0] === 'services' && seg[1] === 'wifiap') {
+      if (seg.length === 2 && method === 'GET') return { status: 200, body: { items: aps } };
+      if (seg.length === 2 && method === 'POST') {
+        if (!b.name || !b.ssid) return err(400, 'invalid_argument', 'name and ssid required');
+        const { passphrase, ...rest } = b;
+        const a = { ...rest, id: nid('ap-'), has_passphrase: !!passphrase || !!b.passphrase_ref, active: false };
+        aps.push(a);
+        return { status: 201, body: a };
+      }
+      const a = aps.find((x) => x.id === seg[2]);
+      if (!a) return err(404, 'not_found', 'AP profile not found');
+      if (seg.length === 3 && method === 'PUT') {
+        const { passphrase, ...rest } = b;
+        Object.assign(a, rest, { has_passphrase: !!passphrase || !!b.passphrase_ref || !!a.has_passphrase });
+        return { status: 200, body: a };
+      }
+      if (seg.length === 3 && method === 'DELETE') {
+        if (a.active) return err(409, 'conflict', 'deactivate the AP first');
+        aps = aps.filter((x) => x !== a);
+        return { status: 204 };
+      }
+      if (method === 'POST' && (seg[3] === 'activate' || seg[3] === 'deactivate')) {
+        const on = seg[3] === 'activate';
+        const radio = interfaces.find((i) => i.name === a.interface);
+        const risky = on && mgmt()?.interface === a.interface && !radio?.capabilities.ap_sta_concurrent;
+        return guard(String(a.interface), risky, () => {
+          if (on) for (const x of aps) if (x.interface === a.interface) x.active = false;
+          a.active = on;
+          return a;
+        });
+      }
+      return undefined;
+    }
+    if (seg[0] !== 'network' || seg[1] !== 'wifi') return undefined;
+    const sub = seg.slice(2);
+    if (sub[0] === 'interfaces' && method === 'GET') return { status: 200, body: { items: interfaces } };
+    if (sub[0] === 'status' && method === 'GET') return { status: 200, body: status() };
+    if (sub[0] === 'scan' && method === 'GET') {
+      const i = query.get('interface');
+      return { status: 200, body: { items: i ? scan.filter((s) => s.interface === i) : scan } };
+    }
+    if (sub[0] === 'roaming') {
+      if (method === 'GET') {
+        const last_seen: Record<string, string> = { 'Site-B': '2026-01-02T03:04:05Z' };
+        for (const s of scan) last_seen[s.ssid] = iso();
+        return { status: 200, body: { ...roaming, status: { state: mgmt() ? 'client' : 'searching', last_seen, candidate: mgmt()?.ssid } } };
+      }
+      if (method === 'PUT') {
+        const f = (b.fallback ?? {}) as Json;
+        if (f.enabled) {
+          const ap = aps.find((x) => x.id === f.ap_profile_id);
+          if (!ap || !ap.has_passphrase) return err(400, 'invalid_argument', 'fallback AP profile with a passphrase required');
+        }
+        roaming = { fallback: { ...(roaming.fallback as Json), ...f } };
+        return { status: 200, body: roaming };
+      }
+      return undefined;
+    }
+    if (sub[0] !== 'profiles') return undefined;
+    if (sub.length === 1 && method === 'GET') return { status: 200, body: { items: profiles } };
+    if (sub.length === 1 && method === 'POST') {
+      const p = input(b);
+      if (typeof p === 'string') return err(400, 'invalid_argument', p);
+      profiles.push(p);
+      return { status: 201, body: p };
+    }
+    if (sub[1] === 'bulk' && method === 'POST') {
+      const list = Array.isArray(b.profiles) ? (b.profiles as Json[]) : [];
+      const created: WifiProfileM[] = [];
+      const errors: { index: number; error: string }[] = [];
+      list.forEach((x, index) => {
+        const p = input(x);
+        if (typeof p === 'string') errors.push({ index, error: p });
+        else if (profiles.some((o) => o.ssid === p.ssid && o.interface === p.interface)) errors.push({ index, error: 'already saved' });
+        else {
+          profiles.push(p);
+          created.push(p);
+        }
+      });
+      return { status: 200, body: { created: created.length, profiles: created, errors } };
+    }
+    if (sub[1] === 'order' && method === 'PUT') {
+      const ids = (b.ids as string[] | undefined) ?? [];
+      if (ids.length !== profiles.length || !ids.every((id) => profiles.some((p) => p.id === id))) return err(400, 'invalid_argument', 'ids must list every profile once');
+      ids.forEach((id, i) => (profiles.find((p) => p.id === id)!.priority = (ids.length - i) * 10));
+      return { status: 200, body: { ids } };
+    }
+    const p = profiles.find((x) => x.id === sub[1]);
+    if (!p) return err(404, 'not_found', 'profile not found');
+    const risky = p.is_management && p.active;
+    if (sub.length === 2 && method === 'GET') return { status: 200, body: p };
+    if (sub.length === 2 && method === 'PUT') {
+      if (!p.csd_managed) return err(409, 'conflict', 'profile is managed outside csd');
+      const n = input(b, p);
+      if (typeof n === 'string') return err(400, 'invalid_argument', n);
+      return guard(p.interface, risky, () => Object.assign(p, n));
+    }
+    if (sub.length === 2 && method === 'DELETE') {
+      if (p.is_management && !profiles.some((o) => o.id !== p.id && o.interface === p.interface && o.autoconnect)) return err(409, 'conflict', 'cannot delete the last management network');
+      const r = guard(p.interface, risky, () => {
+        profiles = profiles.filter((x) => x !== p);
+      });
+      return r.status === 200 ? { status: 204 } : r;
+    }
+    if (method === 'POST' && sub[2] === 'connect') {
+      const m = mgmt();
+      return guard(p.interface, !!m && m.id !== p.id && m.interface === p.interface, () => {
+        for (const o of profiles) if (o.interface === p.interface) o.active = false;
+        p.active = true;
+        p.signal = scan.find((s) => s.ssid === p.ssid)?.signal ?? -70;
+        return p;
+      });
+    }
+    if (method === 'POST' && sub[2] === 'disconnect') {
+      return guard(p.interface, risky, () => {
+        p.active = false;
+        return p;
+      });
+    }
     return undefined;
   }
 
-  return { handle, _state: () => ({ listeners, pending, secrets, profiles, soip, cert }) };
+  return { handle, state: () => ({ profiles, aps, roaming, txns }) };
 }
