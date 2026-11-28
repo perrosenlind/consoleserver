@@ -36,9 +36,9 @@ Version: {{if .Current}}{{.Current}}{{else}}unknown{{end}}{{if .Previous}} (prev
 	"logs": `{{define "content"}}{{with .Data}}<form method="get" action="/logs"><select name="unit">{{range .Units}}<option{{if eq . $.Data.Unit}} selected{{end}}>{{.}}</option>{{end}}</select> <button>Show</button></form>
 <pre>{{.Log}}</pre>{{end}}{{end}}`,
 
-	"backups": `{{define "content"}}<p>Backups in /var/lib/csd/backups (configuration and database). Restoring stops csd-app and csd-broker and saves the current state first.</p>
-{{if .Data}}<table><tr><th>Backup</th><th>Size</th><th>Created</th><th></th></tr>{{range .Data}}<tr><td>{{.Name}}</td><td>{{bytes .Size}}</td><td>{{.ModTime.UTC.Format "2006-01-02 15:04"}}</td>
-<td>{{template "button" (btn $.CSRF "restore" "Restore" true "backup" .Name)}}</td></tr>{{end}}</table>{{else}}<p>No backups found.</p>{{end}}{{end}}`,
+	"backups": `{{define "content"}}<p>Installer backups (tar.gz of /etc/csd and the database) from /var/lib/csd/backups replace both; restoring stops csd-app and csd-broker. App configuration backups (ZIP) from /var/lib/csd/app/backups and /var/lib/csd/updates/backups are validated and handed to csd-app, which imports them on restart; sealed secrets in them are not restored. The current state is saved first in both cases.</p>
+{{if .Data}}<table><tr><th>Source</th><th>Backup</th><th>Format</th><th>Size</th><th>Created</th><th></th></tr>{{range .Data}}<tr><td>{{.Source}}</td><td>{{.Name}}</td><td>{{.Format}}</td><td>{{bytes .Size}}</td><td>{{.ModTime.UTC.Format "2006-01-02 15:04"}}</td>
+<td>{{template "button" (btn $.CSRF "restore" "Restore" true "backup" .ID)}}</td></tr>{{end}}</table>{{else}}<p>No backups found.</p>{{end}}{{end}}`,
 
 	"update": `{{define "content"}}{{with .Data}}<table><tr><th>Current</th><td>{{.Current}}</td></tr><tr><th>Previous</th><td>{{if .Previous}}{{.Previous}}{{else}}none{{end}}</td></tr>
 {{if .LastUpgrade}}<tr><th>Last upgrade</th><td><pre>{{.LastUpgrade}}</pre></td></tr>{{end}}</table>

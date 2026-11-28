@@ -17,17 +17,43 @@ import (
 	"time"
 )
 
-// Backups are the installer's tar.gz archives of /etc/csd and /var/lib/csd/db
-// (installer/install.sh backup_state), member names "etc/csd/..." and "var/lib/csd/db/...".
+// Two backup formats exist (docs/13 §7.3):
+//   - installer archives: tar.gz of /etc/csd and /var/lib/csd/db (installer/install.sh
+//     backup_state and this package's pre-restore copies), member names "etc/csd/..." and
+//     "var/lib/csd/db/...". They are restored by replacing files, as root, so they are accepted
+//     only from the root-only /var/lib/csd/backups.
+//   - app configuration archives: ZIP of the app's backup service (internal/app/backup:
+//     manifest.json, sections/<name>.json, optional secrets/secrets.sealed.json), from
+//     /var/lib/csd/app/backups or the update service's /var/lib/csd/updates/backups. Recovery has
+//     no section code, so it validates the archive, strips the sealed secrets and hands it to
+//     csd-app as <state>/app/restore/pending.zip, which the app imports on its next start.
 
-// Backup is one archive in the backups directory.
+// Backup sources (fixed set; the UI identifies a backup as "<source>/<name>").
+const (
+	SourceSystem  = "system"  // <state>/backups, root-only
+	SourceApp     = "app"     // <state>/app/backups, csd-owned
+	SourceUpdates = "updates" // <state>/updates/backups, csd-owned
+)
+
+// Backup formats.
+const (
+	FormatTarGz = "tar.gz"
+	FormatZIP   = "zip"
+)
+
+// Backup is one archive in a backups directory.
 type Backup struct {
+	Source  string
 	Name    string
+	Format  string // by extension; Restore checks the content
 	Size    int64
 	ModTime time.Time
 }
 
-var backupNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\.tar\.gz$`)
+// ID is the value the restore form posts ("<source>/<name>").
+func (b Backup) ID() string { return b.Source + "/" + b.Name }
+
+var backupNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\.(tar\.gz|zip)$`)
 
 // Restore limits.
 const (
@@ -35,28 +61,62 @@ const (
 	maxRestoreBytes   = 4 << 30
 )
 
-// ListBackups returns the archives, newest first.
+type backupSource struct {
+	id, dir string
+	tarOK   bool // installer tar.gz archives may be restored from here (root-only dir)
+}
+
+func (s *Server) backupSources() []backupSource {
+	return []backupSource{
+		{SourceSystem, s.opt.backupsDir(), true},
+		{SourceApp, s.opt.path(filepath.Join(s.opt.StateDir, "app", "backups")), false},
+		{SourceUpdates, s.opt.path(filepath.Join(s.opt.StateDir, "updates", "backups")), false},
+	}
+}
+
+func (s *Server) source(id string) (backupSource, bool) {
+	for _, src := range s.backupSources() {
+		if src.id == id {
+			return src, true
+		}
+	}
+	return backupSource{}, false
+}
+
+// ListBackups returns the archives of every source, newest first. A missing
+// directory is skipped; an unreadable one is an error.
 func (s *Server) ListBackups() ([]Backup, error) {
-	ents, err := os.ReadDir(s.opt.backupsDir())
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	var out []Backup
-	for _, e := range ents {
-		if !e.Type().IsRegular() || !backupNameRE.MatchString(e.Name()) {
+	var errs []error
+	for _, src := range s.backupSources() {
+		ents, err := os.ReadDir(src.dir)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		fi, err := e.Info()
 		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		out = append(out, Backup{Name: e.Name(), Size: fi.Size(), ModTime: fi.ModTime()})
+		for _, e := range ents {
+			if !e.Type().IsRegular() || !backupNameRE.MatchString(e.Name()) {
+				continue
+			}
+			format := FormatZIP
+			if strings.HasSuffix(e.Name(), ".tar.gz") {
+				if !src.tarOK {
+					continue // never offered: see the package comment
+				}
+				format = FormatTarGz
+			}
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			out = append(out, Backup{Source: src.id, Name: e.Name(), Format: format, Size: fi.Size(), ModTime: fi.ModTime()})
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ModTime.After(out[j].ModTime) })
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // allowedRestorePrefixes are the only trees a backup may write (relative to /).
@@ -248,16 +308,56 @@ func (s *Server) createBackup(kind string) (string, error) {
 	return name, os.Rename(tmp.Name(), name)
 }
 
-// Restore validates the named backup, saves the current state as pre-restore-<ts>.tar.gz, stops
-// the DB writers, replaces the DB directory and config files, and starts the stack again.
-func (s *Server) Restore(ctx context.Context, name string) (string, error) {
-	if !backupNameRE.MatchString(name) {
-		return "", fmt.Errorf("invalid backup name %q", name)
+// Restore restores the backup id ("<source>/<name>"; a bare name means the system source).
+// The format is detected from the content: installer tar.gz archives (system source only) replace
+// /etc/csd and the DB (restoreTar); app ZIP archives are validated and staged for csd-app
+// (restoreZIP).
+func (s *Server) Restore(ctx context.Context, id string) (string, error) {
+	srcID, name, ok := strings.Cut(id, "/")
+	if !ok {
+		srcID, name = SourceSystem, id
 	}
-	file := filepath.Join(s.opt.backupsDir(), name)
+	src, ok := s.source(srcID)
+	if !ok || !backupNameRE.MatchString(name) {
+		return "", fmt.Errorf("invalid backup %q", id)
+	}
+	file := filepath.Join(src.dir, name)
 	if fi, err := os.Lstat(file); err != nil || !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("backup %q not found", name)
+		return "", fmt.Errorf("backup %q not found", id)
 	}
+	switch sniff(file) {
+	case FormatTarGz:
+		if !src.tarOK {
+			return "", fmt.Errorf("%s: installer archives are restored only from %s (this directory is writable by the csd user)", id, s.opt.backupsDir())
+		}
+		return s.restoreTar(ctx, file, name)
+	case FormatZIP:
+		return s.restoreZIP(ctx, file, id)
+	}
+	return "", fmt.Errorf("%s is neither an installer tar.gz nor an app ZIP backup", id)
+}
+
+// sniff detects the archive format from the first bytes.
+func sniff(file string) string {
+	f, err := os.Open(file)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b := make([]byte, 4)
+	n, _ := io.ReadFull(f, b)
+	switch {
+	case n >= 2 && b[0] == 0x1f && b[1] == 0x8b:
+		return FormatTarGz
+	case n == 4 && string(b) == "PK\x03\x04":
+		return FormatZIP
+	}
+	return ""
+}
+
+// restoreTar validates an installer archive, saves the current state as pre-restore-<ts>.tar.gz,
+// stops the DB writers, replaces the DB directory and config files, and starts the stack again.
+func (s *Server) restoreTar(ctx context.Context, file, name string) (string, error) {
 	if _, err := s.walkBackup(file, false); err != nil {
 		return "", err
 	}

@@ -228,7 +228,7 @@ func (s *Server) actions() map[string]action {
 			run: s.doRestart},
 		"rollback": {title: "Roll back to the previous version", warn: "Runs csd-install --rollback: switches /usr/lib/csd/current back to previous, restores the pre-upgrade backup when it belongs to that version and restarts the stack.",
 			run: s.doRollback},
-		"restore": {title: "Restore backup", params: []string{"backup"}, warn: "Stops csd-app and csd-broker, replaces /etc/csd and the database with the backup, then starts the stack. The current state is saved first as pre-restore-<time>.tar.gz.",
+		"restore": {title: "Restore backup", params: []string{"backup"}, warn: "Installer backup (tar.gz): stops csd-app and csd-broker, replaces /etc/csd and the database, then starts the stack. App backup (ZIP): csd-app restarts and replaces its configuration with the archive (secrets excluded). The current state is saved first as pre-restore-<time>.tar.gz.",
 			run: func(ctx context.Context, f url.Values) (string, error) { return s.Restore(ctx, f.Get("backup")) }},
 		"net-apply": {title: "Change network configuration", params: []string{"iface", "mode", "address", "gateway"},
 			warn: "The change is applied immediately and reverted automatically after " + s.opt.RevertAfter.String() + " unless you confirm it from the new address.",
