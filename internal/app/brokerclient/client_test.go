@@ -357,6 +357,9 @@ func TestAttachSlowConsumerGap(t *testing.T) {
 	if gap.Dir != contracts.DirEvent || gap.Event.Type != contracts.EvGap || gap.Event.Count != 46 || gap.Seq != 50 {
 		t.Fatalf("expected gap of 46 at seq 50, got %+v %+v", gap, gap.Event)
 	}
+	if gap.Event.Data["from_seq"] != uint64(5) || gap.Event.Data["to_seq"] != uint64(50) {
+		t.Fatalf("gap range %+v", gap.Event.Data)
+	}
 	if f := next(); f.Seq != 51 {
 		t.Fatalf("after gap: %+v", f)
 	}

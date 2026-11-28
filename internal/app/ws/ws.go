@@ -255,8 +255,18 @@ func (br *bridge) initLock(s contracts.Session) {
 // It never blocks on the browser.
 func (br *bridge) pump(ctx context.Context) {
 	defer close(br.out)
-	var pending uint64 // frames dropped and not yet reported
-	var lastSeq uint64
+	var pending uint64           // frames dropped and not yet reported
+	var firstSeq, lastSeq uint64 // seq range of the unreported drops (0 = none sequenced)
+	drop := func(f contracts.Frame) {
+		pending++
+		br.dropped.Add(1)
+		if f.Seq != 0 {
+			if firstSeq == 0 {
+				firstSeq = f.Seq
+			}
+			lastSeq = f.Seq
+		}
+	}
 	for {
 		var f contracts.Frame
 		var ok bool
@@ -278,25 +288,31 @@ func (br *bridge) pump(ctx context.Context) {
 			}
 		}
 		if pending > 0 {
-			gap := mustJSON(ServerMsg{T: "ev", Seq: lastSeq, TS: f.TS, Ev: &contracts.SessionEvent{Type: contracts.EvGap, Count: pending, Message: "websocket client too slow"}})
 			select {
-			case br.out <- gap:
-				pending = 0
+			case br.out <- mustJSON(gapMsg(pending, firstSeq, lastSeq, f.TS)):
+				pending, firstSeq, lastSeq = 0, 0, 0
 			default:
-				pending++
-				br.dropped.Add(1)
-				lastSeq = f.Seq
+				drop(f)
 				continue
 			}
 		}
 		select {
 		case br.out <- mustJSON(FrameMsg(f)):
 		default:
-			pending++
-			br.dropped.Add(1)
-			lastSeq = f.Seq
+			drop(f)
 		}
 	}
+}
+
+// gapMsg reports count frames dropped by the bridge. Like every gap on the
+// stream its seq is the last lost seq and data carries the lost seq range,
+// so the client can show it and resume correctly.
+func gapMsg(count, from, to uint64, ts int64) ServerMsg {
+	ev := &contracts.SessionEvent{Type: contracts.EvGap, Count: count, Message: "websocket client too slow"}
+	if from != 0 && to >= from {
+		ev.Data = map[string]any{"from_seq": from, "to_seq": to}
+	}
+	return ServerMsg{T: "ev", Seq: to, TS: ts, Ev: ev}
 }
 
 // writeLoop sends queued messages until the queue closes or a write fails.

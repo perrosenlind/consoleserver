@@ -206,6 +206,15 @@ ring tail the stream starts with an `EvGap` event frame. Query `principal`/`remo
 delivers every frame still retained in the session ring (tail inclusive), then live. An **interactive
 WEB** attach with `from_seq=0` gets tail replay automatically, so a reloaded page is not blank; other
 sources keep `0` = live.
+**Gap events** (`EvGap`) that report stream loss carry `count` > 0, `data.from_seq`/`data.to_seq` (the
+lost seq range, inclusive) and `seq` = `to_seq` (ring, app broker client and web bridge alike). The one
+count-less gap is the sequenced `data.reason="agent_restarted"` marker (agent ring reset; number of lost
+frames unknown); agent ring overruns (`reason="agent_gap"`) carry `count` but no session seq range.
+Clients must not present a gap without a positive count or valid range as lost frames.
+**Clean broker restart:** a session suspended by broker shutdown ends its subscriptions *without* an
+`EvClosed` frame (clients reconnect with their last seq) and its retained ring is saved to
+`<state>/run/broker/rings/<id>.ring` (0600; already TX-redacted). `Restore` seeds the new ring with it,
+seqs unchanged, so replay and resume work across the restart. After a crash nothing is seeded.
 
 `OpenSessionRequest` gains `connection` (`contracts.ConnectionTarget`: host, port, bind_address,
 host_keys (pinned), options.term) and `credentials` (`contracts.SessionCredentials`: username, password,
@@ -320,7 +329,9 @@ Web UI WebSocket protocol (`/api/v1/sessions/{id}/stream`), JSON text messages:
 - server→client: `{"t":"rx"|"tx"|"ev","seq":N,"ts":<ns>,"src":"WEB","cid":"..","d":"<base64>","ev":{SessionEvent}}`;
   first message is `{"t":"hello","session":Session,"head_seq":N}`. Errors for a client message (e.g.
   `tx_denied`, invalid input) arrive as `{"t":"error","error":contracts.Error}` without closing the socket.
-  A slow browser loses frames, reported as one `ev` of type `gap` (message "websocket client too slow").
+  A slow browser loses frames, reported as one `ev` of type `gap` (message "websocket client too slow",
+  `count`, `data.from_seq`/`to_seq`, `seq` = last lost seq). A pane's first connect sends no `from_seq`
+  (ring replay); reconnects send the last seq that pane received.
   Close codes: 1000 after an `ev` of type `closed` (session closed); 1013 (try again later) when the
   stream ended otherwise (e.g. broker restart) — reconnect with `from_seq` = last seen seq.
 - client→server: `{"t":"in","d":"<base64>","bid":"<broadcast id, optional>"}` (`bid` becomes

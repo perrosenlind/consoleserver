@@ -70,7 +70,16 @@ func (s *subscription) run(ctx context.Context, c *Client, id string) {
 	defer close(s.done)
 	defer close(s.frames)
 	defer s.conn.CloseNow()
-	var dropped, lastDropped uint64
+	var dropped, firstDropped, lastDropped uint64
+	drop := func(f contracts.Frame) {
+		dropped++
+		if f.Seq != 0 {
+			if firstDropped == 0 {
+				firstDropped = f.Seq
+			}
+			lastDropped = f.Seq
+		}
+	}
 	for {
 		typ, b, err := s.conn.Read(ctx)
 		if err != nil {
@@ -88,24 +97,23 @@ func (s *subscription) run(ctx context.Context, c *Client, id string) {
 			return
 		}
 		if dropped > 0 {
-			gap := contracts.Frame{
-				Seq: lastDropped, TS: f.TS, Dir: contracts.DirEvent,
-				Event: &contracts.SessionEvent{Type: contracts.EvGap, Count: dropped, Message: "subscriber too slow"},
+			ev := &contracts.SessionEvent{Type: contracts.EvGap, Count: dropped, Message: "subscriber too slow"}
+			if firstDropped != 0 {
+				ev.Data = map[string]any{"from_seq": firstDropped, "to_seq": lastDropped}
 			}
+			gap := contracts.Frame{Seq: lastDropped, TS: f.TS, Dir: contracts.DirEvent, Event: ev}
 			select {
 			case s.frames <- gap:
-				dropped = 0
+				dropped, firstDropped, lastDropped = 0, 0, 0
 			default:
-				dropped++
-				lastDropped = f.Seq
+				drop(f)
 				continue
 			}
 		}
 		select {
 		case s.frames <- f:
 		default:
-			dropped++
-			lastDropped = f.Seq
+			drop(f)
 		}
 	}
 }

@@ -427,6 +427,24 @@ func TestSlowClientDropsWithGap(t *testing.T) {
 	if lastDropped == 0 || gap.Seq != lastDropped {
 		t.Fatalf("gap seq %d, last dropped frame %d", gap.Seq, lastDropped)
 	}
+	// JSON numbers decode as float64.
+	if to, _ := gap.Ev.Data["to_seq"].(float64); uint64(to) != lastDropped {
+		t.Fatalf("gap range %+v", gap.Ev.Data)
+	}
+	if from, _ := gap.Ev.Data["from_seq"].(float64); from < 1 || uint64(from) > lastDropped {
+		t.Fatalf("gap range %+v", gap.Ev.Data)
+	}
+}
+
+func TestGapMsg(t *testing.T) {
+	m := gapMsg(3, 10, 12, 5)
+	if m.T != "ev" || m.Seq != 12 || m.Ev.Count != 3 || m.Ev.Data["from_seq"] != uint64(10) || m.Ev.Data["to_seq"] != uint64(12) {
+		t.Fatalf("%+v", m)
+	}
+	// Only unsequenced frames dropped: count without a range.
+	if m := gapMsg(2, 0, 0, 5); m.Seq != 0 || m.Ev.Data != nil || m.Ev.Count != 2 {
+		t.Fatalf("%+v", m)
+	}
 }
 
 func TestWriteLoopErrorAndCtl(t *testing.T) {

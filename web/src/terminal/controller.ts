@@ -188,16 +188,7 @@ export class TermController {
         this.writeRx(f.data, f.ts);
       },
       onEvent: (ev, seq, ts) => this.onEvent(ev, seq, ts),
-      onGap: (g) => {
-        this.gapTotal.value += g.lost;
-        this.lastGap.value = g;
-        this.flash(
-          g.reason === 'reset'
-            ? { kind: 'warning', text: 'Session sequence restarted — output history may be incomplete' }
-            : { kind: 'warning', text: `Gap: ${g.lost || 'some'} frame${g.lost === 1 ? '' : 's'} lost (seq ${g.fromSeq}–${g.toSeq})` },
-          8000,
-        );
-      },
+      onGap: (g) => this.onGap(g),
       onStatus: (s) => {
         // Back online after a drop: the lock/TX state may have moved meanwhile.
         if (s === 'open' && this.status.value === 'reconnecting') this.scheduleRefetch();
@@ -353,6 +344,23 @@ export class TermController {
     this.degraded.value = s.state === 'degraded';
     this.closed.value = s.state === 'closed';
     this.deps.onSession?.(s);
+  }
+
+  private onGap(g: GapInfo): void {
+    if (g.reason !== 'reset') {
+      // Defensive: never show an empty or inverted gap.
+      if (!(g.lost > 0)) return;
+      if (g.fromSeq !== undefined && (g.toSeq === undefined || g.fromSeq > g.toSeq)) return;
+    }
+    this.gapTotal.value += g.lost;
+    this.lastGap.value = g;
+    const range = g.fromSeq !== undefined && g.toSeq !== undefined ? (g.fromSeq === g.toSeq ? ` (seq ${g.fromSeq})` : ` (seq ${g.fromSeq}–${g.toSeq})`) : '';
+    this.flash(
+      g.reason === 'reset'
+        ? { kind: 'warning', text: 'Session sequence restarted — output history may be incomplete' }
+        : { kind: 'warning', text: `Gap: ${g.lost} frame${g.lost === 1 ? '' : 's'} lost${range}` },
+      8000,
+    );
   }
 
   private onEvent(ev: SessionEvent, seq: number, ts: number): void {

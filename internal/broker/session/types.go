@@ -149,7 +149,10 @@ type Config struct {
 	// e.g. to drop per-session policy state.
 	OnClosed func(sessionID string)
 
-	RingBytes      int           // per-session ring budget; default 256 KiB
+	RingBytes int // per-session ring budget; default 256 KiB
+	// RingDir holds ring snapshots of sessions suspended by Shutdown so
+	// Restore replays their history (mode 0600 files). "": not persisted.
+	RingDir        string
 	SubBuffer      int           // per-subscriber channel capacity; default 256
 	TXQueue        int           // per-session TX FIFO depth; default 256
 	MaxTXBytes     int           // max bytes per TXRequest; default 64 KiB

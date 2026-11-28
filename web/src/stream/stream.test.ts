@@ -214,8 +214,10 @@ describe('TerminalStream', () => {
     timers.advance(500);
     last().open();
     last().hello(30);
-    last().msg({ t: 'ev', seq: 20, ts: 1, ev: { type: 'gap', count: 14 } });
+    last().msg({ t: 'ev', seq: 19, ts: 1, ev: { type: 'gap', count: 14, data: { from_seq: 6, to_seq: 19 } } });
     expect(gaps).toEqual([{ lost: 14, fromSeq: 6, toSeq: 19, reason: 'server' }]);
+    last().rx(20);
+    expect(gaps).toHaveLength(1);
   });
 
   it('reports server gap events and passes all events through', () => {
@@ -223,15 +225,55 @@ describe('TerminalStream', () => {
     s.start();
     last().open();
     last().hello();
-    last().msg({ t: 'ev', seq: 10, ts: 1, ev: { type: 'gap', count: 4 } });
+    last().msg({ t: 'ev', seq: 9, ts: 1, ev: { type: 'gap', count: 4, data: { from_seq: 6, to_seq: 9 } } });
     last().msg({ t: 'ev', seq: 11, ts: 1, ev: { type: 'lock_changed' } });
     last().msg({ t: 'ev', seq: 12, ts: 1 }); // no ev body
-    last().msg({ t: 'ev', seq: 13, ts: 1, ev: { type: 'gap' } });
+    last().msg({ t: 'ev', seq: 13, ts: 1, ev: { type: 'gap', count: 2 } }); // count, range unknown
     expect(gaps).toEqual([
       { lost: 4, fromSeq: 6, toSeq: 9, reason: 'server' },
-      { lost: 0, fromSeq: 13, toSeq: 12, reason: 'server' },
+      { lost: 2, reason: 'server' },
     ]);
     expect(events).toEqual(['gap', 'lock_changed', 'gap']);
+  });
+
+  // Device regression: a replayed "agent restarted" gap (count unknown)
+  // was shown as "Gap: some frames lost (seq 6248–6247)".
+  it('never reports a gap without loss (count 0/missing, empty or inverted range)', () => {
+    const { s, last, gaps, events, data } = setup();
+    s.start();
+    last().open();
+    last().hello(6260);
+    last().rx(6247, 'switch login: ');
+    last().msg({ t: 'ev', seq: 6248, ts: 1, ev: { type: 'gap', message: 'agent restarted', data: { reason: 'agent_restarted', count: 'unknown' } } });
+    last().msg({ t: 'ev', seq: 6249, ts: 1, ev: { type: 'gap', count: 0 } });
+    last().msg({ t: 'ev', seq: 6250, ts: 1, ev: { type: 'gap', data: { from_seq: 9, to_seq: 3 } } });
+    last().msg({ t: 'ev', seq: 6251, ts: 1, ev: { type: 'gap', data: { from_seq: 0, to_seq: 3 } } });
+    last().msg({ t: 'ev', seq: 6252, ts: 1, ev: { type: 'gap', count: -1 } });
+    expect(gaps).toEqual([]);
+    expect(events).toEqual(['gap', 'gap', 'gap', 'gap', 'gap']); // still visible as events
+    expect(data.map(text)).toEqual(['switch login: ']);
+    expect(s.seq).toBe(6252);
+  });
+
+  it('first attach to an existing session receives the replayed history without a gap', () => {
+    const { s, last, urls, gaps, data } = setup();
+    s.start();
+    expect(urls).toEqual([undefined]); // no from_seq: server replays the ring
+    last().open();
+    last().hello(6260);
+    for (let seq = 6200; seq <= 6247; seq++) last().rx(seq, seq === 6247 ? 'login: ' : '.');
+    expect(gaps).toEqual([]);
+    expect(data).toHaveLength(48);
+    expect(text(data[47]!)).toBe('login: ');
+  });
+
+  it('derives a range from data when count is missing', () => {
+    const { s, last, gaps } = setup();
+    s.start();
+    last().open();
+    last().hello();
+    last().msg({ t: 'ev', seq: 7, ts: 1, ev: { type: 'gap', data: { from_seq: 5, to_seq: 7 } } });
+    expect(gaps).toEqual([{ lost: 3, fromSeq: 5, toSeq: 7, reason: 'server' }]);
   });
 
   it('detects a server-side sequence reset', () => {
@@ -244,7 +286,7 @@ describe('TerminalStream', () => {
     timers.advance(500);
     last().open();
     last().hello(3);
-    expect(gaps).toEqual([{ lost: 0, fromSeq: 100, toSeq: 3, reason: 'reset' }]);
+    expect(gaps).toEqual([{ lost: 0, reason: 'reset' }]);
     expect(s.seq).toBe(3);
     last().rx(4, 'new');
     expect(data.map(text)).toEqual(['x', 'new']);

@@ -8,7 +8,8 @@
 // subscriber. Each subscriber has its own goroutine that copies frames out
 // under the lock and delivers them on a bounded channel; when a subscriber's
 // cursor has fallen behind the ring tail it receives a synthetic EvGap frame
-// (Seq 0) and jumps forward to the tail. The producer therefore never blocks
+// (Seq = last lost seq, Count > 0, Data from_seq/to_seq) and jumps forward to
+// the tail. The producer therefore never blocks
 // on a consumer and there are no unbounded queues.
 package ring
 
@@ -56,6 +57,14 @@ func WithStartSeq(n uint64) Option {
 	}
 }
 
+// WithSeed pre-fills the ring with frames retained by a previous instance
+// of the same session (broker restart), keeping their seqs, so a restored
+// session replays its history. Only the newest contiguous run of frames
+// ending exactly at the start seq - 1 (see WithStartSeq) is kept, oldest
+// frames are dropped to fit the budget; anything else is ignored. Apply it
+// after WithStartSeq.
+func WithSeed(frames []contracts.Frame) Option { return func(r *Ring) { r.seed = frames } }
+
 // WithClock overrides the timestamp source (unix ns) used for frames with TS 0
 // and synthetic gap frames.
 func WithClock(now func() int64) Option { return func(r *Ring) { r.now = now } }
@@ -73,6 +82,7 @@ type Ring struct {
 	subs    map[*Sub]struct{}
 	maxSubs int
 	now     func() int64
+	seed    []contracts.Frame // consumed by New
 }
 
 // New returns a ring with the given byte budget (<=0 means DefaultBudget).
@@ -96,7 +106,39 @@ func New(budget int, opts ...Option) *Ring {
 	for _, o := range opts {
 		o(r)
 	}
+	r.applySeed()
 	return r
+}
+
+// applySeed installs r.seed (see WithSeed).
+func (r *Ring) applySeed() {
+	seed := r.seed
+	r.seed = nil
+	if len(seed) == 0 || r.next <= 1 || seed[len(seed)-1].Seq != r.next-1 {
+		return
+	}
+	// Newest contiguous run ending at next-1.
+	i := len(seed) - 1
+	for i > 0 && seed[i-1].Seq == seed[i].Seq-1 {
+		i--
+	}
+	// Newest frames that fit the budget.
+	total, j := 0, len(seed)
+	for j > i && total+cost(&seed[j-1]) <= r.budget {
+		j--
+		total += cost(&seed[j])
+	}
+	r.buf = append(make([]contracts.Frame, 0, len(seed)-j), seed[j:]...)
+	r.bytes = total
+}
+
+// Snapshot returns a copy of every retained frame, oldest first (for
+// persisting the ring across a broker restart; see WithSeed). Frame data is
+// shared with the ring and must not be modified.
+func (r *Ring) Snapshot() []contracts.Frame {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]contracts.Frame(nil), r.buf[r.head:]...)
 }
 
 func cost(f *contracts.Frame) int { return len(f.Data) + FrameOverhead }
@@ -250,6 +292,7 @@ type Sub struct {
 	exited  chan struct{}
 	once    sync.Once
 	cursor  uint64 // next seq to deliver; guarded by r.mu
+	anchor  bool   // FromTail attach not yet started: follow the tail without loss; guarded by r.mu
 	lost    uint64 // total frames lost; guarded by r.mu
 	onClose func() // guarded by r.mu
 	ended   bool   // guarded by r.mu
@@ -284,7 +327,10 @@ func (r *Ring) Attach(fromSeq uint64, buffer int) (*Sub, error) {
 	}
 	switch {
 	case fromSeq == FromTail:
-		s.cursor = r.tailLocked()
+		// Frames evicted before the first batch is copied (e.g. by the
+		// attach event itself on a full ring) are not a loss for a
+		// "replay what is retained" subscriber: run re-anchors at the tail.
+		s.cursor, s.anchor = r.tailLocked(), true
 	case fromSeq == 0 || fromSeq >= r.next:
 		s.cursor = r.next
 	default:
@@ -346,6 +392,10 @@ func (s *Sub) run() {
 		r.mu.Lock()
 		tail := r.tailLocked()
 		var lost, from uint64
+		if s.anchor && s.cursor < tail {
+			s.cursor = tail
+		}
+		s.anchor = false
 		if s.cursor < tail {
 			from = s.cursor
 			lost = tail - s.cursor
@@ -361,7 +411,8 @@ func (s *Sub) run() {
 		r.mu.Unlock()
 
 		if lost > 0 {
-			gap := contracts.Frame{TS: r.now(), Dir: contracts.DirEvent, Event: &contracts.SessionEvent{
+			// Seq is the last lost seq: the next frame delivered is tail.
+			gap := contracts.Frame{Seq: tail - 1, TS: r.now(), Dir: contracts.DirEvent, Event: &contracts.SessionEvent{
 				Type: contracts.EvGap, Count: lost, Message: "subscriber fell behind ring tail",
 				Data: map[string]any{"from_seq": from, "to_seq": tail - 1},
 			}}

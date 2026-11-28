@@ -107,7 +107,7 @@ func TestAttachFromEvictedGetsGap(t *testing.T) {
 	s, _ := r.Attach(1, 0)
 	defer s.Close()
 	f := recv(t, s)
-	if f.Dir != contracts.DirEvent || f.Event.Type != contracts.EvGap || f.Seq != 0 {
+	if f.Dir != contracts.DirEvent || f.Event.Type != contracts.EvGap || f.Seq != tail-1 || f.Event.Data["from_seq"] != uint64(2) || f.Event.Data["to_seq"] != tail-1 {
 		t.Fatalf("want gap, got %+v", f)
 	}
 	if f.Event.Count != tail-2 {
