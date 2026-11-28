@@ -31,9 +31,17 @@ type workflowInput struct {
 	Enabled   *bool      `json:"enabled,omitempty"`
 	CreatedAt *time.Time `json:"created_at,omitempty"` // read-only; ignored
 	UpdatedAt *time.Time `json:"updated_at,omitempty"` // read-only; ignored
+	StepCount *int       `json:"step_count,omitempty"` // read-only (list items); ignored
 }
 
-// WorkflowSummary is a list item.
+// workflowListItem is a REST list item: the full definition (the editor
+// shows step counts and uses inputs) plus step_count.
+type workflowListItem struct {
+	workflowView
+	StepCount int `json:"step_count"`
+}
+
+// WorkflowSummary is an MCP list item.
 type WorkflowSummary struct {
 	ID          string           `json:"id"`
 	Name        string           `json:"name"`
@@ -96,14 +104,14 @@ func (h *Handler) listWorkflows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	text := strings.ToLower(r.URL.Query().Get("q"))
-	items := make([]WorkflowSummary, 0, len(recs))
+	items := make([]workflowListItem, 0, len(recs))
 	for _, rec := range recs {
 		if text != "" && !strings.Contains(strings.ToLower(rec.Definition.Name+" "+rec.Definition.Description), text) {
 			continue
 		}
-		items = append(items, summaryOf(rec))
+		items = append(items, workflowListItem{workflowView: viewOf(rec), StepCount: len(rec.Definition.Steps)})
 	}
-	restx.WriteJSON(w, http.StatusOK, restx.Paginate(items, func(s WorkflowSummary) string { return s.ID }, q))
+	restx.WriteJSON(w, http.StatusOK, restx.Paginate(items, func(s workflowListItem) string { return s.Definition.ID }, q))
 }
 
 // prepare normalizes and validates an input definition for id.
@@ -265,8 +273,9 @@ func (h *Handler) deleteWorkflow(w http.ResponseWriter, r *http.Request) {
 
 // ValidationResult is the body of the validate endpoints.
 type ValidationResult struct {
-	Valid  bool              `json:"valid"`
-	Errors []ValidationIssue `json:"errors"`
+	Valid    bool              `json:"valid"`
+	Problems []string          `json:"problems"` // editor format
+	Errors   []ValidationIssue `json:"errors"`   // docs/06 format
 }
 
 // ValidationIssue is one validation problem.
@@ -275,15 +284,16 @@ type ValidationIssue struct {
 }
 
 func validationOf(def *workflow.Definition) ValidationResult {
-	res := ValidationResult{Valid: true, Errors: []ValidationIssue{}}
+	res := ValidationResult{Valid: true, Problems: []string{}, Errors: []ValidationIssue{}}
 	if err := def.Validate(); err != nil {
 		res.Valid = false
 		if ve, ok := err.(*workflow.ValidationError); ok {
-			for _, p := range ve.Problems {
-				res.Errors = append(res.Errors, ValidationIssue{Message: p})
-			}
+			res.Problems = append(res.Problems, ve.Problems...)
 		} else {
-			res.Errors = append(res.Errors, ValidationIssue{Message: err.Error()})
+			res.Problems = append(res.Problems, err.Error())
+		}
+		for _, p := range res.Problems {
+			res.Errors = append(res.Errors, ValidationIssue{Message: p})
 		}
 	}
 	return res
@@ -347,20 +357,52 @@ func (h *Handler) writeDryRun(w http.ResponseWriter, ctx context.Context, rec Wo
 }
 
 func (h *Handler) dryRun(ctx context.Context, rec WorkflowRecord, inputs map[string]any) (*workflow.Impact, error) {
-	in, err := unwrapSecrets(rec.Definition, inputs)
+	return h.dryRunDef(ctx, rec.Definition, inputs)
+}
+
+// dryRunDef previews def (side-effect free); bare secret references are
+// accepted because nothing is resolved or sent.
+func (h *Handler) dryRunDef(ctx context.Context, def *workflow.Definition, inputs map[string]any) (*workflow.Impact, error) {
+	in, err := unwrapSecrets(def, inputs, anyString)
 	if err != nil {
 		return nil, err
 	}
-	imp, err := h.d.Engine.DryRun(ctx, rec.Definition, in)
+	imp, err := h.d.Engine.DryRun(ctx, def, in)
 	return imp, apiErr(err)
 }
 
-// RunAccepted is the 202 body of a started run.
+// dryRunDefinition previews an unsaved definition: {definition, inputs}
+// → Impact.
+func (h *Handler) dryRunDefinition(w http.ResponseWriter, r *http.Request) {
+	if _, ok := restx.Allow(h.d.Authz, w, r, "workflow.dry_run", "workflow"); !ok {
+		return
+	}
+	var body struct {
+		Definition *workflowInput `json:"definition"`
+		Inputs     map[string]any `json:"inputs"`
+	}
+	if !restx.Decode(w, r, &body, false) {
+		return
+	}
+	if body.Definition == nil {
+		writeErr(w, restx.InvalidField("definition", "required"))
+		return
+	}
+	imp, err := h.dryRunDef(r.Context(), &body.Definition.Definition, body.Inputs)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	restx.WriteJSON(w, http.StatusOK, imp)
+}
+
+// RunAccepted is the 202 body of a started run: the queued Run plus
+// run_id/state/links.
 type RunAccepted struct {
-	RunID      string             `json:"run_id"`
-	WorkflowID string             `json:"workflow_id"`
-	State      workflow.RunStatus `json:"state"`
-	Links      map[string]string  `json:"links"`
+	*workflow.Run
+	RunID string             `json:"run_id"`
+	State workflow.RunStatus `json:"state"`
+	Links map[string]string  `json:"links"`
 }
 
 func runLinks(id string) map[string]string {
@@ -372,7 +414,7 @@ func (h *Handler) startRun(ctx context.Context, rec WorkflowRecord, inputs map[s
 	if !rec.Enabled {
 		return nil, &contracts.Error{Code: contracts.ErrConflict, Message: "workflow is disabled", Details: map[string]any{"reason": "disabled"}}
 	}
-	in, err := unwrapSecrets(rec.Definition, inputs)
+	in, err := unwrapSecrets(rec.Definition, inputs, h.bareSecret(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +453,7 @@ func (h *Handler) runWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", "/api/v1/runs/"+run.ID)
-	restx.WriteJSON(w, http.StatusAccepted, RunAccepted{RunID: run.ID, WorkflowID: run.WorkflowID, State: run.Status, Links: runLinks(run.ID)})
+	restx.WriteJSON(w, http.StatusAccepted, RunAccepted{Run: run, RunID: run.ID, State: run.Status, Links: runLinks(run.ID)})
 }
 
 func (h *Handler) workflowNodes(w http.ResponseWriter, r *http.Request) {

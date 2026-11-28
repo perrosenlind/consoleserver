@@ -357,7 +357,8 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	macroRunner := &macro.Runner{Broker: o.Broker, Approvals: approvalWaiter{approvals}, Logger: log}
 	if s.Flows, err = workflowapi.New(workflowapi.Deps{Engine: s.Workflows, Workflows: s.FlowStore.Workflows,
 		Macros: s.FlowStore.Macros, MacroRunner: macroRunner, Scheduler: s.Scheduler, Runs: s.FlowStore.Runs, Authz: o.Authz, Logger: log,
-		Risk: riskapi.NewWorkflowRisk(s.Risk), SessionVendor: sessionVendor(s.Stores.Adapters, s.Stores.Devices, o.Broker)}); err != nil {
+		Risk: riskapi.NewWorkflowRisk(s.Risk), SessionVendor: sessionVendor(s.Stores.Adapters, s.Stores.Devices, o.Broker),
+		DeviceSession: devs.SessionFor, GroupMembers: devs.GroupMembers, SecretExists: secretExists(s.Vault)}); err != nil {
 		return nil, fmt.Errorf("workflow api: %w", err)
 	}
 	a.onClose(func(context.Context) error { s.Flows.Close(); return nil })

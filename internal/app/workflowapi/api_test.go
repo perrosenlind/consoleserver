@@ -225,7 +225,9 @@ func TestWorkflowRunAndRuns(t *testing.T) {
 			t.Fatalf("dry run %v", m)
 		}
 	}
-	e.expect(e.do("POST", "/api/v1/workflows/wf-a/dry-run", map[string]any{"inputs": map[string]any{"pw": "literal"}}), http.StatusBadRequest)
+	// Dry runs accept bare secret references (nothing is resolved) but not malformed objects.
+	e.expect(e.do("POST", "/api/v1/workflows/wf-a/dry-run", map[string]any{"inputs": map[string]any{"pw": "vault:lab"}}), http.StatusOK)
+	e.expect(e.do("POST", "/api/v1/workflows/wf-a/dry-run", map[string]any{"inputs": map[string]any{"pw": map[string]any{"x": 1}}}), http.StatusBadRequest)
 	e.expect(e.do("POST", "/api/v1/workflows/wf-a/dry-run", "{"), http.StatusBadRequest)
 	e.expect(e.do("POST", "/api/v1/workflows/nope/dry-run", nil), http.StatusNotFound)
 	e.expect(e.do("POST", "/api/v1/workflows/wf-a/run", "{"), http.StatusBadRequest)
@@ -258,7 +260,7 @@ func TestWorkflowRunAndRuns(t *testing.T) {
 		t.Fatalf("page2 %+v", page)
 	}
 	e.do("GET", "/api/v1/runs?state=running,queued", nil).json(t, &page)
-	if len(page.Items) != 1 || page.Items[0].ID != slowID || page.Items[0].Steps[workflow.StepRunning] != 1 {
+	if len(page.Items) != 1 || page.Items[0].ID != slowID || page.Items[0].StepCounts[workflow.StepRunning] != 1 {
 		t.Fatalf("state filter %+v", page.Items)
 	}
 	e.do("GET", "/api/v1/runs?state=succeeded&workflow_id=wf-a", nil).json(t, &page)
@@ -381,13 +383,18 @@ func TestMacroCRUDAndRun(t *testing.T) {
 	e.expect(e.do("POST", "/api/v1/macros/mc-a/run", nil), http.StatusBadRequest)
 	e.expect(e.do("POST", "/api/v1/macros/nope/run", map[string]any{"session_id": "s1"}), http.StatusNotFound)
 
-	r = e.do("POST", "/api/v1/macros/mc-a/run", map[string]any{"session_id": "s1"})
-	e.expect(r, http.StatusAccepted)
-	runID := r.m(t)["run_id"].(string)
-	if !strings.HasPrefix(runID, macroRunPrefix) {
-		t.Fatalf("run id %q", runID)
+	// Synchronous single-target run returns macro.Result (+ run_id).
+	r = e.do("POST", "/api/v1/macros/mc-a/run", map[string]any{"session_id": "s1", "inputs": map[string]any{"x": 1}})
+	e.expect(r, http.StatusOK)
+	var single struct {
+		macro.Result
+		RunID string `json:"run_id"`
 	}
-	run := waitMacro(t, e.h, runID)
+	r.json(t, &single)
+	if single.Status != macro.StatusSucceeded || single.SessionID != "s1" || len(single.Transcript) == 0 || !strings.HasPrefix(single.RunID, macroRunPrefix) {
+		t.Fatalf("sync result %s", r.Body.String())
+	}
+	run := waitMacro(t, e.h, single.RunID)
 	if run.State != MacroRunSucceeded || len(run.Results) != 1 || run.Principal.Name != "tester" {
 		t.Fatalf("macro run %+v", run)
 	}
@@ -398,8 +405,13 @@ func TestMacroCRUDAndRun(t *testing.T) {
 
 	// Multi-session run with one failure → failed.
 	r = e.do("POST", "/api/v1/macros/mc-a/run", map[string]any{"session_id": "s1", "session_ids": []string{"s2", "s1", " "}})
-	e.expect(r, http.StatusAccepted)
-	run = waitMacro(t, e.h, r.m(t)["run_id"].(string))
+	e.expect(r, http.StatusOK)
+	var group macroGroupResult
+	r.json(t, &group)
+	if group.Status != MacroRunFailed || len(group.Results) != 2 || len(group.Transcript) < 3 || group.Transcript[0].Kind != macro.EntryInfo {
+		t.Fatalf("group result %s", r.Body.String())
+	}
+	run = waitMacro(t, e.h, group.RunID)
 	if run.State != MacroRunFailed || len(run.Results) != 2 || run.Error == "" {
 		t.Fatalf("multi %+v", run)
 	}
@@ -423,7 +435,7 @@ func TestMacroCRUDAndRun(t *testing.T) {
 	// Cancel a run that waits for a prompt that never comes.
 	e.expect(e.do("PATCH", "/api/v1/macros/mc-a", map[string]any{"steps": []any{
 		map[string]any{"op": "send", "text": "x"}, map[string]any{"op": "wait_for", "pattern": "never", "timeout": "1m"}}}), http.StatusOK)
-	r = e.do("POST", "/api/v1/macros/mc-a/run", map[string]any{"session_id": "s3"})
+	r = e.do("POST", "/api/v1/macros/mc-a/run", map[string]any{"session_id": "s3", "async": true})
 	e.expect(r, http.StatusAccepted)
 	id := r.m(t)["run_id"].(string)
 	waitSent(t, e.broker, "s3")

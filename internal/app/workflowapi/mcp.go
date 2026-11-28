@@ -49,6 +49,7 @@ func (h *Handler) mcpTools() []mcp.Tool {
 			InputSchema: schemaJSON(`{"type":"object","additionalProperties":false,"properties":{` +
 				`"macro_id":{"type":"string"},"name":{"type":"string"},` +
 				`"session_id":{"type":"string"},"session_ids":{"type":"array","maxItems":32,"items":{"type":"string"}},` +
+				`"device_id":{"type":"string","description":"Run on this device's session"},"group_id":{"type":"string","description":"Run on every device of this group (max 32)"},` +
 				`"vars":{"type":"object","additionalProperties":{"type":"string"}},"dry_run":{"type":"boolean","default":false},` + waitProp + `}}`),
 			Annotations: run, Handler: h.mcpRunMacro},
 		{Name: "list_workflows", Title: "List workflows",
@@ -125,6 +126,8 @@ func (h *Handler) mcpRunMacro(ctx context.Context, call mcp.Call) (*mcp.Result, 
 		Name       string            `json:"name"`
 		SessionID  string            `json:"session_id"`
 		SessionIDs []string          `json:"session_ids"`
+		DeviceID   string            `json:"device_id"`
+		GroupID    string            `json:"group_id"`
 		Vars       map[string]string `json:"vars"`
 		DryRun     bool              `json:"dry_run"`
 		WaitMS     int               `json:"wait_ms"`
@@ -136,9 +139,11 @@ func (h *Handler) mcpRunMacro(ctx context.Context, call mcp.Call) (*mcp.Result, 
 	if err != nil {
 		return nil, err
 	}
-	sessions, err := MacroRunRequest{SessionID: a.SessionID, SessionIDs: a.SessionIDs}.sessions()
-	if err != nil {
-		return nil, mcp.InvalidParams("%s", restxMessage(err))
+	req := MacroRunRequest{SessionID: a.SessionID, SessionIDs: a.SessionIDs, Device: a.DeviceID, DeviceGroup: a.GroupID}
+	if a.DeviceID == "" && a.GroupID == "" {
+		if _, err := req.sessions(); err != nil {
+			return nil, mcp.InvalidParams("%s", restxMessage(err))
+		}
 	}
 	if err := h.allowMCP(call, "macro.run", "macro:"+id); err != nil {
 		return nil, err
@@ -147,12 +152,16 @@ func (h *Handler) mcpRunMacro(ctx context.Context, call mcp.Call) (*mcp.Result, 
 	if err != nil {
 		return nil, notFoundAs(err, "macro", id)
 	}
+	targets, err := h.resolveTargets(ctx, req, !a.DryRun)
+	if err != nil {
+		return nil, err
+	}
 	if a.DryRun {
-		return jsonResult(map[string]any{"dry_run": true, "impact": h.macroImpact(rec.Macro, sessions, a.Vars)}), nil
+		return jsonResult(map[string]any{"dry_run": true, "impact": h.macroImpact(rec.Macro, targetNames(targets), a.Vars)}), nil
 	}
 	p := call.Principal
 	p.Source = contracts.SourceMCP
-	run, err := h.startMacro(ctx, rec, sessions, a.Vars, p)
+	run, err := h.startMacro(rec, targets, a.Vars, nil, p)
 	if err != nil {
 		return nil, err
 	}

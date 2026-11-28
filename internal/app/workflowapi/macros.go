@@ -43,6 +43,7 @@ type macroInput struct {
 	Enabled   *bool      `json:"enabled,omitempty"`
 	CreatedAt *time.Time `json:"created_at,omitempty"` // read-only; ignored
 	UpdatedAt *time.Time `json:"updated_at,omitempty"` // read-only; ignored
+	StepCount *int       `json:"step_count,omitempty"` // read-only (list items); ignored
 }
 
 // MacroSummary is a list item.
@@ -67,10 +68,16 @@ func macroSummaryOf(r MacroRecord) MacroSummary {
 		Vars: r.Macro.Vars, Enabled: r.Enabled, StepCount: len(r.Macro.Steps), CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 }
 
-// filterMacros applies the vendor and free-text filters.
-func filterMacros(recs []MacroRecord, vendor, q string) []MacroSummary {
+// macroListItem is a REST list item: the full macro plus step_count.
+type macroListItem struct {
+	macroView
+	StepCount int `json:"step_count"`
+}
+
+// filterMacroRecords applies the vendor and free-text filters.
+func filterMacroRecords(recs []MacroRecord, vendor, q string) []MacroRecord {
 	q = strings.ToLower(q)
-	out := make([]MacroSummary, 0, len(recs))
+	out := make([]MacroRecord, 0, len(recs))
 	for _, r := range recs {
 		if vendor != "" && r.Macro.Vendor != "" && !strings.EqualFold(r.Macro.Vendor, vendor) {
 			continue
@@ -78,6 +85,16 @@ func filterMacros(recs []MacroRecord, vendor, q string) []MacroSummary {
 		if q != "" && !strings.Contains(strings.ToLower(r.Macro.Name+" "+r.Macro.Description), q) {
 			continue
 		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// filterMacros returns MCP summaries.
+func filterMacros(recs []MacroRecord, vendor, q string) []MacroSummary {
+	recs = filterMacroRecords(recs, vendor, q)
+	out := make([]MacroSummary, 0, len(recs))
+	for _, r := range recs {
 		out = append(out, macroSummaryOf(r))
 	}
 	return out
@@ -99,8 +116,12 @@ func (h *Handler) listMacros(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	items := filterMacros(recs, r.URL.Query().Get("vendor"), r.URL.Query().Get("q"))
-	restx.WriteJSON(w, http.StatusOK, restx.Paginate(items, func(s MacroSummary) string { return s.ID }, q))
+	recs = filterMacroRecords(recs, r.URL.Query().Get("vendor"), r.URL.Query().Get("q"))
+	items := make([]macroListItem, 0, len(recs))
+	for _, rec := range recs {
+		items = append(items, macroListItem{macroView: macroViewOf(rec), StepCount: len(rec.Macro.Steps)})
+	}
+	restx.WriteJSON(w, http.StatusOK, restx.Paginate(items, func(s macroListItem) string { return s.Macro.ID }, q))
 }
 
 func prepareMacro(in *macroInput, id string) (*macro.Macro, error) {
@@ -234,12 +255,18 @@ func (h *Handler) deleteMacro(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// MacroRunRequest is the body of POST /macros/{id}/run.
+// MacroRunRequest is the body of POST /macros/{id}/run. Exactly one target
+// form is used: session_id and/or session_ids, device, or device_group.
 type MacroRunRequest struct {
-	SessionID  string            `json:"session_id,omitempty"`
-	SessionIDs []string          `json:"session_ids,omitempty"`
-	Vars       map[string]string `json:"vars,omitempty"`
-	DryRun     bool              `json:"dry_run,omitempty"`
+	SessionID   string            `json:"session_id,omitempty"`
+	SessionIDs  []string          `json:"session_ids,omitempty"`
+	Device      string            `json:"device,omitempty"`       // device id → its session (Deps.DeviceSession)
+	DeviceGroup string            `json:"device_group,omitempty"` // group id → members (Deps.GroupMembers)
+	Vars        map[string]string `json:"vars,omitempty"`
+	Inputs      map[string]any    `json:"inputs,omitempty"` // visible to templates as inputs.*
+	DryRun      bool              `json:"dry_run,omitempty"`
+	// Async returns 202 {run_id} immediately instead of waiting for the result.
+	Async bool `json:"async,omitempty"`
 }
 
 func (q MacroRunRequest) sessions() ([]string, error) {
@@ -247,19 +274,98 @@ func (q MacroRunRequest) sessions() ([]string, error) {
 	if q.SessionID != "" {
 		ids = append([]string{q.SessionID}, ids...)
 	}
-	out := ids[:0]
+	return dedupTargets(ids, "session_id", "session_id or session_ids required")
+}
+
+func dedupTargets(ids []string, field, missing string) ([]string, error) {
+	var out []string
 	for _, id := range ids {
 		if id = strings.TrimSpace(id); id != "" && !slices.Contains(out, id) {
 			out = append(out, id)
 		}
 	}
 	if len(out) == 0 {
-		return nil, restx.InvalidField("session_id", "session_id or session_ids required")
+		return nil, restx.InvalidField(field, missing)
 	}
 	if len(out) > MaxMacroTargets {
-		return nil, restx.InvalidField("session_ids", fmt.Sprintf("at most %d sessions", MaxMacroTargets))
+		return nil, restx.InvalidField(field, fmt.Sprintf("at most %d targets", MaxMacroTargets))
 	}
 	return out, nil
+}
+
+// resolveTargets maps the request to macro targets. With open=false
+// (dry runs) devices are not mapped to sessions, so nothing is opened.
+func (h *Handler) resolveTargets(ctx context.Context, q MacroRunRequest, open bool) ([]macro.Target, error) {
+	forms := 0
+	for _, set := range []bool{q.SessionID != "" || len(q.SessionIDs) > 0, q.Device != "", q.DeviceGroup != ""} {
+		if set {
+			forms++
+		}
+	}
+	if forms > 1 {
+		return nil, restx.Invalid("use only one of session_id/session_ids, device or device_group")
+	}
+	var devices []string
+	switch {
+	case q.Device != "":
+		devices = []string{q.Device}
+	case q.DeviceGroup != "":
+		if h.d.GroupMembers == nil {
+			return nil, contracts.Errf(contracts.ErrUnavailable, "device group targets are not configured")
+		}
+		members, err := h.d.GroupMembers(ctx, q.DeviceGroup)
+		if err != nil {
+			return nil, err
+		}
+		if devices, err = dedupTargets(members, "device_group", "device group has no members"); err != nil {
+			return nil, err
+		}
+	default:
+		ids, err := q.sessions()
+		if err != nil {
+			return nil, err
+		}
+		out := make([]macro.Target, len(ids))
+		for i, id := range ids {
+			out[i] = h.target(ctx, "", id)
+		}
+		return out, nil
+	}
+	out := make([]macro.Target, 0, len(devices))
+	for _, dev := range devices {
+		if !open {
+			out = append(out, macro.Target{DeviceID: dev})
+			continue
+		}
+		if h.d.DeviceSession == nil {
+			return nil, contracts.Errf(contracts.ErrUnavailable, "device targets are not configured")
+		}
+		sid, err := h.d.DeviceSession(ctx, dev)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, h.target(ctx, dev, sid))
+	}
+	return out, nil
+}
+
+func (h *Handler) target(ctx context.Context, device, session string) macro.Target {
+	t := macro.Target{DeviceID: device, SessionID: session}
+	if h.d.SessionVendor != nil {
+		t.Vendor = h.d.SessionVendor(ctx, session)
+	}
+	return t
+}
+
+func targetNames(ts []macro.Target) []string {
+	out := make([]string, len(ts))
+	for i, t := range ts {
+		out[i] = t.SessionID
+		if out[i] == "" {
+			out[i] = "device:" + t.DeviceID
+		}
+	}
+	return out
 }
 
 // MacroImpact is a macro dry-run preview.
@@ -303,24 +409,68 @@ func (h *Handler) macroImpact(m *macro.Macro, sessions []string, vars map[string
 	return imp
 }
 
-// startMacro runs a stored macro asynchronously on sessions.
-func (h *Handler) startMacro(ctx context.Context, rec MacroRecord, sessions []string, vars map[string]string, p contracts.Principal) (MacroRun, error) {
+// startMacro runs a stored macro asynchronously on targets.
+func (h *Handler) startMacro(rec MacroRecord, targets []macro.Target, vars map[string]string, inputs map[string]any, p contracts.Principal) (MacroRun, error) {
 	if !rec.Enabled {
 		return MacroRun{}, &contracts.Error{Code: contracts.ErrConflict, Message: "macro is disabled", Details: map[string]any{"reason": "disabled"}}
-	}
-	targets := make([]macro.Target, len(sessions))
-	for i, s := range sessions {
-		targets[i] = macro.Target{SessionID: s}
-		if h.d.SessionVendor != nil {
-			targets[i].Vendor = h.d.SessionVendor(ctx, s)
-		}
 	}
 	src := contracts.SourceMacro
 	if p.Source == contracts.SourceMCP {
 		src = contracts.SourceMCP // risk-checked as MCP (ADR-024)
 	}
-	opts := macro.Options{Source: src, PrincipalName: p.Name, Vars: vars}
+	opts := macro.Options{Source: src, PrincipalName: p.Name, Vars: vars, Inputs: inputs}
 	return h.macros.start(h.d.MacroRunner, rec.Macro, targets, opts, p)
+}
+
+// macroRunResult is the synchronous response for one target: the
+// macro.Result plus run id and target.
+type macroRunResult struct {
+	*macro.Result
+	RunID  string       `json:"run_id"`
+	Target macro.Target `json:"target"`
+}
+
+// macroGroupResult is the synchronous response for several targets. It
+// is shaped like macro.Result (aggregate status, transcripts concatenated
+// with a header per target) and carries per-target results.
+type macroGroupResult struct {
+	RunID      string              `json:"run_id"`
+	MacroID    string              `json:"macro_id"`
+	SessionID  string              `json:"session_id"`
+	Status     string              `json:"status"`
+	Error      string              `json:"error,omitempty"`
+	FailedStep int                 `json:"failed_step"`
+	Vars       map[string]string   `json:"vars"`
+	Transcript []macro.Entry       `json:"transcript"`
+	StartedAt  time.Time           `json:"started_at"`
+	FinishedAt time.Time           `json:"finished_at"`
+	Results    []MacroTargetResult `json:"results"`
+}
+
+func resultOf(run MacroRun, tr MacroTargetResult) *macro.Result {
+	if tr.Result != nil {
+		return tr.Result
+	}
+	return &macro.Result{MacroID: run.MacroID, SessionID: tr.Target.SessionID, Status: macro.StatusFailed, Error: tr.Error,
+		FailedStep: -1, Vars: map[string]string{}, Transcript: []macro.Entry{}, StartedAt: run.CreatedAt, FinishedAt: run.FinishedAt}
+}
+
+func syncResult(run MacroRun) any {
+	if len(run.Results) == 1 {
+		return macroRunResult{Result: resultOf(run, run.Results[0]), RunID: run.ID, Target: run.Results[0].Target}
+	}
+	g := macroGroupResult{RunID: run.ID, MacroID: run.MacroID, Status: run.State, Error: run.Error, FailedStep: -1,
+		Vars: map[string]string{}, Transcript: []macro.Entry{}, StartedAt: run.CreatedAt, FinishedAt: run.FinishedAt, Results: run.Results}
+	for _, tr := range run.Results {
+		name := tr.Target.SessionID
+		if tr.Target.DeviceID != "" {
+			name = tr.Target.DeviceID + " (" + name + ")"
+		}
+		res := resultOf(run, tr)
+		g.Transcript = append(g.Transcript, macro.Entry{TS: res.StartedAt, Kind: macro.EntryInfo, Step: -1, Text: "== " + name + ": " + string(res.Status) + " ==\n"})
+		g.Transcript = append(g.Transcript, res.Transcript...)
+	}
+	return g
 }
 
 func (h *Handler) runMacro(w http.ResponseWriter, r *http.Request) {
@@ -332,21 +482,30 @@ func (h *Handler) runMacro(w http.ResponseWriter, r *http.Request) {
 	if !restx.Decode(w, r, &body, false) {
 		return
 	}
-	sessions, err := body.sessions()
+	dry := body.DryRun || r.Header.Get(HeaderDryRun) == "1"
+	targets, err := h.resolveTargets(r.Context(), body, !dry)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	if body.DryRun || r.Header.Get(HeaderDryRun) == "1" {
-		restx.WriteJSON(w, http.StatusOK, map[string]any{"dry_run": true, "impact": h.macroImpact(rec.Macro, sessions, body.Vars)})
+	if dry {
+		restx.WriteJSON(w, http.StatusOK, map[string]any{"dry_run": true, "impact": h.macroImpact(rec.Macro, targetNames(targets), body.Vars)})
 		return
 	}
-	run, err := h.startMacro(r.Context(), rec, sessions, body.Vars, restx.Principal(r))
+	run, err := h.startMacro(rec, targets, body.Vars, body.Inputs, restx.Principal(r))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	w.Header().Set("Location", "/api/v1/macro-runs/"+run.ID)
+	if !body.Async {
+		// Wait for the result (bounded by the macro's MaxDuration); if the
+		// client goes away the run continues and stays under /macro-runs.
+		if done, ok := h.macros.wait(r.Context(), run.ID); ok && done.State != MacroRunRunning {
+			restx.WriteJSON(w, http.StatusOK, syncResult(done))
+			return
+		}
+	}
 	restx.WriteJSON(w, http.StatusAccepted, map[string]any{"run_id": run.ID, "macro_id": run.MacroID, "state": run.State,
 		"links": map[string]string{"self": "/api/v1/macro-runs/" + run.ID, "cancel": "/api/v1/macro-runs/" + run.ID + "/cancel"}})
 }

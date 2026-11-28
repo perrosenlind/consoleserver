@@ -2,47 +2,60 @@
 // macros and schedules (docs/06-rest-api.md §5.5, docs/07-mcp.md §4.4),
 // plus their DB-backed stores (NewStores).
 //
-// Routes (all under /api/v1, JSON, errors as {"error": contracts.Error}):
+// Routes (all under /api/v1, JSON, errors as {"error": contracts.Error}).
+// The graphical editor (web/src/features/workflow-editor/api.ts) uses the
+// routes marked [ui]; the others follow docs/06 §5.5 and stay as aliases.
 //
-//	GET    /workflows                     list (summaries; ?limit=&cursor=)
-//	POST   /workflows                     create (body = definition + enabled) → 201
-//	POST   /workflows/validate            validate a definition → {valid, errors}
-//	GET    /workflows/schema              JSON Schema of definitions
-//	GET    /workflows/{id}                get (id or name:<name>; ETag = version)
-//	PUT    /workflows/{id}                replace (If-Match honoured)
+//	GET    /workflows                     [ui] list (full definitions + metadata; ?limit=&cursor=&q=)
+//	POST   /workflows                     [ui] create (body = Definition [+ enabled]) → 201
+//	POST   /workflows/validate            [ui] validate a Definition → {valid, problems, errors}
+//	POST   /workflows/dry-run             [ui] {definition, inputs} → Impact (unsaved definitions)
+//	GET    /workflows/schema              [ui] JSON Schema of definitions
+//	GET    /workflows/catalog             [ui] node catalog {items: NodeSpec[]} (= /workflow-nodes)
+//	GET    /workflows/{id}                [ui] get (id or name:<name>; ETag = version)
+//	PUT    /workflows/{id}                [ui] replace, bumps version (If-Match honoured)
 //	PATCH  /workflows/{id}                JSON merge patch (If-Match honoured)
-//	DELETE /workflows/{id}                delete (409 while schedules reference it) → 204
-//	POST   /workflows/{id}/validate       validate stored or {definition} → {valid, errors}
-//	POST   /workflows/{id}/dry-run        {inputs} → {impact}
-//	POST   /workflows/{id}/run            {inputs, dry_run?} → 202 {run_id,...}; X-CSD-Dry-Run: 1 = dry run
+//	DELETE /workflows/{id}                [ui] delete (409 while schedules reference it) → 204
+//	POST   /workflows/{id}/validate       validate stored or {definition} → {valid, problems, errors}
+//	POST   /workflows/{id}/dry-run        {inputs} → {dry_run, impact}
+//	POST   /workflows/{id}/runs           [ui] {inputs} → 202 Run (+ run_id, state, links)
+//	POST   /workflows/{id}/run            same; dry_run:true or X-CSD-Dry-Run: 1 → 200 {dry_run, impact}
 //	GET    /workflow-nodes                node catalog
-//	GET    /runs                          ?workflow_id=&state=&limit=&cursor= (newest first)
-//	GET    /runs/{id}                     full run state
-//	POST   /runs/{id}/cancel              → 202
-//	GET    /macros                        list
-//	POST   /macros                        create → 201
-//	GET    /macros/{id}                   get
-//	PUT    /macros/{id}                   replace
+//	GET    /runs                          [ui] ?workflow_id=&state=&limit=&cursor= (newest first)
+//	GET    /runs/{id}                     [ui] full Run
+//	POST   /runs/{id}/cancel              [ui] → 202 Run (cancellation requested)
+//	GET    /macros                        [ui] list (full macros + metadata)
+//	POST   /macros                        [ui] create → 201
+//	GET    /macros/{id}                   [ui] get
+//	PUT    /macros/{id}                   [ui] replace
 //	PATCH  /macros/{id}                   JSON merge patch
-//	DELETE /macros/{id}                   → 204
-//	POST   /macros/{id}/run               {session_id|session_ids, vars, dry_run?} → 202 {run_id} | 200 {impact}
+//	DELETE /macros/{id}                   [ui] → 204
+//	POST   /macros/{id}/run               [ui] {session_id|session_ids|device|device_group, vars, inputs, dry_run, async}
+//	                                      → 200 macro.Result (+ run_id) for one target, or an aggregate
+//	                                      result with per-target "results" for several; async:true → 202 {run_id}
 //	GET    /macro-runs                    list retained macro runs (newest first)
 //	GET    /macro-runs/{id}               macro run with per-session results
 //	POST   /macro-runs/{id}/cancel        → 202
-//	GET    /schedules                     list
-//	POST   /schedules                     create → 201
-//	POST   /schedules/preview             {schedule spec, count?} → {items: [fire times]}
-//	GET    /schedules/{id}                get
-//	PUT    /schedules/{id}                replace
+//	GET    /schedules                     [ui] list
+//	POST   /schedules                     [ui] create → 201
+//	POST   /schedules/preview             [ui] {schedule, n} or {<schedule fields>, count} → {times, items}
+//	GET    /schedules/{id}                [ui] get
+//	PUT    /schedules/{id}                [ui] replace
 //	PATCH  /schedules/{id}                JSON merge patch ({enabled:false} disables)
-//	DELETE /schedules/{id}                → 204
-//	POST   /schedules/{id}/enable         → schedule
-//	POST   /schedules/{id}/disable        → schedule
+//	DELETE /schedules/{id}                [ui] → 204
+//	POST   /schedules/{id}/enable         [ui] → schedule
+//	POST   /schedules/{id}/disable        [ui] → schedule
 //	GET    /schedules/{id}/next?count=5   upcoming fire times (count 1..100)
 //
+// Workflow ids "schema" and "catalog" are reserved (GET /workflows/schema and
+// /workflows/catalog shadow them); "validate" and "dry-run" are POST-only
+// literals and do not collide.
+//
 // Every handler calls restx.Allow with action "<resource>.<verb>" (workflow.*,
-// run.*, macro.*, schedule.*). Secret-typed workflow inputs accept only
-// {"secret_id": "..."}; literals are rejected with invalid_argument.
+// run.*, macro.*, schedule.*). Secret-typed workflow inputs accept
+// {"secret_id": "..."}; a bare string is accepted only when Deps.SecretExists
+// confirms it names a stored secret (dry runs accept bare references);
+// anything else is rejected with invalid_argument (reason secret_literal).
 package workflowapi
 
 import (
@@ -95,6 +108,14 @@ type Deps struct {
 	// SessionVendor optionally returns the vendor of the device behind a
 	// session so vendor-specific macros refuse foreign devices.
 	SessionVendor func(ctx context.Context, sessionID string) string
+	// DeviceSession resolves a device id to a broker session (opening one
+	// if needed) for macro runs with "device"/"device_group" targets.
+	DeviceSession func(ctx context.Context, deviceID string) (string, error)
+	// GroupMembers returns the device ids of a device group.
+	GroupMembers func(ctx context.Context, group string) ([]string, error)
+	// SecretExists reports whether id names a stored secret; when set, bare
+	// string references are accepted for secret-typed inputs.
+	SecretExists func(ctx context.Context, id string) bool
 	// MaxConcurrentMacroRuns (default 4) and MaxRetainedMacroRuns
 	// (default 100) bound the asynchronous macro run tracker.
 	MaxConcurrentMacroRuns int
@@ -151,7 +172,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		{"GET " + p + "/workflows", h.listWorkflows},
 		{"POST " + p + "/workflows", h.createWorkflow},
 		{"POST " + p + "/workflows/validate", h.validateWorkflowBody},
+		{"POST " + p + "/workflows/dry-run", h.dryRunDefinition},
 		{"GET " + p + "/workflows/schema", h.workflowSchema},
+		{"GET " + p + "/workflows/catalog", h.workflowNodes},
 		{"GET " + p + "/workflows/{id}", h.getWorkflow},
 		{"PUT " + p + "/workflows/{id}", h.putWorkflow},
 		{"PATCH " + p + "/workflows/{id}", h.patchWorkflow},
@@ -159,6 +182,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		{"POST " + p + "/workflows/{id}/validate", h.validateWorkflow},
 		{"POST " + p + "/workflows/{id}/dry-run", h.dryRunWorkflow},
 		{"POST " + p + "/workflows/{id}/run", h.runWorkflow},
+		{"POST " + p + "/workflows/{id}/runs", h.runWorkflow},
 		{"GET " + p + "/workflow-nodes", h.workflowNodes},
 		{"GET " + p + "/runs", h.listRuns},
 		{"GET " + p + "/runs/{id}", h.getRun},
@@ -276,8 +300,9 @@ func decodeStrict(b []byte, dst any) error {
 }
 
 // unwrapSecrets converts {"secret_id": "..."} values of secret-typed inputs
-// to the plain references the engine expects and rejects literals.
-func unwrapSecrets(def *workflow.Definition, inputs map[string]any) (map[string]any, error) {
+// to the plain references the engine expects. A bare string is accepted
+// only when bare(s) is true (nil bare rejects all of them).
+func unwrapSecrets(def *workflow.Definition, inputs map[string]any, bare func(string) bool) (map[string]any, error) {
 	out := make(map[string]any, len(inputs))
 	for k, v := range inputs {
 		out[k] = v
@@ -290,17 +315,30 @@ func unwrapSecrets(def *workflow.Definition, inputs map[string]any) (map[string]
 		if !ok || v == nil {
 			continue
 		}
+		if str, isStr := v.(string); isStr && str != "" && bare != nil && bare(str) {
+			continue
+		}
 		m, isObj := v.(map[string]any)
 		id, isStr := m["secret_id"].(string)
 		if !isObj || !isStr || id == "" || len(m) != 1 {
 			return nil, &contracts.Error{Code: contracts.ErrInvalid,
-				Message: "input " + in.Name + ": secret inputs accept only {\"secret_id\": \"...\"}",
+				Message: "input " + in.Name + ": secret inputs accept only {\"secret_id\": \"...\"} or the id of a stored secret",
 				Details: map[string]any{"field": "inputs." + in.Name, "reason": "secret_literal"}}
 		}
 		out[in.Name] = id
 	}
 	return out, nil
 }
+
+// bareSecret returns the bare-reference check for unwrapSecrets.
+func (h *Handler) bareSecret(ctx context.Context) func(string) bool {
+	if h.d.SecretExists == nil {
+		return nil
+	}
+	return func(id string) bool { return h.d.SecretExists(ctx, id) }
+}
+
+func anyString(string) bool { return true }
 
 // waitMS clamps a wait in milliseconds to 0..60000.
 func waitMS(ms int) time.Duration {

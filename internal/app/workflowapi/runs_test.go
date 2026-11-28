@@ -107,7 +107,7 @@ func timeKeyID(i int) string {
 
 func TestReservedWorkflowIDs(t *testing.T) {
 	e := newEnv(t)
-	for _, id := range []string{"schema", "validate"} {
+	for _, id := range []string{"schema", "catalog"} {
 		e.expect(e.do("POST", "/api/v1/workflows", simpleWorkflow(id)), http.StatusBadRequest)
 		if _, err := e.stores.Workflows.Create(context.Background(), &workflow.Definition{ID: id, Name: id}, true); !hasCode(err, contracts.ErrInvalid) {
 			t.Fatalf("%s: %v", id, err)

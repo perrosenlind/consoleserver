@@ -235,3 +235,18 @@ func TestMirrorBrokerApprovals(t *testing.T) {
 		t.Fatal(fb.decisions)
 	}
 }
+
+func TestSecretExists(t *testing.T) {
+	a, _, _ := build(t)
+	id, err := vaultPutter{a.Services.Vault}.PutSecret(context.Background(), "wf-secret", "generic", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := secretExists(a.Services.Vault)
+	if !f(context.Background(), id) || !f(context.Background(), "vault:"+id) || f(context.Background(), "nope") {
+		t.Fatal("secretExists")
+	}
+	if secretExists(nil)(context.Background(), id) {
+		t.Fatal("nil vault")
+	}
+}

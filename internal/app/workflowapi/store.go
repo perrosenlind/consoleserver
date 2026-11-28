@@ -209,7 +209,7 @@ func nameOr(name, id string) string {
 var idPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
 
 // reservedWorkflowIDs collide with literal routes under /workflows/.
-var reservedWorkflowIDs = []string{"schema", "validate"}
+var reservedWorkflowIDs = []string{"schema", "catalog"}
 
 func newDocID(prefix string) string { return prefix + strings.ToLower(db.NewID()) }
 

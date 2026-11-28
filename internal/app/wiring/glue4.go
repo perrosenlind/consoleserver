@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/agentclient"
@@ -312,4 +313,15 @@ func (l liveFirstLogs) ExportLog(ctx context.Context, id string, from, to time.T
 
 func (l liveFirstLogs) ResolveRange(ctx context.Context, id string, from, to time.Time, fb, tb string) (time.Time, time.Time, error) {
 	return l.stored.ResolveRange(ctx, id, from, to, fb, tb)
+}
+
+// secretExists reports whether a vault secret id exists (metadata only).
+func secretExists(v *secrets.Vault) func(ctx context.Context, id string) bool {
+	return func(ctx context.Context, id string) bool {
+		if v == nil {
+			return false
+		}
+		_, err := v.Get(ctx, strings.TrimPrefix(id, "vault:"))
+		return err == nil
+	}
 }

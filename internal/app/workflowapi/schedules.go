@@ -40,7 +40,7 @@ func (t *scheduleTrigger) TriggerWorkflow(ctx context.Context, req schedule.Trig
 	if !rec.Enabled {
 		return "", contracts.Errf(contracts.ErrConflict, "workflow is disabled")
 	}
-	in, err := unwrapSecrets(rec.Definition, req.Inputs)
+	in, err := unwrapSecrets(rec.Definition, req.Inputs, nil)
 	if err != nil {
 		return "", err
 	}
@@ -71,12 +71,18 @@ func (h *Handler) checkScheduleTarget(ctx context.Context, sc *schedule.Schedule
 		return err
 	}
 	sc.WorkflowID = rec.Definition.ID // resolve name:<name>
-	in, err := unwrapSecrets(rec.Definition, sc.Inputs)
+	in, err := unwrapSecrets(rec.Definition, sc.Inputs, h.bareSecret(ctx))
 	if err != nil {
 		return err
 	}
 	if _, err := rec.Definition.CoerceInputs(in); err != nil {
 		return apiErr(err)
+	}
+	// Store secrets in the canonical {secret_id} form the trigger expects.
+	for _, def := range rec.Definition.Inputs {
+		if ref, ok := in[def.Name].(string); ok && def.Type == workflow.InputSecret {
+			sc.Inputs[def.Name] = map[string]any{"secret_id": ref}
+		}
 	}
 	return nil
 }
@@ -274,9 +280,11 @@ func (h *Handler) disableSchedule(w http.ResponseWriter, r *http.Request) {
 	h.setScheduleEnabled(w, r, false)
 }
 
-// Upcoming is the body of the next/preview endpoints.
+// Upcoming is the body of the next/preview endpoints (times = items; the
+// editor reads times).
 type Upcoming struct {
 	Items []time.Time `json:"items"`
+	Times []time.Time `json:"times"`
 }
 
 func parseCount(s string) (int, error) {
@@ -295,7 +303,7 @@ func (h *Handler) upcoming(sc *schedule.Schedule, n int) Upcoming {
 	if items == nil {
 		items = []time.Time{}
 	}
-	return Upcoming{Items: items}
+	return Upcoming{Items: items, Times: items}
 }
 
 func (h *Handler) nextSchedule(w http.ResponseWriter, r *http.Request) {
@@ -320,14 +328,19 @@ func (h *Handler) previewSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		schedule.Schedule
-		Count int `json:"count,omitempty"`
+		Count  int                `json:"count,omitempty"`
+		Nested *schedule.Schedule `json:"schedule,omitempty"` // editor form {schedule, n}
+		N      int                `json:"n,omitempty"`
 	}
 	if !restx.Decode(w, r, &body, false) {
 		return
 	}
-	n := body.Count
+	n := max(body.Count, body.N)
 	if n == 0 {
 		n = defaultPreviewCount
+	}
+	if body.Nested != nil {
+		body.Schedule = *body.Nested
 	}
 	if n < 1 || n > maxPreviewCount {
 		writeErr(w, restx.InvalidField("count", "must be 1.."+strconv.Itoa(maxPreviewCount)))

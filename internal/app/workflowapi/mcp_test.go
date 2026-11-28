@@ -124,7 +124,7 @@ func TestMCPWorkflowTools(t *testing.T) {
 	if _, err := e.call("run_workflow", map[string]any{"workflow_id": "wf-a", "inputs": map[string]any{"host": "h", "pw": "x"}}); !hasCode(err, contracts.ErrInvalid) {
 		t.Fatalf("literal: %v", err)
 	}
-	if _, err := e.call("run_workflow", map[string]any{"workflow_id": "wf-a", "inputs": map[string]any{"pw": "x"}, "dry_run": true}); !hasCode(err, contracts.ErrInvalid) {
+	if _, err := e.call("run_workflow", map[string]any{"workflow_id": "wf-a", "inputs": map[string]any{"pw": map[string]any{"x": 1}}, "dry_run": true}); !hasCode(err, contracts.ErrInvalid) {
 		t.Fatalf("dry literal: %v", err)
 	}
 	if _, err := e.call("run_workflow", map[string]any{"workflow_id": "nope"}); !hasCode(err, contracts.ErrNotFound) {

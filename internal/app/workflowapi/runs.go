@@ -16,10 +16,11 @@ type RunSummary struct {
 	ID           string                      `json:"id"`
 	WorkflowID   string                      `json:"workflow_id"`
 	WorkflowName string                      `json:"workflow_name"`
-	State        workflow.RunStatus          `json:"state"`
+	Status       workflow.RunStatus          `json:"status"`
+	State        workflow.RunStatus          `json:"state"` // same as status (docs/06 name)
 	Error        string                      `json:"error,omitempty"`
 	Trigger      workflow.Trigger            `json:"trigger"`
-	Steps        map[workflow.StepStatus]int `json:"steps"`
+	StepCounts   map[workflow.StepStatus]int `json:"step_counts"`
 	CreatedAt    time.Time                   `json:"created_at"`
 	StartedAt    time.Time                   `json:"started_at,omitzero"`
 	FinishedAt   time.Time                   `json:"finished_at,omitzero"`
@@ -33,8 +34,8 @@ func runSummary(r *workflow.Run) RunSummary {
 			counts[st.Status]++
 		}
 	}
-	return RunSummary{ID: r.ID, WorkflowID: r.WorkflowID, WorkflowName: r.WorkflowName, State: r.Status, Error: r.Error,
-		Trigger: r.Trigger, Steps: counts, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Resumed: r.Resumed}
+	return RunSummary{ID: r.ID, WorkflowID: r.WorkflowID, WorkflowName: r.WorkflowName, Status: r.Status, State: r.Status, Error: r.Error,
+		Trigger: r.Trigger, StepCounts: counts, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Resumed: r.Resumed}
 }
 
 var runStates = []workflow.RunStatus{workflow.RunQueued, workflow.RunRunning, workflow.RunSucceeded, workflow.RunFailed, workflow.RunCancelled}
@@ -170,5 +171,10 @@ func (h *Handler) cancelRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, notFoundAs(err, "run", id))
 		return
 	}
-	restx.WriteJSON(w, http.StatusAccepted, map[string]any{"run_id": id, "state": "cancelling", "links": runLinks(id)})
+	run, err := h.d.Engine.Get(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	restx.WriteJSON(w, http.StatusAccepted, RunAccepted{Run: run, RunID: id, State: run.Status, Links: runLinks(id)})
 }
