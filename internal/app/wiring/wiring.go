@@ -113,12 +113,12 @@ type App struct {
 	log       *slog.Logger
 	listeners *liveListeners
 	runners   []func(ctx context.Context)
-	closers  []func(ctx context.Context) error
-	wg       sync.WaitGroup
-	startMu  sync.Mutex
-	started  bool
-	closeErr error
-	closed   bool
+	closers   []func(ctx context.Context) error
+	wg        sync.WaitGroup
+	startMu   sync.Mutex
+	started   bool
+	closeErr  error
+	closed    bool
 }
 
 // Services are the built feature services.

@@ -10,8 +10,8 @@ import (
 
 	"github.com/perrosenlind/consoleserver/internal/app/api"
 	"github.com/perrosenlind/consoleserver/internal/app/files"
-	"github.com/perrosenlind/consoleserver/internal/app/opsapi"
 	"github.com/perrosenlind/consoleserver/internal/app/mcp"
+	"github.com/perrosenlind/consoleserver/internal/app/opsapi"
 	"github.com/perrosenlind/consoleserver/internal/app/plugin"
 	"github.com/perrosenlind/consoleserver/internal/app/risk"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
