@@ -180,8 +180,14 @@ func TestWebBlockKeepsLine(t *testing.T) {
 	if ev.Type != "risk.blocked" || ev.SessionID != "s1" {
 		t.Fatalf("%+v", ev)
 	}
-	// The device still has "write erase" on its line; the user edits it away.
-	if d, err := fx.typeKeys(t, webC1, "\b\b\b\b\b\b\b\b\b\b\bshow\r"); err != nil || d.Verdict != Allow {
+	// The device still has "write erase" on its line; the user edits it
+	// away. Until the echo confirms the erase, the device may still hold
+	// "write erase" + the new text: refused.
+	if d, err := fx.typeKeys(t, webC1, "\b\b\b\b\b\b\b\b\b\b\bshow\r"); d.Verdict != Block || errCode(err) != contracts.ErrRiskBlocked || d.Command != "write eraseshow" {
+		t.Fatalf("unconfirmed edit: %+v %v", d, err)
+	}
+	fx.f.ObserveRX("s1", []byte(strings.Repeat("\b \b", 11)+"show"))
+	if d, err := fx.send(t, webC1, "\r"); err != nil || d.Verdict != Allow {
 		t.Fatalf("after edit: %+v %v", d, err)
 	}
 	// No hold after a block.
@@ -233,7 +239,17 @@ func TestWebWithdraw(t *testing.T) {
 		if a.State != contracts.ApprovalDenied || a.DecidedBy != "withdrawn:c1" {
 			t.Fatalf("%+v", a)
 		}
-		// line abandoned/cleared: Enter is harmless
+		// No echo yet: the device may have ignored the erase, so Enter is
+		// checked against the old line again (never sent unchecked).
+		d, err := fx.send(t, webC1, "\r")
+		if d.Verdict != NeedsApproval || d.Command != "reboot" || d.LineLength != 6 {
+			t.Fatalf("unconfirmed cancel: %+v %v", d, err)
+		}
+		if _, err := fx.send(t, webC1, cancel); err != nil {
+			t.Fatal(err)
+		}
+		// The device echoes the erase: the line is empty, Enter is harmless.
+		fx.f.ObserveRX("s1", []byte("^C\r\nR1# "))
 		if d, err := fx.send(t, webC1, "\r"); err != nil || d.Verdict != Allow {
 			t.Fatalf("%+v %v", d, err)
 		}

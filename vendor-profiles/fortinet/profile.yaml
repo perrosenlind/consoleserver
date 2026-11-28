@@ -2,6 +2,8 @@ id: fortinet
 name: Fortinet
 description: FortiOS-based devices (FortiGate firewalls, FortiSwitch, FortiAP)
 aliases: [fortios, fortigate]
+# FortiOS ignores ^U (notably at its login prompt); DEL erases one character
+line_erase: del
 platforms:
   - {id: fortigate, name: FortiGate, description: 'FortiOS next-generation firewall'}
   - {id: fortiswitch, name: FortiSwitch, description: 'FortiSwitchOS'}

@@ -482,6 +482,15 @@ func TestApprovalNotifier(t *testing.T) {
 	if err := n.NotifyDecision(ctx, contracts.Approval{ID: "c", SessionID: "s"}); err == nil {
 		t.Fatal("other errors returned")
 	}
+	// A deny of an approval the broker already settled (withdrawn) is fine;
+	// an approve that came too late is not.
+	fb.decideErr = contracts.Errf(contracts.ErrConflict, "approval is denied")
+	if err := n.NotifyDecision(ctx, contracts.Approval{ID: "d", SessionID: "s", State: contracts.ApprovalDenied}); err != nil {
+		t.Fatal("conflict on deny tolerated", err)
+	}
+	if err := n.NotifyDecision(ctx, contracts.Approval{ID: "e", SessionID: "s", State: contracts.ApprovalApproved}); err == nil {
+		t.Fatal("conflict on approve returned")
+	}
 }
 
 func TestHealthFuncs(t *testing.T) {

@@ -6,8 +6,37 @@
 import type { ErrorBody } from '../api/types';
 import type { Approval } from '../features/policy/api';
 
-/** Ctrl+U: clears the device's input line; from the holding client it also withdraws a held line. */
-export const CTRL_U = new Uint8Array([0x15]);
+/** Line erase modes (vendor profile `line_erase`, refusal `details.line_erase`); mirrors internal/app/risk. */
+export type LineErase = 'del' | 'bs' | 'ctrl-u' | 'del+ctrl-u' | 'bs+ctrl-u';
+export const DEFAULT_LINE_ERASE: LineErase = 'del+ctrl-u';
+/** Characters erased when the server did not say how long the line is. */
+export const FALLBACK_ERASE_LEN = 64;
+export const MAX_ERASE_LEN = 4096;
+const ERASE_MODES: readonly string[] = ['del', 'bs', 'ctrl-u', 'del+ctrl-u', 'bs+ctrl-u'];
+
+/**
+ * Bytes that erase an n-character device input line in `mode` (unknown → the
+ * default: one DEL per character, then ^U, which works whether or not the
+ * prompt honours ^U — FortiOS, notably its login prompt, ignores ^U). From
+ * the holding client any such frame also withdraws a held line.
+ */
+export function eraseBytes(mode: string | undefined, n: number): Uint8Array {
+  const m = mode && ERASE_MODES.includes(mode) ? mode : DEFAULT_LINE_ERASE;
+  const killLine = m.endsWith('ctrl-u');
+  const count = m === 'ctrl-u' ? 0 : Math.max(0, Math.min(MAX_ERASE_LEN, Math.floor(n) || 0));
+  const out = new Uint8Array(count + (killLine ? 1 : 0)).fill(m.startsWith('bs') ? 0x08 : 0x7f);
+  if (killLine) out[count] = 0x15;
+  return out;
+}
+
+/** The erase for a refused line: the server's mode and length, else a generous default. */
+export function eraseFor(i: Pick<RiskInfo, 'lineErase' | 'lineLength' | 'command'> | null | undefined): Uint8Array {
+  const n = i?.lineLength && i.lineLength > 0 ? i.lineLength : i?.command ? [...i.command].length : FALLBACK_ERASE_LEN;
+  return eraseBytes(i?.lineErase, Math.max(1, n));
+}
+
+/** Comment recorded when the typing user cancels a held line in-pane. */
+export const CANCEL_COMMENT = 'cancelled by user';
 
 export interface RiskInfo {
   ruleId: string;
@@ -25,6 +54,10 @@ export interface RiskInfo {
   vendorUnknown: boolean;
   /** Rule action, when the server reports it. */
   action?: string;
+  /** How to erase the line from the device (server: the target's vendor profile). */
+  lineErase?: string;
+  /** Longest text the device line may hold, in characters. */
+  lineLength?: number;
 }
 
 export interface RiskBlock extends RiskInfo {
@@ -79,6 +112,8 @@ export function riskInfo(d: Record<string, unknown> | undefined): RiskInfo {
     deviceName: str(x['device_name']),
     vendorUnknown: x['vendor_unknown'] === true,
     action: str(x['action']),
+    lineErase: str(x['line_erase']),
+    lineLength: typeof x['line_length'] === 'number' && x['line_length'] > 0 ? x['line_length'] : undefined,
   };
 }
 

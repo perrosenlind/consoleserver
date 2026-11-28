@@ -148,9 +148,21 @@ func New(cfg Config) *Policy {
 		RedactCommand: func(cmd string, t risk.Target) string {
 			return p.redactor.Rules().RedactString(cmd, redact.Target{Vendor: t.Vendor, Profile: t.Profile})
 		},
-		Resubmit: cfg.Resubmit,
+		Resubmit:  cfg.Resubmit,
+		LineErase: p.lineErase,
 	})
 	return p
+}
+
+// lineErase is the target vendor's line erase mode (vendor profile
+// line_erase); unknown vendor or unset = risk.DefaultLineErase.
+func (p *Policy) lineErase(t risk.Target) string {
+	if p.cfg.Vendors != nil && t.Vendor != "" {
+		if pr, ok := p.cfg.Vendors.Get(t.Vendor); ok && pr.LineErase != "" {
+			return pr.LineErase
+		}
+	}
+	return risk.DefaultLineErase
 }
 
 // Close releases the filter subscription.

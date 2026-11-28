@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
@@ -48,12 +49,16 @@ type FilterConfig struct {
 	Resubmit func(sessionID string, req contracts.TXRequest)
 	// Interactive classifies sources (default DefaultInteractive).
 	Interactive func(contracts.Source) bool
-	ApprovalTTL time.Duration    // default DefaultApprovalTTL
-	GrantTTL    time.Duration    // default DefaultGrantTTL
-	MaxSessions int              // default DefaultFilterSessions
-	MaxLine     int              // default DefaultMaxLine
-	Events      EventSink        // optional audit sink (blocked / pre-authorized)
-	Clock       func() time.Time // default Engine clock
+	ApprovalTTL time.Duration // default DefaultApprovalTTL
+	GrantTTL    time.Duration // default DefaultGrantTTL
+	MaxSessions int           // default DefaultFilterSessions
+	MaxLine     int           // default DefaultMaxLine
+	Events      EventSink     // optional audit sink (blocked / pre-authorized)
+	// LineErase returns the target's line erase mode (EraseDel ...),
+	// reported to clients in refusals so their Cancel / Clear line erases
+	// what is left on the device line. nil or invalid = DefaultLineErase.
+	LineErase func(Target) string
+	Clock     func() time.Time // default Engine clock
 }
 
 type clientKey struct {
@@ -81,10 +86,20 @@ type filterSession struct {
 	contrib map[contracts.Source]bool // sources that typed the current line
 	lastCR  bool
 	disp    displayLine
-	webHold *hold
-	holds   map[clientKey]*hold // automation holds
-	grants  map[string]grant
-	touched uint64
+	// stale is text that may still be on the device's input line: the line
+	// as it was before the first erase (BS/DEL/^U/^W/^C) that RX echo has
+	// not confirmed yet. Devices that ignore an erase (FortiOS ignores ^U)
+	// keep it, so a later Enter is evaluated against stale + the text typed
+	// since (ed.buf[staleKeep:]) as well. Cleared when RX received after the
+	// erase confirms it (see confirmErase), or when a line is sent. No
+	// timeout: unconfirmed means still there.
+	stale     string
+	staleKeep int
+	staleNL   bool // RX after the erase contained a newline
+	webHold   *hold
+	holds     map[clientKey]*hold // automation holds
+	grants    map[string]grant
+	touched   uint64
 }
 
 // TXFilter is the broker TX filter hook (see package doc for semantics).
@@ -180,7 +195,33 @@ func (f *TXFilter) ObserveRX(sessionID string, data []byte) {
 	s := f.session(sessionID, true)
 	s.mu.Lock()
 	s.disp.feed(data)
+	if s.stale != "" {
+		if bytes.IndexByte(data, '\n') >= 0 {
+			s.staleNL = true
+		}
+		if confirmErase(s.disp.text(), s.stale, s.staleNL) {
+			s.stale, s.staleKeep, s.staleNL = "", 0, false
+		}
+	}
 	s.mu.Unlock()
+}
+
+// confirmErase reports whether the device's display line shows that an
+// erase of stale took effect. Without a newline since the erase the line
+// was edited in place (BS echo, CSI K/P, CR redraw): it must no longer
+// show the old text. After a newline the display line restarted, which an
+// unrelated console message ("\r\nlink up\r\n") also does while the device
+// still holds the text; only a fresh prompt (the line ends in a prompt
+// marker, e.g. "^C\r\nR1# ") confirms that the line was abandoned.
+func confirmErase(disp, stale string, sawNL bool) bool {
+	disp = strings.TrimSpace(disp)
+	if strings.Contains(disp, strings.TrimSpace(stale)) {
+		return false
+	}
+	if !sawNL {
+		return true
+	}
+	return disp != "" && strings.IndexByte(promptMarks, disp[len(disp)-1]) >= 0
 }
 
 type assembled struct {
@@ -189,11 +230,18 @@ type assembled struct {
 	overflow  bool
 	first     bool // first line completed by this request (display applies)
 	sources   []contracts.Source
+	// extra are further texts the device line may hold (first line only):
+	// stale + typed since an unconfirmed erase.
+	extra []string
 }
 
+// isCancel reports whether a frame from the holding client withdraws its
+// held line: it interrupts or erases (any Cancel line erase mode).
 func isCancel(data []byte) bool {
-	return bytes.IndexByte(data, cC) >= 0 || bytes.IndexByte(data, cU) >= 0
+	return bytes.IndexByte(data, cC) >= 0 || bytes.IndexByte(data, cU) >= 0 || isErase(data)
 }
+
+func runeLen(s string) int { return utf8.RuneCountInString(s) }
 
 func grantKey(ck clientKey, pre []byte, data []byte) string {
 	h := sha256.New()
@@ -325,6 +373,29 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 		contrib[k] = true
 	}
 	lastCR := s.lastCR
+	stale, staleKeep := s.stale, s.staleKeep
+	// erase applies one erasing byte and records it as unconfirmed: the
+	// line before the first such erase becomes stale (copied only then).
+	erase := func(apply func()) {
+		n0 := len(ed.buf)
+		var pre string
+		if stale == "" && n0 > 0 {
+			pre = string(ed.buf)
+		}
+		apply()
+		if len(ed.buf) >= n0 {
+			return
+		}
+		if stale == "" {
+			if strings.TrimSpace(pre) != "" {
+				stale, staleKeep = pre, len(ed.buf)
+			}
+		} else if len(ed.buf) < staleKeep {
+			staleKeep = len(ed.buf)
+		}
+	}
+	var disp []string // device line candidates, computed at the first terminator
+	dispDone := false
 	var lines []assembled
 	for _, c := range req.Data {
 		switch {
@@ -332,18 +403,34 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 			lastCR = false // LF of CRLF
 			continue
 		case c == cC:
-			ed.reset() // interrupt abandons the line: nothing executes
+			erase(ed.reset) // interrupt abandons the line (if the device honours it)
 			clear(contrib)
 		case c == '\r' || c == '\n' || c == cZ:
-			if len(ed.buf) > 0 || ed.uncertain {
+			first := len(lines) == 0
+			if first && !dispDone {
+				disp, dispDone = lineCandidates(s.disp.text()), true
+			}
+			var extra []string
+			if first && stale != "" {
+				extra = append(extra, stale+string(ed.buf[min(staleKeep, len(ed.buf)):]))
+			}
+			// The first line is also checked against what the device shows
+			// on its line (echo), even when nothing was assembled: the
+			// device may hold text this filter never saw or saw erased.
+			if len(ed.buf) > 0 || ed.uncertain || (first && (len(extra) > 0 || len(disp) > 0)) {
 				contrib[src] = true
 				lines = append(lines, assembled{text: string(ed.buf), uncertain: ed.uncertain, overflow: ed.overflow,
-					first: len(lines) == 0, sources: sortedSources(contrib)})
+					first: first, sources: sortedSources(contrib), extra: extra})
 			}
 			ed.reset()
 			clear(contrib)
+			stale, staleKeep = "", 0 // the device consumes its whole line
 		default:
-			ed.feed(c)
+			if c == cBS || c == cDEL || c == cU || c == cW {
+				erase(func() { ed.feed(c) })
+			} else {
+				ed.feed(c)
+			}
 			if len(ed.buf) == 0 && !ed.uncertain {
 				clear(contrib) // line erased (^U, BS): earlier typists no longer contribute
 			} else {
@@ -354,6 +441,10 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 	}
 	commit := func() {
 		s.ed, s.contrib, s.lastCR = ed, contrib, lastCR
+		if stale != s.stale {
+			s.staleNL = false // a new (or no) unconfirmed erase
+		}
+		s.stale, s.staleKeep = stale, staleKeep
 	}
 	if len(lines) == 0 {
 		commit()
@@ -371,38 +462,54 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 			return d, d.Err()
 		}
 	}
-	disp := s.disp.text()
+	// Every line is checked against what was assembled; the first one also
+	// against what the device may really hold: the text an unconfirmed
+	// erase left behind and the echoed display line (with and without its
+	// prompt). The most severe verdict wins.
 	var worst Decision
 	var worstLine string
+	var worstLen int
 	var needing []string
 	var ruleIDs []string
 	for _, ln := range lines {
 		texts := []string{ln.text}
-		if ln.uncertain && ln.first && disp != "" {
-			texts = append(texts, disp)
-			if p := promptSplit(disp); p != "" {
-				texts = append(texts, p)
+		n := runeLen(ln.text)
+		if ln.first {
+			texts = append(texts, ln.extra...)
+			texts = append(texts, disp...)
+			for _, x := range ln.extra {
+				n = max(n, runeLen(x))
 			}
+			n = max(n, runeLen(longestTail(disp)))
 		}
 		lineWorst := Decision{Verdict: Allow, Reason: "no risk rule matched"}
+		lineText := ln.text
 		first := true
 		for _, txt := range texts {
+			if txt == "" && len(texts) > 1 {
+				continue
+			}
 			for _, ls := range ln.sources {
 				p := req.Principal
 				p.Source = ls
 				d := f.cfg.Engine.Evaluate(Input{Kind: MatchLine, Text: txt, Principal: p, Target: tgt, At: now})
 				if first || d.Verdict.Rank() > lineWorst.Verdict.Rank() {
-					lineWorst, first = d, false
+					lineWorst, lineText, first = d, txt, false
 				}
 			}
 		}
 		if lineWorst.Verdict.Held() {
-			needing = append(needing, ln.text)
+			needing = append(needing, lineText)
 			ruleIDs = append(ruleIDs, lineWorst.RuleID)
 		}
 		if lineWorst.Verdict.Rank() > worst.Verdict.Rank() || worst.Reason == "" {
-			worst, worstLine = lineWorst, ln.text
+			worst, worstLine, worstLen = lineWorst, lineText, n
 		}
+	}
+	worst.LineLength = min(worstLen, f.cfg.MaxLine)
+	worst.LineErase = DefaultLineErase
+	if f.cfg.LineErase != nil {
+		worst.LineErase = NormLineErase(f.cfg.LineErase(tgt))
 	}
 
 	switch worst.Verdict {
@@ -480,6 +587,8 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 			"critical":       worst.Critical,
 			"confirm_phrase": worst.ConfirmPhrase,
 			"vendor_unknown": worst.VendorUnknown,
+			"line_erase":     worst.LineErase,
+			"line_length":    worst.LineLength,
 		},
 	}
 	if sess.Kind == contracts.KindSerial {

@@ -10,6 +10,7 @@
     "name": {"type": "string", "minLength": 1},
     "description": {"type": "string"},
     "aliases": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "line_erase": {"enum": ["del", "bs", "ctrl-u", "del+ctrl-u", "bs+ctrl-u"], "description": "How to erase the device input line on risk Cancel / Clear line (default del+ctrl-u)"},
     "platforms": {
       "type": "array",
       "minItems": 1,

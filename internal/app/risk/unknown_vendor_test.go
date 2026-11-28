@@ -250,6 +250,7 @@ func TestWebUnknownVendorFactoryResetBlocked(t *testing.T) {
 	if d, err := fx.sendS(t, webC1, "\x15"); err != nil || d.Verdict != Allow {
 		t.Fatalf("^U: %+v %v", d, err)
 	}
+	fx.f.ObserveRX("s1", []byte("\r\x1b[KFGT # ")) // the device echoes the erase
 	if d, err := fx.typeKeysS(t, webC1, "get system status\r"); err != nil || d.Verdict != Allow {
 		t.Fatalf("after ^U: %+v %v", d, err)
 	}
@@ -337,6 +338,7 @@ func TestWebConfirmCancel(t *testing.T) {
 	if a.State != contracts.ApprovalDenied || a.DecidedBy != "withdrawn:c1" {
 		t.Fatalf("approval %+v", a)
 	}
+	fx.f.ObserveRX("s1", []byte("\r\x1b[KFGT # ")) // the device echoes the erase
 	if d, err := fx.sendS(t, webC1, "\r"); err != nil || d.Verdict != Allow {
 		t.Fatalf("enter after cancel: %+v %v", d, err)
 	}

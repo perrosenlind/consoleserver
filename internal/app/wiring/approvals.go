@@ -3,6 +3,7 @@ package wiring
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/risk"
@@ -43,13 +44,14 @@ func mirrorBrokerApprovals(ctx context.Context, b BrokerApprovals, st risk.Store
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		held, err := b.ListApprovals(cctx, contracts.ApprovalPending)
-		if err != nil || len(held) == 0 {
+		if err != nil {
 			return
 		}
 		mine, err := st.List(cctx, risk.ListFilter{State: contracts.ApprovalPending})
 		if err != nil {
 			return
 		}
+		reconcileMirrors(cctx, b, st, held, mine, log)
 		known := map[string]bool{}
 		for id := range recent {
 			known[id] = true
@@ -89,6 +91,82 @@ func mirrorBrokerApprovals(ctx context.Context, b BrokerApprovals, st risk.Store
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+	}
+}
+
+// brokerListLimit is the page size of brokerclient.ListApprovals: a list
+// this long may be truncated.
+const brokerListLimit = 256
+
+// CommentCancelled is the comment of a mirror whose held line the typing
+// user cancelled in-pane (the broker records "withdrawn:<client>").
+const CommentCancelled = "cancelled by user"
+
+type commentDecider interface {
+	Decide(ctx context.Context, id string, st contracts.ApprovalState, decidedBy, comment string) (contracts.Approval, error)
+}
+
+// reconcileMirrors settles pending app mirrors whose broker approval is no
+// longer pending (withdrawn by Cancel, expired, decided at the broker), so
+// the queue and the Approvals badge do not keep showing a line the broker
+// no longer holds. Decisions are applied to the store directly (the
+// broker already knows them: no notifier round trip).
+func reconcileMirrors(ctx context.Context, b BrokerApprovals, st risk.Store, held, mine []contracts.Approval, log *slog.Logger) {
+	pending := make(map[string]bool, len(held))
+	for _, h := range held {
+		pending[h.ID] = true
+	}
+	var stale []contracts.Approval
+	for _, a := range mine {
+		if id, ok := a.Context[ctxBrokerApproval].(string); ok && id != "" && !pending[id] {
+			stale = append(stale, a)
+		}
+	}
+	if len(stale) == 0 || len(held) >= brokerListLimit {
+		return // nothing to do, or the pending list may be truncated
+	}
+	// The (complete) pending list is authoritative; the full list (which
+	// may be truncated or fail) only supplies who decided and how.
+	all, err := b.ListApprovals(ctx, "")
+	if err != nil {
+		all = nil
+	}
+	final := make(map[string]contracts.Approval, len(all))
+	for _, a := range all {
+		final[a.ID] = a
+	}
+	for _, m := range stale {
+		bid := m.Context[ctxBrokerApproval].(string)
+		ba, ok := final[bid]
+		if ok && ba.State == contracts.ApprovalPending {
+			continue // listed pending meanwhile (new listing): next tick decides
+		}
+		state, by, comment := contracts.ApprovalDenied, "system:broker", "no longer held by the broker"
+		if ok {
+			state, by = ba.State, ba.DecidedBy
+			comment = ""
+			if strings.HasPrefix(by, "withdrawn:") {
+				comment = CommentCancelled
+			}
+		}
+		if state != contracts.ApprovalApproved {
+			if state == contracts.ApprovalExpired {
+				// Only the store expires (by its own clock): deny with the reason.
+				comment = "expired at the broker"
+			}
+			state = contracts.ApprovalDenied
+		}
+		var derr error
+		if dc, ok := st.(commentDecider); ok {
+			_, derr = dc.Decide(ctx, m.ID, state, by, comment)
+		} else if state == contracts.ApprovalApproved {
+			_, derr = st.Approve(ctx, m.ID, by)
+		} else {
+			_, derr = st.Deny(ctx, m.ID, by)
+		}
+		if derr != nil {
+			log.Debug("reconcile broker approval mirror", "approval", m.ID, "broker_approval", bid, "err", derr)
 		}
 	}
 }

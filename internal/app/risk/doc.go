@@ -103,10 +103,21 @@
 //     caller (which may Store.Wait) resubmits the identical payload, which
 //     consumes a one-shot grant valid for Config.GrantTTL.
 //
-//   - Lines whose reconstruction is uncertain (TAB completion, history recall,
-//     cursor editing) are additionally evaluated against the device's echoed
-//     display line tracked from RX (ObserveRX), and the most severe verdict
-//     wins.
+//   - The first line a request completes is additionally evaluated against
+//     what the device may really hold, and the most severe verdict wins: the
+//     device's echoed display line tracked from RX (ObserveRX), whole and
+//     with its prompt stripped (lineCandidates), so TAB completion, history
+//     recall, cursor editing and text typed before a broker restart are
+//     covered; a bare Enter with nothing assembled is checked against it
+//     too. Erases (BS, DEL, ^U, ^W, ^C) are not trusted until RX echo
+//     confirms them: many prompts ignore ^U (FortiOS, e.g. at login:), so
+//     until RX received after the erase no longer shows the old text, the
+//     line is also evaluated as old text + text typed since. There is no
+//     timeout: unconfirmed means still on the line. A frame of erase bytes
+//     only (the Cancel of any line erase mode, see EraseBytes) from the
+//     holding client withdraws a held line like ^U/^C. Refusals report the
+//     target's line erase mode and the line length (Decision.LineErase,
+//     LineLength) so the client can erase the device line.
 //
 //   - A line longer than FilterConfig.MaxLine (default 4 KiB) cannot be
 //     evaluated reliably and is blocked (rule id "builtin.line-too-long");

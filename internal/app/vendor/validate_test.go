@@ -20,6 +20,7 @@ func TestCompileProfileErrors(t *testing.T) {
 		want string
 	}{
 		{"dup platform", func(p *Profile) { p.Platforms = append(p.Platforms, Platform{ID: "a"}) }, "duplicate platform"},
+		{"bad line_erase", func(p *Profile) { p.LineErase = "ctrl-x" }, "line_erase: unknown mode"},
 		{"dup rule id", func(p *Profile) {
 			p.Fingerprint.Rules = []MatchRule{{ID: "x", Pattern: "a", Weight: 1}, {ID: "x", Pattern: "b", Weight: 1}}
 		}, "duplicate id"},
@@ -151,5 +152,15 @@ func TestCommandAppliesTo(t *testing.T) {
 	p := baseProfile()
 	if !p.HasPlatform("a") || p.HasPlatform("b") {
 		t.Fatal("HasPlatform")
+	}
+}
+
+func TestBuiltinLineErase(t *testing.T) {
+	r := builtin(t)
+	for id, want := range map[string]string{"fortinet": "del", "cisco": "ctrl-u", "juniper": ""} {
+		p, ok := r.Get(id)
+		if !ok || p.LineErase != want {
+			t.Errorf("%s: line_erase %q want %q", id, p.LineErase, want)
+		}
 	}
 }

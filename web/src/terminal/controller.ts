@@ -11,10 +11,10 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal, type ITerminalOptions, type ITheme } from '@xterm/xterm';
 import type { ErrorBody, SerialSettings, Session, SessionEvent } from '../api/types';
 import { ApiError, errorText } from '../api/client';
-import { approve as approveRequest, type Approval } from '../features/policy/api';
+import { approve as approveRequest, deny as denyRequest, type Approval } from '../features/policy/api';
 import { approvals, isPending, nowTick, subscribeApprovals, upsertApproval } from '../features/policy/approvalsStore';
 import { toast } from '../state/toasts';
-import { approvalMatches, CTRL_U, decidedNote, EMPTY_RISK, phraseOk, promptFromApproval, RateLimiter, reduceRiskError, type RiskState } from './riskNotice';
+import { approvalMatches, CANCEL_COMMENT, decidedNote, eraseFor, EMPTY_RISK, phraseOk, promptFromApproval, RateLimiter, reduceRiskError, type RiskState } from './riskNotice';
 import type { GapInfo, StreamHandlers, StreamStatus, TerminalStream } from '../stream/stream';
 import { textToBytes } from '../util/base64';
 import { LineTimestamps } from './timestamps';
@@ -561,20 +561,42 @@ export class TermController {
     }
   }
 
-  /** Cancel the held line: ^U from this client withdraws it and clears the device input line. */
+  /**
+   * Cancel the held line: erase it from the device's input line (the
+   * vendor's erase: DEL per character and/or ^U — ^U alone is ignored by
+   * e.g. FortiOS), which from this client also withdraws the held line at the
+   * broker, then deny the approval ("cancelled by user") so the queue and the
+   * Approvals badge update. The broker keeps checking the old text on the
+   * next Enter until the device's echo shows the line is empty.
+   */
   riskCancel(): boolean {
-    if (!this.sendRaw(CTRL_U)) {
+    const p = this.risk.peek().prompt;
+    if (!this.sendRaw(eraseFor(p))) {
       toast('Not connected — could not cancel the held line', 'warning');
       return false;
     }
-    this.deciding = this.risk.peek().prompt?.approvalId ?? null;
+    this.deciding = p?.approvalId ?? null;
     this.closePrompt();
+    if (p?.approvalId) this.withdrawApproval(p.approvalId);
     return true;
   }
 
-  /** Clear line (block banner): ^U clears the typed text left on the device's input line. */
+  /** Marks the queue entry denied now and records the cancel on the server (best effort: the broker already withdrew it). */
+  private withdrawApproval(id: string): void {
+    for (const a of approvals.peek()) {
+      if (approvalMatches(a, id) && a.state === 'pending') upsertApproval({ ...a, state: 'denied', context: { ...a.context, comment: CANCEL_COMMENT } });
+    }
+    denyRequest(id, CANCEL_COMMENT).then(
+      (res) => {
+        if (res && typeof res === 'object' && 'id' in res) upsertApproval(res);
+      },
+      () => {}, // not_found / conflict: already withdrawn or decided
+    );
+  }
+
+  /** Clear line (block banner): erases the typed text left on the device's input line. */
   riskClearLine(): boolean {
-    if (!this.sendRaw(CTRL_U)) {
+    if (!this.sendRaw(eraseFor(this.risk.peek().block))) {
       toast('Not connected — could not clear the line', 'warning');
       return false;
     }

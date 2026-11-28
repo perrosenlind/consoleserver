@@ -41,6 +41,9 @@ const ap = (p: Partial<Approval> & { id: string }): Approval => ({
 });
 
 const sent = (s: FakeStream) => s.sent.map((b) => [...b]);
+/** Default erase (DEL per character, then ^U) of the 25-char fixture command / of an unknown-length line. */
+const E25 = [...Array<number>(25).fill(0x7f), 0x15];
+const E64 = [...Array<number>(64).fill(0x7f), 0x15];
 
 beforeEach(() => {
   be = resetAll();
@@ -105,7 +108,7 @@ describe('controller risk state', () => {
     expect(toasts.value.at(-1)!.text).toMatch(/could not clear the line/);
     stream.connected = true;
     expect(c.riskClearLine()).toBe(true);
-    expect(sent(stream)).toEqual([[0x15]]);
+    expect(sent(stream)).toEqual([E25]);
     expect(c.risk.value.block).toBeNull();
 
     c.onWsError(held());
@@ -115,8 +118,46 @@ describe('controller risk state', () => {
     stream.connected = true;
     expect(c.riskCancel()).toBe(true);
     expect(c.risk.value.prompt).toBeNull();
-    expect(sent(stream)).toEqual([[0x15], [0x15]]);
+    expect(sent(stream)).toEqual([E25, E25]);
     c.dismissRiskBlock(); // no-op without a banner
+    c.dispose();
+  });
+
+  it('Cancel erases with the vendor mode/length (FortiOS: DEL only) and withdraws the approval so the badge clears', async () => {
+    const { c, stream } = makeCtl();
+    // The app-side mirror of the broker-held approval ap1 is in the queue.
+    upsertApproval(ap({ id: 'm1', context: { broker_approval_id: 'ap1' } }));
+    upsertApproval(ap({ id: 'other' }));
+    let denyBody: unknown;
+    be.on('POST', '/approvals/ap1/deny', (body) => {
+      denyBody = body;
+      return ap({ id: 'm1', state: 'denied', decided_by: 'anonymous@WEB', context: { broker_approval_id: 'ap1', comment: 'cancelled by user' } });
+    });
+    c.onWsError(held({ line_erase: 'del', line_length: 20 }));
+    expect(c.risk.value.prompt?.lineErase).toBe('del');
+    await tick(); // the prompt's queue refresh settles first
+    expect(c.riskCancel()).toBe(true);
+    expect(sent(stream)).toEqual([Array<number>(20).fill(0x7f)]); // no ^U: FortiOS ignores it
+    expect(c.risk.value.prompt).toBeNull();
+    // Optimistic: the mirror is no longer pending right away.
+    expect(approvals.value.find((a) => a.id === 'm1')?.state).toBe('denied');
+    expect(approvals.value.find((a) => a.id === 'other')?.state).toBe('pending');
+    await waitFor(() => expect(denyBody).toEqual({ comment: 'cancelled by user' }));
+    await waitFor(() => expect(approvals.value.find((a) => a.id === 'm1')?.decided_by).toBe('anonymous@WEB'));
+
+    // Already withdrawn at the broker / unknown to the app: the failure is swallowed.
+    be.on('POST', '/approvals/ap2/deny', () => ({ status: 404, body: { error: { code: 'not_found', message: 'gone' } } }));
+    c.onWsError(held({ approval_id: 'ap2', line_erase: 'ctrl-u' }));
+    expect(c.riskCancel()).toBe(true);
+    expect(sent(stream).at(-1)).toEqual([0x15]);
+    await waitFor(() => expect(be.calls.some((x) => x.path === '/approvals/ap2/deny')).toBe(true));
+    await tick();
+    expect(c.risk.value.prompt).toBeNull();
+
+    // Clear line (block banner) uses the block's erase too.
+    c.onWsError({ ...BLOCK, details: { ...BLOCK.details, line_erase: 'bs', line_length: 3 } });
+    expect(c.riskClearLine()).toBe(true);
+    expect(sent(stream).at(-1)).toEqual([0x08, 0x08, 0x08]);
     c.dispose();
   });
 
@@ -214,7 +255,7 @@ describe('pane UI', () => {
     const { st, err } = await renderPane();
     err(BLOCK);
     const banner = await screen.findByRole('alert', { name: 'Blocked by risk rule' });
-    expect(banner.textContent).toMatch(/Blocked by risk rule ‘Factory reset’\. Nothing was sent\. Press Ctrl\+C or Ctrl\+U to clear the line/);
+    expect(banner.textContent).toMatch(/Blocked by risk rule ‘Factory reset’\. Nothing was sent\. The text is still on the device's input line — use Clear line/);
     expect(banner.textContent).toMatch(/execute factoryreset full/);
     expect(banner.textContent).toMatch(/\(Fortinet\)/);
     expect(banner.textContent).toMatch(/FGT-LAB-A/);
@@ -231,7 +272,7 @@ describe('pane UI', () => {
     expect(toasts.value.filter((t) => /Blocked by risk rule/.test(t.text))).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear line' }));
-    expect(sent(st)).toEqual([[0x15]]);
+    expect(sent(st)).toEqual([E25]);
     await waitFor(() => expect(screen.queryByRole('alert', { name: 'Blocked by risk rule' })).toBeNull());
 
     err({ ...BLOCK, details: { ...BLOCK.details, vendor_unknown: true, action: 'approval' } });
@@ -240,7 +281,7 @@ describe('pane UI', () => {
     expect(within(b2).queryByRole('link')).toBeNull(); // explanation only for block rules
     fireEvent.click(within(b2).getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(screen.queryByRole('alert', { name: 'Blocked by risk rule' })).toBeNull());
-    expect(sent(st)).toEqual([[0x15]]);
+    expect(sent(st)).toEqual([E25]);
   });
 
   it('confirm prompt: no autofocus, Enter does not approve, explicit click POSTs approve', async () => {
@@ -318,7 +359,7 @@ describe('pane UI', () => {
     expect(within(prompt).getByRole('link', { name: 'Policy → Approvals' }).getAttribute('href')).toBe('#/policy/approvals');
     expect(within(prompt).getByRole('button', { name: 'Approve & run' })).toBeTruthy();
     fireEvent.click(within(prompt).getByRole('button', { name: 'Cancel' }));
-    expect(sent(st)).toEqual([[0x15]]);
+    expect(sent(st)).toEqual([E25]);
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
     err(held({ approval_id: 'ap2', vendor_unknown: true, command: undefined }));
@@ -326,9 +367,9 @@ describe('pane UI', () => {
     expect(p2.textContent).toMatch(/This line matches risk rule/);
     expect(p2.textContent).toMatch(/Vendor not identified yet/);
     fireEvent.keyDown(within(p2).getByRole('button', { name: 'Cancel' }), { key: 'a' }); // other keys ignored
-    expect(sent(st)).toEqual([[0x15]]);
+    expect(sent(st)).toEqual([E25]);
     fireEvent.keyDown(within(p2).getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
-    expect(sent(st)).toEqual([[0x15], [0x15]]);
+    expect(sent(st)).toEqual([E25, E64]);
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 
