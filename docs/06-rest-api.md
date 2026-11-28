@@ -325,9 +325,9 @@ suffix dropped and the value embedded as an object).
 | `GET /files/checksum?path=&algo=sha256` | → `{sha256}` (J for > 64 MiB) | §57. |
 | `POST /files/search` `{path, q, regex}` | | |
 | `POST /diff` | `{left:{path\|snapshot_id\|text}, right:{…}, context_lines:3, ignore_whitespace}` → `{hunks:[{op:"add"\|"del"\|"mod", left_range, right_range, lines}] , stats}` | §59. Size limit 4 MiB per side. |
-| `GET/POST /file-transfer-services`, `GET/PATCH/DELETE /file-transfer-services/{id}` | `{kind, bind_address, port, interface_id, root, writable, username, password_secret_id, certificate_id, persist, expires_in}` | §60. `bind_address` mandatory. |
-| `POST /file-transfer-services/{id}/start` · `/stop` | | |
-| `GET/POST /transfer-jobs` · `GET /transfer-jobs/{id}` · `POST /transfer-jobs/{id}/cancel` | `{protocol, direction, remote_host, remote_port, remote_path, local_path, connection_profile_id?, username?, password_secret_id?, bind_interface}` → J | §61. |
+| `GET/POST /transfer/services`, `GET/DELETE /transfer/services/{name}` | `{kind, bind_address, port, interface_id, root, writable, username, password_secret_id, certificate_id, persist, expires_in}` | §60. `bind_address` mandatory. Shapes: `internal/app/transfer/API.md`. |
+| `POST /transfer/services/{name}/start` · `/stop` | | |
+| `GET/POST /transfers` · `GET /transfers/{id}` · `DELETE /transfers/{id}` (cancel) | `{protocol, direction, remote_host, remote_port, remote_path, local_path, connection_profile_id?, username?, password_secret_id?, bind_interface}` → J | §61. |
 
 ### 5.9 Packet capture and console→PCAP (§41, §55, §56)
 
