@@ -15,6 +15,10 @@ import (
 type PortEndpointOptions struct {
 	// StartSeq is the agent seq to resume after (frames > StartSeq are wanted).
 	StartSeq uint64
+	// StartEpoch is the agent ring epoch StartSeq belongs to ("" = unknown,
+	// e.g. a fresh open or a legacy cursor). When the first stream reports
+	// a different epoch the agent restarted: StartSeq is meaningless.
+	StartEpoch string
 	// Reopen re-opens the port if the agent no longer has it (agent restart).
 	// nil disables reopening (e.g. a pty, which cannot survive).
 	Reopen func(ctx context.Context) (contracts.PortInfo, error)
@@ -41,8 +45,13 @@ type PortEndpoint struct {
 	settings contracts.SerialSettings
 	lines    contracts.ModemLines
 	last     uint64
+	epoch    string // agent ring epoch of last ("" = unknown)
 	closed   bool
 }
+
+// ReasonAgentRestarted is the EvGap Data["reason"] recorded when the agent
+// ring was reset (agent restart); the number of lost frames is unknown.
+const ReasonAgentRestarted = "agent_restarted"
 
 // NewPortEndpoint returns an endpoint for the agent port key.
 func NewPortEndpoint(be PortBackend, key string, o PortEndpointOptions) *PortEndpoint {
@@ -56,7 +65,46 @@ func NewPortEndpoint(be PortBackend, key string, o PortEndpointOptions) *PortEnd
 	if l == nil {
 		l = slog.Default()
 	}
-	return &PortEndpoint{be: be, key: key, opts: o, log: l.With("port", key), settings: o.Settings, lines: o.Lines, last: o.StartSeq}
+	return &PortEndpoint{be: be, key: key, opts: o, log: l.With("port", key), settings: o.Settings, lines: o.Lines, last: o.StartSeq, epoch: o.StartEpoch}
+}
+
+// Cursor returns the agent ring epoch and the last agent seq consumed.
+func (e *PortEndpoint) Cursor() (epoch string, seq uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.epoch, e.last
+}
+
+func agentRestartedGap(msg string) contracts.SessionEvent {
+	return contracts.SessionEvent{Type: contracts.EvGap, Message: msg, Data: map[string]any{"reason": ReasonAgentRestarted, "count": "unknown"}}
+}
+
+// checkEpoch compares the stream's ring epoch with the cursor's. On a
+// change it resets the cursor and reports true: the caller must reopen the
+// stream from the new ring's tail, because a stream opened at the old
+// cursor may already have skipped seqs of the new ring.
+func (e *PortEndpoint) checkEpoch(st PortStream, sink Sink, gapSent *bool) bool {
+	ep := StreamEpoch(st)
+	if ep == "" {
+		return false
+	}
+	e.mu.Lock()
+	prev := e.epoch
+	e.epoch = ep
+	changed := prev != "" && prev != ep
+	if changed {
+		e.last = 0
+	}
+	e.mu.Unlock()
+	if !changed {
+		return false
+	}
+	if !*gapSent {
+		e.log.Warn("agent ring epoch changed (agent restarted); resuming from the ring tail", "old_epoch", prev, "new_epoch", ep)
+		sink.Event(agentRestartedGap("agent restarted; output it buffered before the restart is lost"))
+	}
+	*gapSent = true
+	return true
 }
 
 // Key returns the agent port key.
@@ -84,6 +132,7 @@ func (e *PortEndpoint) Run(ctx context.Context, sink Sink) error {
 	backoff := e.opts.MinBackoff
 	agentLost := false // we emitted an agent-unreachable device_gone
 	portGone := false
+	gapSent := false // an agent_restarted gap was already emitted for this reset
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -100,10 +149,15 @@ func (e *PortEndpoint) Run(ctx context.Context, sink Sink) error {
 				if info, rerr := e.opts.Reopen(ctx); rerr == nil {
 					e.mu.Lock()
 					if info.HeadSeq < e.last {
-						// The agent ring was reset (agent restart); continue from its head.
-						e.last = info.HeadSeq
+						// The agent ring was reset (agent restart). Resume from
+						// the new ring's tail; if the stream reports an epoch,
+						// checkEpoch detects this too: emit one gap only.
+						e.last = 0
 						e.mu.Unlock()
-						sink.Event(contracts.SessionEvent{Type: contracts.EvGap, Message: "agent port reopened; output during the outage may be lost", Data: map[string]any{"reason": "agent_restart"}})
+						if !gapSent {
+							sink.Event(agentRestartedGap("agent port reopened; output during the outage may be lost"))
+						}
+						gapSent = true
 					} else {
 						e.mu.Unlock()
 					}
@@ -128,6 +182,11 @@ func (e *PortEndpoint) Run(ctx context.Context, sink Sink) error {
 			continue
 		}
 		backoff = e.opts.MinBackoff
+		if e.checkEpoch(st, sink, &gapSent) {
+			st.Close()
+			continue // reconnect from the new ring's tail (cursor reset to 0)
+		}
+		gapSent = false
 		e.mu.Lock()
 		if e.closed {
 			e.mu.Unlock()

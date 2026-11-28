@@ -64,10 +64,10 @@ func conformance(t *testing.T, s Store) {
 	if _, ok, err := s.GetAgentCursor(ctx, "usb-serial:0403:6001:FT000001"); ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if err := s.SetAgentCursor(ctx, "usb-serial:0403:6001:FT000001", 99); err != nil {
+	if err := s.SetAgentCursor(ctx, "usb-serial:0403:6001:FT000001", AgentCursor{Epoch: "e1", Seq: 99}); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok, err := s.GetAgentCursor(ctx, "usb-serial:0403:6001:FT000001"); !ok || err != nil || v != 99 {
+	if v, ok, err := s.GetAgentCursor(ctx, "usb-serial:0403:6001:FT000001"); !ok || err != nil || v != (AgentCursor{Epoch: "e1", Seq: 99}) {
 		t.Fatal(v, ok, err)
 	}
 }

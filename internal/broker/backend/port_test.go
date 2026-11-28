@@ -162,7 +162,7 @@ func TestPortEndpointReopenAfterAgentRestart(t *testing.T) {
 	eventually(t, "reopened", func() bool { return fb.StreamCount("k") == 1 })
 	fb.InjectRX("k", []byte("new"))
 	eventually(t, "new data after restart", func() bool { return s.RXString() == "new" })
-	if !s.has(contracts.EvGap, "agent_restart") {
+	if !s.has(contracts.EvGap, backend.ReasonAgentRestarted) {
 		t.Fatal("no restart gap")
 	}
 }

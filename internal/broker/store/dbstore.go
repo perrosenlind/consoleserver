@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -90,18 +91,28 @@ func (s *DB) ListOpenSessions(ctx context.Context) ([]SessionRecord, error) {
 	return out, nil
 }
 
-func (s *DB) GetAgentCursor(ctx context.Context, key string) (uint64, bool, error) {
-	var v uint64
-	err := s.d.Settings().Get(ctx, CursorKeyPrefix+key, &v)
+// GetAgentCursor reads setting broker.agent_cursor/<key>: JSON
+// {"epoch":"..","seq":N}. A bare number (written before ring epochs were
+// tracked) decodes as a cursor with an unknown epoch.
+func (s *DB) GetAgentCursor(ctx context.Context, key string) (AgentCursor, bool, error) {
+	var raw json.RawMessage
+	err := s.d.Settings().Get(ctx, CursorKeyPrefix+key, &raw)
 	if db.IsNotFound(err) {
-		return 0, false, nil
+		return AgentCursor{}, false, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return AgentCursor{}, false, err
 	}
-	return v, true, nil
+	var c AgentCursor
+	if err := json.Unmarshal(raw, &c.Seq); err == nil {
+		return c, true, nil // legacy bare seq
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return AgentCursor{}, false, err
+	}
+	return c, true, nil
 }
 
-func (s *DB) SetAgentCursor(ctx context.Context, key string, seq uint64) error {
-	return s.d.Settings().Set(ctx, CursorKeyPrefix+key, seq)
+func (s *DB) SetAgentCursor(ctx context.Context, key string, c AgentCursor) error {
+	return s.d.Settings().Set(ctx, CursorKeyPrefix+key, c)
 }

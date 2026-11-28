@@ -245,21 +245,31 @@ func (m *Manager) open(ctx context.Context, req contracts.OpenSessionRequest, ro
 		if err != nil {
 			return contracts.Session{}, err
 		}
-		start := info.HeadSeq
-		if c, ok, err := m.cfg.Store.GetAgentCursor(ctx, a.Key); err == nil && ok && c <= info.HeadSeq {
-			// Broker restart: resume without losing agent-buffered output.
-			// If c fell behind the agent ring tail the agent reports the
-			// loss with an explicit gap frame. (A cursor above the head
-			// means the agent restarted: start at its live head.)
-			start = c
+		start, startEpoch := info.HeadSeq, ""
+		if c, ok, err := m.cfg.Store.GetAgentCursor(ctx, a.Key); err == nil && ok {
+			switch {
+			case c.Epoch != "":
+				// Broker restart: resume without losing agent-buffered
+				// output. The endpoint compares the epoch with the
+				// stream's: if the agent restarted meanwhile it resumes
+				// from the new ring's tail with an agent_restarted gap.
+				// If c fell behind the ring tail the agent reports the
+				// loss with an explicit gap frame.
+				start, startEpoch = c.Seq, c.Epoch
+			case c.Seq <= info.HeadSeq:
+				// Legacy cursor without epoch: best effort (a cursor
+				// above the head means the agent restarted).
+				start = c.Seq
+			}
 		}
 		key := a.Key
 		var pe *backend.PortEndpoint
 		pe = backend.NewPortEndpoint(m.cfg.Backend, key, backend.PortEndpointOptions{
-			StartSeq: start,
-			Settings: info.Settings,
-			Lines:    info.Lines,
-			Logger:   m.cfg.Logger,
+			StartSeq:   start,
+			StartEpoch: startEpoch,
+			Settings:   info.Settings,
+			Lines:      info.Lines,
+			Logger:     m.cfg.Logger,
 			// After an agent restart, reopen with the settings currently in
 			// effect (possibly changed via ApplySettings) and restore lines.
 			Reopen: func(ctx context.Context) (contracts.PortInfo, error) {

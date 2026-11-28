@@ -152,7 +152,11 @@ Until a policy loaded once, automation sources get `unavailable: policy not load
 
 Persistence used by the broker: `sessions_meta` (record incl. `log_key`, `head_seq`, `tx_mode`; state
 `suspended` = open at a clean broker stop), `bookmarks`, `events` (ULID ids), settings
-`broker.agent_cursor/<port key>` (agent stream cursor) and `broker.serial_over_ip`.
+`broker.agent_cursor/<port key>` (agent stream cursor, JSON `{"epoch":"<X-CSD-Ring-Epoch>","seq":N}`; a bare
+number written by older brokers is read as a cursor with unknown epoch) and `broker.serial_over_ip`.
+A cursor seq is only valid within its ring epoch: when the agent stream reports a different
+`X-CSD-Ring-Epoch` (agent restarted), the broker resumes from the new ring's tail and records one
+`EvGap` with `data.reason = "agent_restarted"` and an unknown count (`data.count = "unknown"`).
 
 The broker also hosts adapters' runtime state: it consumes agent hotplug events and keeps the
 `adapters` table in sync (via the shared DB). **Only the broker writes adapter presence fields;

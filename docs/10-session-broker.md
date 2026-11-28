@@ -361,9 +361,18 @@ There are two levels of `seq`:
 
 The agent ring is lost; the FD is closed and reopened by the new agent. The broker sees the stream close.
 The session goes `degraded`, the broker retries with exponential backoff (100 ms doubling to 5 s), reopens
-the port with the stored settings, and attaches at `from_seq=0`, the new live head. The broker records a ring
-`gap` event with `Count` unknown (`Data{"reason":"agent_restart"}`), because bytes received by the old agent
-but not yet streamed cannot be counted. Shell sessions are closed (the PTY died with the agent).
+the port with the stored settings, and attaches at `from_seq=0`, i.e. from the **tail of the new ring** (output
+the new agent read before the broker reconnected is delivered). The broker records exactly one ring `gap`
+event with `Count` unknown (`Data{"reason":"agent_restarted","count":"unknown"}`), because bytes received
+by the old agent but not yet streamed cannot be counted. Shell sessions are closed (the PTY died with the agent).
+
+**Ring epoch.** Every agent stream response carries `X-CSD-Ring-Epoch`, a random id per agent ring
+instance. The broker keeps its agent cursor as `{epoch, seq}` (also persisted, 02 §4). A seq is compared
+only within its epoch: if a stream reports a different epoch than the cursor's (agent restarted, possibly
+while the broker was down too, with the new ring already past the old seq), the broker resets the cursor,
+reconnects with `from_seq=0` and emits the single `agent_restarted` gap above. Without the epoch, a new
+ring whose head had passed the old cursor would have been resumed mid-ring, silently skipping its first
+frames.
 
 ### 9.3 App restart
 

@@ -623,8 +623,8 @@ func TestBrokerRestartResumesFromPersistedCursor(t *testing.T) {
 	if info, _ := fb.Info(adapter); !info.Open {
 		t.Fatal("shutdown closed the serial port")
 	}
-	if c, ok, _ := st.GetAgentCursor(ctxb, adapter); !ok || c != 1 {
-		t.Fatalf("cursor %d %v", c, ok)
+	if c, ok, _ := st.GetAgentCursor(ctxb, adapter); !ok || c.Seq != 1 || c.Epoch != fb.Epoch() {
+		t.Fatalf("cursor %+v %v", c, ok)
 	}
 	if _, err := m1.OpenSession(ctxb, contracts.OpenSessionRequest{Kind: contracts.KindSerial, Target: adapter}); code(err) != contracts.ErrUnavailable {
 		t.Fatal("open after shutdown")
@@ -644,8 +644,8 @@ func TestBrokerRestartResumesFromPersistedCursor(t *testing.T) {
 		return rxText(fs) == "during"
 	})
 	m2.Sweep()
-	if c, _, _ := st.GetAgentCursor(ctxb, adapter); c != 2 {
-		t.Fatalf("cursor after sweep %d", c)
+	if c, _, _ := st.GetAgentCursor(ctxb, adapter); c.Seq != 2 {
+		t.Fatalf("cursor after sweep %+v", c)
 	}
 }
 

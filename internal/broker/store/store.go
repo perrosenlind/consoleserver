@@ -46,8 +46,16 @@ type Store interface {
 	ListOpenSessions(ctx context.Context) ([]SessionRecord, error)
 	// Agent stream cursor per agent port key, so a restarted broker can
 	// resume from the agent ring without losing output.
-	GetAgentCursor(ctx context.Context, key string) (seq uint64, ok bool, err error)
-	SetAgentCursor(ctx context.Context, key string, seq uint64) error
+	GetAgentCursor(ctx context.Context, key string) (c AgentCursor, ok bool, err error)
+	SetAgentCursor(ctx context.Context, key string, c AgentCursor) error
+}
+
+// AgentCursor is a position in an agent port ring: the ring epoch (the
+// agent's X-CSD-Ring-Epoch; "" = unknown, e.g. a legacy cursor) and the
+// last agent seq consumed. A seq is only meaningful within its epoch.
+type AgentCursor struct {
+	Epoch string `json:"epoch,omitempty"`
+	Seq   uint64 `json:"seq"`
 }
 
 // Memory is an in-memory Store. Events are bounded to MaxEvents (oldest dropped).
@@ -57,7 +65,7 @@ type Memory struct {
 	events    []contracts.Event
 	bookmarks map[string][]contracts.Bookmark
 	sessions  map[string]SessionRecord
-	cursors   map[string]uint64
+	cursors   map[string]AgentCursor
 }
 
 // NewMemory returns an empty in-memory store keeping at most 10000 events.
@@ -66,7 +74,7 @@ func NewMemory() *Memory {
 		MaxEvents: 10000,
 		bookmarks: map[string][]contracts.Bookmark{},
 		sessions:  map[string]SessionRecord{},
-		cursors:   map[string]uint64{},
+		cursors:   map[string]AgentCursor{},
 	}
 }
 
@@ -138,16 +146,16 @@ func (m *Memory) ListOpenSessions(_ context.Context) ([]SessionRecord, error) {
 	return out, nil
 }
 
-func (m *Memory) GetAgentCursor(_ context.Context, key string) (uint64, bool, error) {
+func (m *Memory) GetAgentCursor(_ context.Context, key string) (AgentCursor, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	v, ok := m.cursors[key]
 	return v, ok, nil
 }
 
-func (m *Memory) SetAgentCursor(_ context.Context, key string, seq uint64) error {
+func (m *Memory) SetAgentCursor(_ context.Context, key string, c AgentCursor) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.cursors[key] = seq
+	m.cursors[key] = c
 	return nil
 }

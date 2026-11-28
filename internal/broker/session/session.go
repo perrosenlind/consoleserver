@@ -29,7 +29,7 @@ type Session struct {
 	ep          backend.Endpoint
 	portEP      *backend.PortEndpoint // serial/shell only
 	cursorKey   string                // serial only: agent key for cursor persistence
-	persisted   atomic.Uint64
+	persisted   atomic.Pointer[store.AgentCursor]
 	persistedAt atomic.Int64                  // unix ns of the last cursor write
 	creds       *contracts.SessionCredentials // ssh/telnet: in memory only, zeroed on close
 	suspended   bool                          // set by a broker shutdown that keeps the port open
@@ -267,14 +267,18 @@ func (s *Session) persistCursor() {
 	if s.portEP == nil || s.cursorKey == "" {
 		return
 	}
-	seq := s.portEP.LastSeq()
-	if seq == 0 || s.persisted.Load() == seq {
+	epoch, seq := s.portEP.Cursor()
+	c := store.AgentCursor{Epoch: epoch, Seq: seq}
+	if seq == 0 && epoch == "" {
+		return
+	}
+	if p := s.persisted.Load(); p != nil && *p == c {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := s.m.cfg.Store.SetAgentCursor(ctx, s.cursorKey, seq); err == nil {
-		s.persisted.Store(seq)
+	if err := s.m.cfg.Store.SetAgentCursor(ctx, s.cursorKey, c); err == nil {
+		s.persisted.Store(&c)
 		s.persistedAt.Store(time.Now().UnixNano())
 	}
 }

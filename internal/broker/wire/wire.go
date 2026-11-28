@@ -26,6 +26,11 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
+// RingEpochHeader is the agent port-stream response header carrying the
+// agent ring epoch (a random id per agent ring instance; it changes when
+// the agent restarts and its seqs are reset).
+const RingEpochHeader = "X-CSD-Ring-Epoch"
+
 // Wire direction codes.
 const (
 	DirRX    byte = 1
