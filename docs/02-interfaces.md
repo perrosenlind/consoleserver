@@ -12,7 +12,7 @@ user cannot replace the root-trusted `pki/` tree.
 |---|---|---|
 | `/etc/csd/` | Config directory | root:csd 0750 |
 | `/etc/csd/csd.yaml` | Main config (all components read their section). Created once, never overwritten | root:csd 0640 |
-| `/etc/csd/trusted-keys/` | Update-bundle signing keys: `*.pub` (minisign) and `revoked` (doc 13 §3.1). Not created by the installer; the operator installs the keys | root:root 0755, files 0644 |
+| `/etc/csd/trusted-keys/` | Update-bundle signing keys: `*.pub` (minisign) and `revoked` (doc 13 §3.1). Created by the installer, which installs `--trust-key FILE` keys and, on a device without keys, the bundle's `deploy/keys/*.pub` | root:root 0755, files 0644 |
 | `/etc/csd/escalate.env` | Optional watchdog tunables (doc 13 §6) | root |
 | `/usr/lib/csd/<version>/` | Immutable release: `bin/`, `libexec/` (`install.sh`, `csd-escalate.sh`), `systemd/`, `VERSION`, `MANIFEST` | root:root 0755 |
 | `/usr/lib/csd/current`, `previous` | Symlinks to the active and the rollback release | root |
@@ -28,10 +28,12 @@ user cannot replace the root-trusted `pki/` tree.
 | `/var/lib/csd/acme/` | ACME account key and certificate (`internal/app/acme`) | csd:csd 0700 |
 | `/var/lib/csd/pki/` | PKI root | root:csd 0750 |
 | `/var/lib/csd/pki/ca/` | Internal CA (keys 0600, CRL) | root:root 0700 |
-| `/var/lib/csd/pki/agent/`, `pki/recovery/` | `cert.pem`, `key.pem`, `ca.pem` | root:root 0700 |
+| `/var/lib/csd/pki/agent/`, `pki/recovery/`, `pki/csdctl/` | `cert.pem`, `key.pem`, `ca.pem` | root:root 0700 |
 | `/var/lib/csd/pki/broker/`, `pki/app/` | `cert.pem`, `key.pem` (0600), `ca.pem` | csd:csd 0700 |
 | `/var/lib/csd/watchdog/` | Escalation state: `history.jsonl`, `reboots`, `reboot-streak`, `recovery-mode`, `recovery.env`, `maintenance` (doc 13 §6) | root:root 0755 |
 | `/var/lib/csd/backups/` | Installer backups `pre-upgrade-*`, `pre-rollback-*`, `pre-restore-*` (`.tar.gz`) and `last-upgrade` | root:root 0700 |
+| `/var/lib/csd/system/` | Agent-only: `jobs.json`, `update-state.json` (commit window, anti-rollback `release_seq` floor), `mounts.json`, `staged/<ver>/` (verified core release), `bundles/` (private bundle copies), `releases/<ver>.json` (verified bundle headers) | root:root 0700 |
+| `/var/lib/csd/app/` | csd-app state: `tls/` (self-signed cert), `backups/` (configuration ZIPs), `restore/pending.zip` (archive staged by recovery) | csd:csd 0750 |
 | `/var/lib/csd/installer/` | Installer records (`masked-units`) | root:root 0755 |
 | `/var/lib/csd/recovery/` | Recovery UI `audit.log` and `tls/` (created by `csd-recovery` on first use) | root (created at runtime) |
 | `/var/lib/csd-shell/` | Home of local shell sessions | csd-shell:csd-shell 0750 |
@@ -46,22 +48,18 @@ Directories created at runtime by the agent (root, under `/var/lib/csd`; not by 
 | `files/pcap/` | One-shot captures `<id>.pcap` (the `files/pcap` directory is csd-owned, the files are written by the agent) |
 | `pcap-ring/<id>/` | Pre-trigger ring files |
 | `system/` | `jobs.json`, `mounts.json`, `update-state.json` |
-| `updates/staged/<version>/` | Verified-by-hash copy of the release to install (root 0700, one kept) |
+| `system/staged/<version>/` | Verified release extracted from a signed bundle (root 0700, one kept); `system/bundles/`, `system/releases/` |
 | `mnt/<target-id>/` | Mount points of storage targets (marker `.csd-target`) |
 | `run/last-reboot.json` | Reason of the last manual reboot |
 
-Also written at runtime by the app: `/var/lib/csd/app/tls/` (self-signed HTTPS certificate, see Known gaps).
+Also written at runtime by the app: `/var/lib/csd/app/tls/` (self-signed HTTPS certificate; the installer creates `app/`).
 
 Container profile: the same paths are bind-mounted (`/etc/csd` read-only, `/var/lib/csd` read-write), see
 [`14-deployment.md`](14-deployment.md) §3.
 
 **Known gaps.**
-- The installer creates none of the agent runtime directories above. The agent creates them on demand
-  (`mnt/<id>`, `updates/staged`, `run/`, `netsvc/`, ...).
-- `/var/lib/csd/app/tls/` is created by `csd-app` (user `csd`), but the state root is `root:csd 0750`, so `csd`
-  cannot create `app/` on a fresh install. The installer should create it as `csd:csd 0700`.
-- `/etc/csd/trusted-keys/` is not created or populated by the installer, so every update bundle is rejected until the
-  operator installs a public key.
+- The installer creates `system/` (root 0700) but none of the other agent runtime directories above. The agent creates them on demand
+  (`mnt/<id>`, `system/staged`, `run/`, `netsvc/`, ...).
 - There is no `plugins/`, `syslog/`, `pcap/` (rings use `pcap-ring/`), `spool/` or `clock.last` in the implemented layout.
 
 ## 2. Config file (`csd.yaml`)
@@ -307,7 +305,7 @@ Component identities (cert CN and URI SAN `spiffe://csd/<name>`): `agent`, `brok
 | app → agent | usb/topology, usb/identify, network/*, services/*, pcap/*, system/*, storage/*, health, events |
 | app → broker | everything under /broker/v1 |
 | recovery → agent | system/* (read, rollback, power), health |
-| csdctl → agent | pki/*, system/* (read, write, update, rollback; not power/packages) |
+| csdctl → agent | pki/* (`issue`, `revoke`, `certs`, `ca`: csdctl only), system/* (read, write, update, rollback; not power/packages) |
 | any identity → agent | `pki/renew` (own identity only), `pki/crl` |
 | agent → agent, broker → broker | own `health` (for `--healthcheck`) |
 

@@ -392,13 +392,10 @@ Pi power flags (§76) are read from the firmware where present. The hardware wat
   `TimeoutStartSec`. The installer's `--no-sd-notify` drop-in (`Type=exec`, no watchdog) is the workaround. The compose
   and quadlet health checks call `csd-app --healthcheck`, which the binary does not recognize. `cmd/csd-app` also wires
   only the API core, MCP, WebSocket stream and web UI (doc 12 §10).
-- **Fresh install cannot create the self-signed certificate directory.** `csd-app` writes
-  `/var/lib/csd/app/tls/`, but the state root is `root:csd 0750` and the installer does not create `app/`, so the
-  default `tls: self-signed` listener fails to start on a clean host. The installer should create `app/` as
-  `csd:csd 0700`.
-- **`/etc/csd/trusted-keys/` is not provisioned**, so update bundles are rejected until a key is installed.
-- **Packages:** `traceroute` (needed by the agent's traceroute tool), `python3` and `fake-hwclock` are not installed;
-  there is no clock bootstrap (ADR-017) and no `csd-script` user (ADR-012).
+- **No project release key is committed** in `deploy/keys/`; pass `--trust-key FILE` at install, or every update bundle is
+  rejected.
+- **Packages:** the installer installs `traceroute`, `python3` (`--no-python` skips it) and, without an RTC,
+  `fake-hwclock`; there is no `clock.last` bootstrap (ADR-017) and no `csd-script` user (ADR-012).
 - **Container profile:** no host-network broker/edge variant for lab-facing listeners (ADR-009), no image signing, no
   `csdctl images/podman-*` helpers, the privileged agent container cannot start transient units, and the compose
   file defaults to the `latest` tag.

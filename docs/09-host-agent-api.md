@@ -631,14 +631,10 @@ Designed in the original version of this document and **not built** (do not rely
 | Storage | Formatting, `unmount` endpoint, refusing to unmount the DB filesystem, hot-unplug event. |
 | Exec | `exec/runs` and the `csd-script` runner (ADR-012). |
 | Vault | `vault/*` KEK service (ADR-010). |
-| PKI | `pki/ca`, `pki/issue`, `pki/revoke` endpoints; `NotBefore = now − 48 h`; startup re-issue of other components' expired certificates (ADR-017); `clock.last` and `PUT system/time`. |
+| PKI | `clock.last` and `PUT system/time` (ADR-017). Built since: csdctl-only `pki/issue`, `pki/revoke`, `pki/certs`, `pki/ca`; `NotBefore = now − 48 h`; re-issue of stale component certificates at agent start and hourly; DER CRL. |
 | System | `system/info`, `system/units` (replaced by `system/services`), `system/watchdog`, `system/agent/restart`, `X-CSD-Busy` guard. |
 | Syslog | The receiver is in the agent instead of the app (ADR-008 not applied), and nothing persists its messages (no `.slg` writer, no trigger consumer). |
-| Authorization | `csdctl` is granted `storage.read` in `SystemActions` but denied by the path matrix (`/agent/v1/storage` is app-only). |
 
 Implementation problems worth fixing:
-- `netsvc/API.md` says configs render to `/run/csd/dnsmasq` and `/run/csd/hostapd`. The wiring passes
-  `RunDir=/run/csd/agent`, so the real paths are `/run/csd/agent/dnsmasq/` and `/run/csd/agent/hostapd/`.
-- The installer does not install the `traceroute` package that `network/tools/traceroute` needs.
 - `csd-app` does not mount the agent-facing network, services, pcap or storage endpoints, so none of this surface
   is reachable from the web UI or REST yet (see doc 06 for the public API status).
