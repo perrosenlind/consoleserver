@@ -37,6 +37,14 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h(w, r)
 }
 
+// set installs a route; tests change routes while the server goroutine may
+// still be serving an earlier (e.g. timed-out) request, so lock like ServeHTTP.
+func (f *fakeAgent) set(route string, h func(w http.ResponseWriter, r *http.Request)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.routes[route] = h
+}
+
 func (f *fakeAgent) body(route string) map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -79,8 +87,8 @@ func TestNewAgentInstaller(t *testing.T) {
 
 func TestAgentInstallerStage(t *testing.T) {
 	f, a := newFakeAgent(t)
-	f.routes["POST /agent/v1/system/update/stage"] = reply(202, map[string]any{"operation_id": "j1", "job": map[string]any{"id": "j1", "state": "running"}})
-	f.routes["GET /agent/v1/system/jobs/j1"] = func(w http.ResponseWriter, r *http.Request) {
+	f.set("POST /agent/v1/system/update/stage", reply(202, map[string]any{"operation_id": "j1", "job": map[string]any{"id": "j1", "state": "running"}}))
+	f.set("GET /agent/v1/system/jobs/j1", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.polls++
 		n := f.polls
@@ -93,7 +101,7 @@ func TestAgentInstallerStage(t *testing.T) {
 		default:
 			reply(200, map[string]any{"id": "j1", "state": "succeeded", "result": map[string]any{"path": "/var/lib/csd/system/staged/1.5.0", "version": "1.5.0"}})(w, r)
 		}
-	}
+	})
 	res, err := a.Stage(context.Background(), StageRequest{BundlePath: "/var/lib/csd/updates/uploads/u1.csdb",
 		Target: bundle.Target{Kind: "core", Path: "payload/core/c.tar.gz", SHA256: "ignored"}, Version: "1.5.0", BundleID: "B1"})
 	if err != nil {
@@ -111,29 +119,29 @@ func TestAgentInstallerStage(t *testing.T) {
 func TestAgentInstallerStageFailures(t *testing.T) {
 	f, a := newFakeAgent(t)
 	// Refused synchronously, with the agent's error envelope.
-	f.routes["POST /agent/v1/system/update/stage"] = reply(400, map[string]any{"error": map[string]any{"code": "invalid_argument", "message": "bad path"}})
+	f.set("POST /agent/v1/system/update/stage", reply(400, map[string]any{"error": map[string]any{"code": "invalid_argument", "message": "bad path"}}))
 	_, err := a.Stage(context.Background(), StageRequest{})
 	var ce *contracts.Error
 	if !errors.As(err, &ce) || ce.Code != contracts.ErrInvalid || ce.Message != "bad path" {
 		t.Fatalf("%v", err)
 	}
 	// Job fails.
-	f.routes["POST /agent/v1/system/update/stage"] = reply(202, map[string]any{"job": map[string]any{"id": "j2", "state": "failed", "error": map[string]any{"code": "forbidden", "message": "untrusted"}}})
+	f.set("POST /agent/v1/system/update/stage", reply(202, map[string]any{"job": map[string]any{"id": "j2", "state": "failed", "error": map[string]any{"code": "forbidden", "message": "untrusted"}}}))
 	if _, err := a.Stage(context.Background(), StageRequest{}); !errors.As(err, &ce) || ce.Code != contracts.ErrForbidden {
 		t.Fatalf("%v", err)
 	}
-	f.routes["POST /agent/v1/system/update/stage"] = reply(202, map[string]any{"job": map[string]any{"id": "j3", "state": "canceled"}})
+	f.set("POST /agent/v1/system/update/stage", reply(202, map[string]any{"job": map[string]any{"id": "j3", "state": "canceled"}}))
 	if _, err := a.Stage(context.Background(), StageRequest{}); err == nil || !strings.Contains(err.Error(), "canceled") {
 		t.Fatalf("%v", err)
 	}
 	// Undecodable result.
-	f.routes["POST /agent/v1/system/update/stage"] = reply(202, map[string]any{"job": map[string]any{"id": "j4", "state": "succeeded", "result": "x"}})
+	f.set("POST /agent/v1/system/update/stage", reply(202, map[string]any{"job": map[string]any{"id": "j4", "state": "succeeded", "result": "x"}}))
 	if _, err := a.Stage(context.Background(), StageRequest{}); err == nil {
 		t.Fatal("want decode error")
 	}
 	// Job never finishes: bounded by StageTimeout.
-	f.routes["POST /agent/v1/system/update/stage"] = reply(202, map[string]any{"operation_id": "j5", "job": map[string]any{"state": "running"}})
-	f.routes["GET /agent/v1/system/jobs/j5"] = reply(200, map[string]any{"state": "running"})
+	f.set("POST /agent/v1/system/update/stage", reply(202, map[string]any{"operation_id": "j5", "job": map[string]any{"state": "running"}}))
+	f.set("GET /agent/v1/system/jobs/j5", reply(200, map[string]any{"state": "running"}))
 	a.StageTimeout = 30 * time.Millisecond
 	if _, err := a.Stage(context.Background(), StageRequest{}); !errors.As(err, &ce) || ce.Code != contracts.ErrUnavailable {
 		t.Fatalf("%v", err)
@@ -141,7 +149,7 @@ func TestAgentInstallerStageFailures(t *testing.T) {
 	// Non-envelope error statuses map to codes.
 	for code, want := range map[int]contracts.ErrorCode{400: contracts.ErrInvalid, 403: contracts.ErrForbidden, 404: contracts.ErrNotFound,
 		409: contracts.ErrConflict, 501: contracts.ErrUnavailable, 500: contracts.ErrInternal} {
-		f.routes["GET /agent/v1/system/update/state"] = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+		f.set("GET /agent/v1/system/update/state", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })
 		if _, err := a.State(context.Background()); !errors.As(err, &ce) || ce.Code != want {
 			t.Errorf("%d: %v", code, err)
 		}
@@ -157,7 +165,7 @@ func TestAgentInstallerStageFailures(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	// Bad JSON in a 200.
-	f.routes["GET /agent/v1/system/update/state"] = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{")) }
+	f.set("GET /agent/v1/system/update/state", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{")) })
 	if _, err := a.State(context.Background()); err == nil {
 		t.Fatal("want decode error")
 	}
@@ -165,11 +173,11 @@ func TestAgentInstallerStageFailures(t *testing.T) {
 
 func TestAgentInstallerActivateCommitRollbackStateTrust(t *testing.T) {
 	f, a := newFakeAgent(t)
-	f.routes["POST /agent/v1/system/update/activate"] = reply(202, map[string]any{"operation_id": "j"})
-	f.routes["POST /agent/v1/system/update/commit"] = reply(200, map[string]any{"committed": "1.5.0"})
-	f.routes["POST /agent/v1/system/update/rollback"] = reply(202, map[string]any{"operation_id": "r"})
-	f.routes["POST /agent/v1/system/update/trust"] = reply(200, map[string]any{"version": "1.5.0"})
-	f.routes["GET /agent/v1/system/update/state"] = reply(200, map[string]any{"current": "1.5.0", "previous": "1.4.0", "pending": "", "state": "idle", "staged": []string{}})
+	f.set("POST /agent/v1/system/update/activate", reply(202, map[string]any{"operation_id": "j"}))
+	f.set("POST /agent/v1/system/update/commit", reply(200, map[string]any{"committed": "1.5.0"}))
+	f.set("POST /agent/v1/system/update/rollback", reply(202, map[string]any{"operation_id": "r"}))
+	f.set("POST /agent/v1/system/update/trust", reply(200, map[string]any{"version": "1.5.0"}))
+	f.set("GET /agent/v1/system/update/state", reply(200, map[string]any{"current": "1.5.0", "previous": "1.4.0", "pending": "", "state": "idle", "staged": []string{}}))
 	ctx := context.Background()
 	if err := a.Activate(ctx, ActivateRequest{Version: "1.5.0", HealthTimeout: 2 * time.Hour, BreakingSchema: true, BackupRef: "/b.zip"}); err != nil {
 		t.Fatal(err)
@@ -224,14 +232,14 @@ func TestActivateTimeouts(t *testing.T) {
 
 func TestAgentInstallerLoadImage(t *testing.T) {
 	f, a := newFakeAgent(t)
-	f.routes["POST /agent/v1/system/images/load"] = reply(202, map[string]any{"operation_id": "i", "job": map[string]any{"id": "i", "state": "succeeded"}})
+	f.set("POST /agent/v1/system/images/load", reply(202, map[string]any{"operation_id": "i", "job": map[string]any{"id": "i", "state": "succeeded"}}))
 	if err := a.LoadImageFromBundle(context.Background(), "/var/lib/csd/updates/uploads/u.csdb", "payload/images/a.oci.tar"); err != nil {
 		t.Fatal(err)
 	}
 	if b := f.body("POST /agent/v1/system/images/load"); b["target_id"] != "payload/images/a.oci.tar" {
 		t.Fatalf("%v", b)
 	}
-	f.routes["POST /agent/v1/system/images/load"] = reply(501, map[string]any{"error": map[string]any{"code": "unavailable", "message": "no container runtime"}})
+	f.set("POST /agent/v1/system/images/load", reply(501, map[string]any{"error": map[string]any{"code": "unavailable", "message": "no container runtime"}}))
 	var ce *contracts.Error
 	if err := a.LoadImageFromBundle(context.Background(), "x", "y"); !errors.As(err, &ce) || ce.Code != contracts.ErrUnavailable {
 		t.Fatalf("%v", err)
