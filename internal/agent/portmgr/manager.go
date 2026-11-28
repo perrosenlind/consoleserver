@@ -457,6 +457,9 @@ func (p *Port) Send(ctx context.Context, data []byte) error {
 	if len(data) > p.m.o.MaxTXMessage {
 		return fmt.Errorf("%w: tx message %d bytes exceeds %d", ErrInvalid, len(data), p.m.o.MaxTXMessage)
 	}
+	if p.ctx.Err() != nil {
+		return ErrClosed
+	}
 	b := make([]byte, len(data))
 	copy(b, data)
 	select {
