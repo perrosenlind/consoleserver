@@ -281,6 +281,8 @@ func TestIntegration(t *testing.T) {
 			"/api/v1/network/interfaces", "/api/v1/captures", "/api/v1/services", "/api/v1/pcap/converters",
 			"/api/v1/settings/general", "/api/v1/settings/listeners", "/api/v1/settings/acme",
 			"/api/v1/profiles/ssh", "/api/v1/profiles/telnet",
+			"/api/v1/health/dashboard", "/api/v1/health/thresholds", "/api/v1/health/conditions",
+			"/api/v1/macro-runs", "/api/v1/workflow-nodes", "/api/v1/workflows/schema",
 			"/", "/popout/session/s1",
 		}
 		for _, p := range paths {

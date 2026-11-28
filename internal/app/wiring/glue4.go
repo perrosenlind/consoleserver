@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/perrosenlind/consoleserver/internal/app/agentclient"
 	"github.com/perrosenlind/consoleserver/internal/app/api"
 	"github.com/perrosenlind/consoleserver/internal/app/macro"
 	"github.com/perrosenlind/consoleserver/internal/app/risk"
@@ -227,4 +228,32 @@ func vaultHealth(v *secrets.Vault) api.HealthFunc {
 		}
 		return contracts.Health{Component: "vault", Status: "ok"}, nil
 	}
+}
+
+// serviceHealth implements health.ServiceHealthSource: broker and agent
+// health, "failing" when unreachable.
+type serviceHealth struct {
+	b     BrokerClient
+	agent *agentclient.Client
+}
+
+func (s serviceHealth) ServiceHealth(ctx context.Context) []contracts.Health {
+	out := []contracts.Health{{Component: "app", Status: "ok"}}
+	probe := func(name string, fn func(context.Context) (contracts.Health, error)) {
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		h, err := fn(cctx)
+		if err != nil {
+			h = contracts.Health{Component: name, Status: "failing", Checks: map[string]string{"error": "unreachable"}}
+		}
+		if h.Component == "" {
+			h.Component = name
+		}
+		out = append(out, h)
+	}
+	probe("broker", s.b.Health)
+	if s.agent != nil {
+		probe("agent", s.agent.Health)
+	}
+	return out
 }

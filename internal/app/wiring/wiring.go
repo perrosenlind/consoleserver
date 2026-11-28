@@ -34,6 +34,8 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/app/diff"
 	"github.com/perrosenlind/consoleserver/internal/app/events"
 	"github.com/perrosenlind/consoleserver/internal/app/files"
+	"github.com/perrosenlind/consoleserver/internal/app/health"
+	"github.com/perrosenlind/consoleserver/internal/app/inventory"
 	"github.com/perrosenlind/consoleserver/internal/app/macro"
 	"github.com/perrosenlind/consoleserver/internal/app/mcp"
 	"github.com/perrosenlind/consoleserver/internal/app/mcptools"
@@ -143,6 +145,8 @@ type Services struct {
 	Network   *netapi.Handler
 	Settings  *settingsapi.Handler
 	Timeline  *timeline.Timeline
+	Inventory *inventory.Service
+	Health    *health.Monitor
 }
 
 // Pi 3 defaults.
@@ -384,6 +388,33 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		return nil, fmt.Errorf("vendor api: %w", err)
 	}
 
+	// ---- inventory fingerprinting runtime ---------------------------------
+	if s.Inventory, err = inventory.New(inventory.Options{Registry: s.Vendors.Registry, Devices: o.DB.Devices(),
+		Sessions: o.Broker, Resolver: inventory.Resolver{Adapters: o.DB.Adapters()}, Events: s.Events,
+		Settings: o.DB.Settings(), Logger: log}); err != nil {
+		return nil, fmt.Errorf("inventory: %w", err)
+	}
+	a.onRun(func(ctx context.Context) { _ = s.Inventory.Run(ctx) })
+	a.onClose(func(context.Context) error { s.Inventory.Close(); return nil })
+
+	// ---- health monitor -------------------------------------------------
+	hopts := health.Options{Services: serviceHealth{b: o.Broker, agent: o.Agent}, Events: s.Events, Notifier: s.Notify,
+		Store: o.DB.Settings(), Logger: log}
+	if o.Agent != nil {
+		hopts.USB = o.Agent
+		hopts.AgentEvents = o.Agent
+		// TODO: hopts.Agent = health.AgentHealthFunc(agent /health/system) once agentclient has it.
+	}
+	if s.Health, err = health.New(hopts); err != nil {
+		return nil, fmt.Errorf("health: %w", err)
+	}
+	a.onRun(func(ctx context.Context) {
+		if err := s.Health.Load(ctx); err != nil {
+			log.Warn("health thresholds", "err", err)
+		}
+		_ = s.Health.Run(ctx)
+	})
+
 	// ---- network proxy + console→pcap -----------------------------------
 	if s.Network, err = netapi.New(netapi.Deps{Agent: o.Agent, Files: s.Files, Logs: o.Broker, Authz: o.Authz, Logger: log,
 		MgmtPeers: mgmtPeers(o.Broker)}); err != nil {
@@ -448,7 +479,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	routes := []restx.Routes{
 		&events.API{Store: s.Events}, s.Triggers, s.Notify, s.Scripts, s.Timeline, s.Files,
 		diff.NewHandler(s.Files), &transfer.Handler{Jobs: s.Transfers, Services: s.Servers}, s.Storage, s.Config,
-		s.Plugins, admin, s.Risk, s.Vendor, s.Flows, s.Network, s.Settings,
+		s.Plugins, admin, s.Risk, s.Vendor, s.Flows, s.Network, s.Settings, s.Inventory, s.Health,
 		// TODO(update agent): mount update.Register(mux) once internal/app/update lands on main.
 	}
 	a.API = api.New(api.Deps{Broker: o.Broker, Logs: o.Broker, Agent: apiAgent,
