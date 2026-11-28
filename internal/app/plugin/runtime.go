@@ -211,6 +211,7 @@ type Loaded struct {
 	initFns  []string
 	pool     chan *instance // MaxInstances tokens; nil token = may instantiate
 	kv       *kvStore
+	roots    []*os.Root // one per filesystem grant (WASI mounts)
 	log      *slog.Logger
 	closed   atomic.Bool
 	seq      atomic.Uint64
@@ -253,6 +254,7 @@ func (e *Engine) Load(ctx context.Context, m *Manifest, dir, stateDir string, gr
 	l := &Loaded{e: e, Manifest: m, dir: dir, grants: grants, runtime: r,
 		log: e.log.With("plugin", m.ID, "version", m.Version)}
 	fail := func(err error) (*Loaded, error) {
+		l.closeRoots()
 		_ = r.Close(ctx)
 		return nil, err
 	}
@@ -285,9 +287,18 @@ func (e *Engine) Load(ctx context.Context, m *Manifest, dir, stateDir string, gr
 		if e.svc.FileRoot == "" {
 			return fail(errors.New("filesystem grant requires a host file root"))
 		}
-		if err := os.MkdirAll(filepath.Join(e.svc.FileRoot, filepath.FromSlash(g.Path)), 0o750); err != nil {
+		dir := filepath.Join(e.svc.FileRoot, filepath.FromSlash(g.Path))
+		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return fail(fmt.Errorf("filesystem grant %s: %w", g.Path, err))
 		}
+		// WASI view of the grant: an os.Root-confined, read-only fs.FS.
+		// (wazero's WithDirMount does not jail "../" or symlinks; writes go
+		// only through csd.fs_write, which is os.Root-confined and bounded.)
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return fail(fmt.Errorf("filesystem grant %s: %w", g.Path, err))
+		}
+		l.roots = append(l.roots, root)
 	}
 	l.pool = make(chan *instance, m.Limits.MaxInstances)
 	for i := 0; i < m.Limits.MaxInstances; i++ {
@@ -334,13 +345,8 @@ func checkModule(c wazero.CompiledModule, limitPages uint32) error {
 func (l *Loaded) newInstance(ctx context.Context) (*instance, error) {
 	inst := &instance{stdout: newBoundedBuffer(MaxStdCapture), stderr: newBoundedBuffer(MaxStdCapture)}
 	fsc := wazero.NewFSConfig()
-	for _, g := range l.grants.Filesystem {
-		host := filepath.Join(l.e.svc.FileRoot, filepath.FromSlash(g.Path))
-		if g.Mode == FSReadWrite {
-			fsc = fsc.WithDirMount(host, "/"+g.Path)
-		} else {
-			fsc = fsc.WithReadOnlyDirMount(host, "/"+g.Path)
-		}
+	for i, g := range l.grants.Filesystem {
+		fsc = fsc.WithFSMount(l.roots[i].FS(), "/"+g.Path)
 	}
 	mc := wazero.NewModuleConfig().
 		WithName(fmt.Sprintf("%s#%d", l.Manifest.ID, l.seq.Add(1))).
@@ -501,15 +507,18 @@ func (l *Loaded) CallRaw(ctx context.Context, fn string, input []byte, opts Call
 	if err := l.checkCall(fn, input); err != nil {
 		return nil, err
 	}
-	if err := l.enterSem(ctx); err != nil {
-		return nil, err
-	}
-	defer func() { <-l.e.sem }()
+	// Per-plugin instance first, global slot second: callers queued on one
+	// busy plugin must not hold global slots and starve other plugins.
 	inst, err := l.acquire(ctx)
 	if err != nil {
 		l.failures.Add(1)
 		return nil, err
 	}
+	if err := l.enterSem(ctx); err != nil {
+		l.release(context.WithoutCancel(ctx), inst, true)
+		return nil, err
+	}
+	defer func() { <-l.e.sem }()
 	out, healthy, err := l.callOn(ctx, inst, fn, input, opts)
 	l.release(context.WithoutCancel(ctx), inst, healthy)
 	return out, err
@@ -697,7 +706,16 @@ func (l *Loaded) Close(ctx context.Context) error {
 	l.e.mu.Lock()
 	delete(l.e.loaded, l)
 	l.e.mu.Unlock()
-	return l.runtime.Close(ctx)
+	err := l.runtime.Close(ctx)
+	l.closeRoots()
+	return err
+}
+
+func (l *Loaded) closeRoots() {
+	for _, r := range l.roots {
+		_ = r.Close()
+	}
+	l.roots = nil
 }
 
 // ---- bounded stdout/stderr ---------------------------------------------------

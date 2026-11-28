@@ -529,6 +529,26 @@ func TestGuestLimits(t *testing.T) {
 	})
 }
 
+func TestBusyPluginDoesNotStarveOthers(t *testing.T) {
+	env := newTestEnv(t, EngineConfig{MaxConcurrentCalls: 4})
+	busy := env.load(t, abiModule(nil, cat(opLoopForever, i64c(0)), nil), shortManifest("starve.busy", 300*time.Millisecond), Capabilities{})
+	other := env.load(t, okEnvelopeModule("1"), testManifest("starve.other"), Capabilities{})
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = busy.Call(context.Background(), "spin", nil, nil, CallOptions{}) }()
+	}
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	if err := other.Call(context.Background(), "f", nil, nil, CallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("other plugin starved for %v", d)
+	}
+	wg.Wait()
+}
+
 type opResult struct {
 	OK      bool   `json:"ok"`
 	Code    int    `json:"code"`

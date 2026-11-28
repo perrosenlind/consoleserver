@@ -222,8 +222,18 @@ func TestFilesystemHostFunctions(t *testing.T) {
 	if out := runOp(t, l, map[string]any{"op": "wasi_write", "path": "/configs/new", "data": "x"}); out.OK {
 		t.Fatal("wasi write to ro mount")
 	}
-	if out := runOp(t, l, map[string]any{"op": "wasi_write", "path": "/exports/w.txt", "data": "x"}); !out.OK {
-		t.Fatalf("wasi write rw: %+v", out)
+	// WASI mounts are always read-only; writes go through csd.fs_write.
+	if out := runOp(t, l, map[string]any{"op": "wasi_write", "path": "/exports/w.txt", "data": "x"}); out.OK {
+		t.Fatalf("wasi write must be refused: %+v", out)
+	}
+	if out := runOp(t, l, map[string]any{"op": "wasi_read", "path": "/exports/sub/out.txt"}); !out.OK || out.Value != "dump" {
+		t.Fatalf("wasi read of rw grant: %+v", out)
+	}
+	// No escape from a mount via symlink or "..".
+	for _, p := range []string{"/configs/link", "/configs/../secret.txt", "/configs/../../../../etc/hosts"} {
+		if out := runOp(t, l, map[string]any{"op": "wasi_read", "path": p}); out.OK {
+			t.Fatalf("WASI escape via %s: %+v", p, out)
+		}
 	}
 	if out := runOp(t, l, map[string]any{"op": "wasi_read", "path": "/secret.txt"}); out.OK {
 		t.Fatal("wasi read outside mounts")

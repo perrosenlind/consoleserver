@@ -102,6 +102,9 @@ update flow uses it.
   lazily and reused, and each instance serves one call at a time. An instance is **discarded**
   after a trap, an exit, a timeout or an ABI violation. A guest-reported error (`GuestError`)
   keeps the instance.
+- **Order of acquisition**: a call first takes the plugin's instance token and only then a
+  global slot. Callers queued on one busy plugin therefore never hold global slots, and
+  cannot starve other plugins.
 - **Enable** warms one instance, which runs `_initialize`. Start-up traps therefore show up
   at enable or update time and trigger a rollback (§6).
 - **Per-call timeout**: `context.WithTimeout(limits.call_timeout)` together with
@@ -112,8 +115,11 @@ update flow uses it.
 - **Isolation**:
   - WASI is instantiated with no args, no env and empty stdin.
   - The clocks are real and `rand` is `crypto/rand`.
-  - Granted filesystem paths are the only preopens: `/<path>` is mounted read-only or
-    read-write as granted. Nothing else is visible.
+  - Granted filesystem paths are the only preopens. Each `/<path>` is mounted **read-only,
+    whatever the grant mode**, as an `os.Root`-confined `fs.FS`, so `..` and symlinks cannot
+    escape it. wazero's own `WithDirMount` is not used, because it does not jail either. Writes
+    are possible only through `csd.fs_write`, which is confined and size-bounded. Nothing
+    else is visible.
   - The guest has no sockets.
   - stdout and stderr are captured in bounded buffers (8 KiB each) and flushed to `slog`
     after every call.
@@ -190,7 +196,7 @@ base64 in JSON.
 | `secret_use` | name in `secrets.names` | `{name}` → `{handle}`: an opaque 24-hex handle valid **only for the current call** (≤ 16 per call). Plaintext stays on the host |
 | `secret_read` | name in `secrets.names` **and** `secrets.read: true` | `{name}` → `{value}`. Audited (`plugin.secret_read`) |
 | `fs_read` | path under a `filesystem` grant | `{path}` → `{data≤4MiB}`. Resolved with `os.Root`: no `..` or symlink escape |
-| `fs_write` | path under an `rw` grant | `{path, data≤4MiB}` → none. Atomic temp file + rename; parent directories are created |
+| `fs_write` | path under an `rw` grant | `{path, data≤4MiB}` → none. Atomic temp file + rename; parent directories are created. This is the **only** write path: WASI mounts are read-only |
 | `data_read` | the file is listed in manifest `data` | `{name}` → `{data}` |
 | `emit_event` | always (budgeted); `session_id` (if set) must be bound | `{type:[a-z0-9_.-]{1,64}, severity, message, session_id, data≤32 keys}` → none. Published as `Category "plugin"`, `Type "plugin.<id>.<type>"`, `Source PLUGIN` |
 | `kv_get` | always (private namespace) | `{key}` → `{value, found}` |
