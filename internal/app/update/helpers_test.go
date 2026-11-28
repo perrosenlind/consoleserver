@@ -121,11 +121,14 @@ func (p *fakePlugins) InstallPackage(_ context.Context, id string, r io.Reader) 
 	return "installed " + id, nil
 }
 
-type fakeImages struct{ paths []string }
+type fakeImages struct {
+	paths []string
+	err   error
+}
 
-func (f *fakeImages) LoadImage(_ context.Context, c, p string) error {
-	f.paths = append(f.paths, c+"="+p)
-	return nil
+func (f *fakeImages) LoadImageFromBundle(_ context.Context, bundlePath, target string) error {
+	f.paths = append(f.paths, bundlePath+"#"+target)
+	return f.err
 }
 
 type fakeOS struct {

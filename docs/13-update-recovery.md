@@ -57,7 +57,7 @@ agent and recovery update natively.
 | Target (`kind` in the manifest) | Content | Installed by | Activation | Rollback |
 |---|---|---|---|---|
 | `core` | The release tarball of the installer layout (binaries, units, `escalate`, installer) | agent `stage` then the installer (`csd-install --upgrade --from`) | `current` symlink switch, installer restarts `csd.target` | `csd-install --rollback` (symlink back, pre-upgrade backup restored) |
-| `images` | OCI image archive per component (`docker save` / `oci-archive`) | app copies to `updates/images/` and loads when an `ImageLoader` is configured | operator or compose | previous tags |
+| `images` | OCI image archive per component (`docker save` / `oci-archive`) | agent `images/load {bundle_path, target_id}` (verifies the uploaded bundle itself); without a container runtime (501) the app stages the verified archive in `updates/images/` for a manual `docker load` | operator or compose | previous tags |
 | `vendor-profiles` | Data-only vendor profile set (tar or tar.gz) | app (`vendor.Store`) | extract, switch `current`, hot reload, revert on reload error | previous release directory |
 | `plugins` | Signed plugin package (`.cspkg` / tar.gz) | app plugin manager (`Install` for new ids, `Update` otherwise) | plugin manager upgrade flow | per plugin |
 | OS packages | Debian upgrades (§77) | agent, `apt-get` in `csd-os-update.service` | apt | none (pre-update backup applies) |
@@ -234,11 +234,18 @@ Steps in detail:
    root-only. **Naming rule:** app configuration archives are always `.zip` (`app/backups`, `updates/backups`);
    installer archives are always `.tar.gz` (`backups/`). Recovery detects the format from the content, not the name. If it fails, the job fails and nothing has changed. (The designed
    KEK-wrapped "update backup key" and `VACUUM INTO` copy are not built; the DB copy comes from the backup function
-   that the caller supplies, ADR-025.)
+   that the caller supplies, ADR-025.) csd-app wires it in `updatewire.NewUpdate`: the backup service's export of all
+   registered sections **without secrets**, the newest 5 kept. It runs before any data target and before `stage`;
+   a failure ends the job in `failed` at step `backup` with the error, and the agent is never called.
 2. **Data targets** are installed before the core: vendor profiles (extract, switch `current`, reload, revert on a
-   reload error), plugins (plugin manager), images (copy and optional `docker load`/`podman load`).
-3. **Stage (agent).** `POST /agent/v1/system/update/stage {"bundle_path","target_id"}` (202 job; the app's
-   `update.AgentInstaller` polls it). `bundle_path` must be a file directly in `/var/lib/csd/updates/uploads`. The
+   reload error), plugins (plugin manager), images (`AgentInstaller.LoadImageFromBundle`: agent
+   `POST system/images/load {"bundle_path","target_id"}`, a 202 job; the agent re-verifies the uploaded bundle and
+   loads only the member it verified. The app never hands the agent an archive path it extracted itself. A `501`
+   (no docker/podman on the host) is not an error: the verified archive is copied to `updates/images/` and the job
+   note gives the `docker load` command).
+3. **Stage (agent).** `POST /agent/v1/system/update/stage {"bundle_path","target_id","version","bundle_id"}` (202 job;
+   csd-app's `update.AgentInstaller`, built in `updatewire.NewUpdate` from `app.agent_url` and the app's mTLS client,
+   polls `GET system/jobs/{id}`). Uploads are stored as plain `<id>.csdb` directly in `/var/lib/csd/updates/uploads`. `bundle_path` must be a file directly in `/var/lib/csd/updates/uploads`. The
    agent copies it to `<state>/system/bundles/` (root 0700) while verifying signature, manifest and every digest,
    checks `release_seq`, `min_from_version` and no-downgrade, extracts the core tarball from the copy (regular files
    and directories only, bounded, fixed modes) into `<state>/system/staged/<version>` and checks the installer layout.
@@ -433,6 +440,32 @@ Not available: vault unseal (the vault is app-local, doc 09 §12), restoring sea
 passphrase and the app's vault), and rolling back through the agent. The status page reports the agent as running from
 `systemctl` state; it does not open TCP connections to the agent's mTLS port (that produced TLS handshake log noise).
 
+### 7.4 App archive import on start
+
+Recovery stages an app archive as `<state>/app/restore/pending.zip` (+ `pending.json`) and restarts csd-app.
+`wiring.Build` handles it before any other service reads its configuration from the database
+(`backup.Service.ApplyPending`):
+
+1. An `importing-*.zip` left by an earlier start (csd-app died during the import) is recorded as **failed** and not
+   retried, so a bad archive cannot cause a restart loop.
+2. `pending.zip` must be a regular file (no symlink, opened `O_NOFOLLOW`); `pending.json` `mode` must be `replace`
+   (or absent). The archive is renamed to `importing-<ts>.zip` and imported with the normal import path
+   (`backup.Service.Import`: every section validated before the first write, then applied in registration order):
+   mode **replace**, **secrets skipped**, unknown sections skipped and reported, principal `recovery`/`system`.
+   The import is bounded by 30 s (`csd-app.service` has `TimeoutStartSec=90s`); on timeout the restore is
+   recorded as failed and the start continues.
+3. The archive is moved to `applied-<ts>.zip` or `failed-<ts>.zip`, the result to `<same>.json` and
+   `last-restore.json`; `pending.json` is removed. The newest 5 archives are kept.
+4. Event `backup.restored` (notice) or `backup.restore_failed` (error), category `backup`.
+5. Policy sections (`risk_rules`, `redaction_rules`, `maintenance_windows`): the risk engine is built afterwards
+   from the restored tables, and the broker policy is reloaded once the broker is reachable (an extra
+   `reloadWhenReachable` run when a policy section was restored).
+6. `GET /api/v1/backup/last-restore` returns the last result
+   (`{status: applied|failed, source, staged_at, started_at, finished_at, archive, mode, secrets_skipped, sections,
+   policy_restored, error, manifest}`), `404 not_found` when no restore was ever recorded.
+
+A failed restore never blocks the start: the app runs with the configuration it had.
+
 ## 8. Restart persistence (§79)
 
 Rule: after a reboot or power loss the system restores **persistent** state and does **not** re-enable **temporary**
@@ -493,7 +526,8 @@ repairable by re-issuing.
 
 Implemented by the update service (category `update`): `update.available`, `update.verify_failed`, `update.staged`,
 `update.backup_failed`, `update.activated`, `update.committed`, `update.rolled_back`, `update.failed`,
-`update.os_upgraded`. Implemented by the storage service (category `storage`): `retention.purged`,
+`update.os_upgraded`. Implemented by csd-app at start (category `backup`): `backup.restored`,
+`backup.restore_failed` (§7.4). Implemented by the storage service (category `storage`): `retention.purged`,
 `retention.summary`, `storage.low_space`, `storage.unhealthy`, `storage.recovered`. The agent emits `HostEvent`s
 (hotplug, `health.*`, `port.*`, doc 09 §4). The escalation script writes `history.jsonl`, not events.
 
@@ -503,16 +537,15 @@ Not implemented: `update.recovery_entered`, `system.watchdog_restart`, `system.s
 
 ## 11. Known gaps (design vs implementation)
 
-- **Operator path through the app.** `update.AgentInstaller` (`internal/app/update/agentinstaller.go`) implements
-  `SystemInstaller` and `TrustUpdater` over the agent API; wiring it (and the update service routes) into
-  `cmd/csd-app` is the app's job. `AGENT_API.md` still describes the older synchronous stage contract.
-- **Images.** `system/images/load` verifies the bundle itself and therefore needs the bundle path; the app's
-  `ImageLoader.LoadImage(component, path)` passes an extracted archive the agent cannot authenticate, so it is not
-  implemented over the agent. Use `AgentInstaller.LoadImageFromBundle`. There is no image-digest state.
+- **Images.** There is no image-digest state, and nothing re-renders the compose file after a load.
 - **Key rotation of core-less bundles.** The agent applies only rotations of bundles it staged and that were
   committed; a bundle with only data targets cannot rotate keys.
-- **App archive import on start.** Recovery stages app archives at `<state>/app/restore/pending.zip`; csd-app must
-  import it on start (mode replace, secrets skipped) and move it aside. Until the app does, the staged archive waits.
+- **OS package upgrade over the app.** `updatewire.AgentPackages.Upgrade` still expects the older synchronous
+  `packages/upgrade` reply; the agent now answers `202` with a job and requires `confirm`. OS upgrades from the app
+  are therefore not usable against the current agent.
+- **Restore transactionality.** The DB document repositories do not take a transaction from the context, so the
+  backup `Transactor` in csd-app is best effort: all sections are validated before the first write, but a failure in
+  a later section leaves the earlier ones applied (reported as `failed` with the error).
 - **Restart ordering** (app → broker → agent-only-if-changed) and the agent-side supervisor, `boot.json`,
   boot-loop auto-rollback to `last_known_good`, and manual recovery entry (`csdctl recovery enter`, kernel cmdline)
   are not built.

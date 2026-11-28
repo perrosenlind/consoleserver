@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,17 +16,10 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
-// Agent update API paths (internal/app/update/AGENT_API.md).
+// Agent package API paths (internal/app/update/AGENT_API.md).
 const (
-	PathUpdateStage    = "/agent/v1/system/update/stage"
-	PathUpdateActivate = "/agent/v1/system/update/activate"
-	PathUpdateCommit   = "/agent/v1/system/update/commit"
-	PathUpdateRollback = "/agent/v1/system/update/rollback"
-	PathUpdateState    = "/agent/v1/system/update/state"
-	PathUpdateTrust    = "/agent/v1/system/update/trust"
 	PathPackages       = "/agent/v1/system/packages/updates"
 	PathPackageUpgrade = "/agent/v1/system/packages/upgrade"
-	PathImageLoad      = "/agent/v1/system/images/load"
 )
 
 // Bounds and per-call deadlines. The HTTP client has no global timeout: every call is bounded by
@@ -36,11 +28,8 @@ const (
 	MaxAgentBody    = 1 << 20  // agent responses are ≤ 1 MiB (AGENT_API.md)
 	MaxPackages     = 4096     // upgradable packages decoded from the agent
 	MaxUpgradeLog   = 16 << 10 // apt output tail kept in the job
-	controlTimeout  = 30 * time.Second
-	stageTimeout    = 15 * time.Minute
 	listTimeout     = 3 * time.Minute
 	upgradeTimeout  = 60 * time.Minute
-	imageTimeout    = 15 * time.Minute
 	maxErrorBodyLen = 64 << 10
 )
 
@@ -132,55 +121,9 @@ func call(ctx context.Context, c AgentCaller, d time.Duration, method, path stri
 	return c.Call(ctx, method, path, in, out)
 }
 
-// AgentInstaller implements update.SystemInstaller and update.TrustUpdater over the agent.
-type AgentInstaller struct{ Agent AgentCaller }
-
-var (
-	_ update.SystemInstaller = AgentInstaller{}
-	_ update.TrustUpdater    = AgentInstaller{}
-	_ update.OSPackages      = AgentPackages{}
-	_ update.ImageLoader     = AgentImages{}
-)
-
-// Stage implements update.SystemInstaller.
-func (a AgentInstaller) Stage(ctx context.Context, req update.StageRequest) (update.StageResult, error) {
-	var res update.StageResult
-	err := call(ctx, a.Agent, stageTimeout, http.MethodPost, PathUpdateStage, req, &res)
-	if err == nil && res.Version == "" {
-		res.Version = req.Version
-	}
-	return res, err
-}
-
-// Activate implements update.SystemInstaller.
-func (a AgentInstaller) Activate(ctx context.Context, req update.ActivateRequest) error {
-	if req.HealthTimeoutS == "" && req.HealthTimeout > 0 {
-		req.HealthTimeoutS = req.HealthTimeout.String()
-	}
-	return call(ctx, a.Agent, controlTimeout, http.MethodPost, PathUpdateActivate, req, nil)
-}
-
-// Commit implements update.SystemInstaller.
-func (a AgentInstaller) Commit(ctx context.Context, version string) error {
-	return call(ctx, a.Agent, controlTimeout, http.MethodPost, PathUpdateCommit, map[string]string{"version": version}, nil)
-}
-
-// Rollback implements update.SystemInstaller.
-func (a AgentInstaller) Rollback(ctx context.Context, req update.RollbackRequest) error {
-	return call(ctx, a.Agent, controlTimeout, http.MethodPost, PathUpdateRollback, req, nil)
-}
-
-// State implements update.SystemInstaller.
-func (a AgentInstaller) State(ctx context.Context) (update.InstallState, error) {
-	var st update.InstallState
-	err := call(ctx, a.Agent, controlTimeout, http.MethodGet, PathUpdateState, nil, &st)
-	return st, err
-}
-
-// UpdateTrust implements update.TrustUpdater.
-func (a AgentInstaller) UpdateTrust(ctx context.Context, req update.TrustRequest) error {
-	return call(ctx, a.Agent, controlTimeout, http.MethodPost, PathUpdateTrust, req, nil)
-}
+// AgentPackages must satisfy update.OSPackages. Core updates and images go through
+// update.AgentInstaller (job-based agent contract), see NewUpdate.
+var _ update.OSPackages = AgentPackages{}
 
 // AgentPackages implements update.OSPackages over the agent.
 type AgentPackages struct{ Agent AgentCaller }
@@ -235,15 +178,4 @@ func (a AgentPackages) Upgrade(ctx context.Context, packages []string) (update.O
 		res.Upgraded = res.Upgraded[:MaxPackages]
 	}
 	return res, nil
-}
-
-// AgentImages implements update.ImageLoader over the agent (container profile only).
-type AgentImages struct{ Agent AgentCaller }
-
-// LoadImage implements update.ImageLoader.
-func (a AgentImages) LoadImage(ctx context.Context, component, path string) error {
-	if component == "" || path == "" {
-		return errors.New("updatewire: image component and path required")
-	}
-	return call(ctx, a.Agent, imageTimeout, http.MethodPost, PathImageLoad, map[string]string{"component": component, "path": path}, nil)
 }

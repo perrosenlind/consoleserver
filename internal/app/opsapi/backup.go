@@ -101,6 +101,27 @@ func (h *Handler) backupSections(w http.ResponseWriter, r *http.Request) {
 	restx.WriteJSON(w, http.StatusOK, pageByIndex(items, q))
 }
 
+// lastRestore reports the most recent restore-on-start result (archive staged by csd-recovery).
+func (h *Handler) lastRestore(w http.ResponseWriter, r *http.Request) {
+	if _, ok := restx.Allow(h.d.Authz, w, r, "backups.read", "backups"); !ok {
+		return
+	}
+	if h.d.RestoreDir == "" {
+		unavailable(w, "backup", "restore directory not configured")
+		return
+	}
+	res, err := backup.LastRestore(h.d.RestoreDir)
+	if err != nil {
+		restx.WriteError(w, err)
+		return
+	}
+	if res == nil {
+		restx.WriteError(w, &contracts.Error{Code: contracts.ErrNotFound, Message: "no restore has been recorded"})
+		return
+	}
+	restx.WriteJSON(w, http.StatusOK, res)
+}
+
 // pageByIndex pages items in their given order using the index as cursor.
 func pageByIndex[T any](items []T, q restx.PageQuery) contracts.Page[T] {
 	start := 0

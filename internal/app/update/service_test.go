@@ -329,6 +329,12 @@ func TestApplyStepFailures(t *testing.T) {
 				t.Fatalf("job = %+v", done)
 			}
 			s.Wait()
+			if name == "backup" {
+				// The mandatory pre-update backup gates everything: nothing reached the agent.
+				if calls := e.inst.Calls(); len(calls) != 0 || !strings.Contains(done.Error, "disk full") || done.Step != "backup" {
+					t.Fatalf("calls=%v job=%+v", calls, done)
+				}
+			}
 		})
 	}
 }
