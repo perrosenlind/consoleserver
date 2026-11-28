@@ -107,6 +107,10 @@ type Options struct {
 	// service call the agent's update API; empty disables core/OS updates.
 	AgentURL  string
 	AgentHTTP *http.Client
+	// ListenerIssues (optional) reports listener problems such as a
+	// configured address no longer on any interface; any entry degrades the
+	// "app" health component with a listener_address_missing check.
+	ListenerIssues func() []string
 }
 
 // App is the assembled application.
@@ -448,7 +452,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	a.onClose(func(context.Context) error { s.Inventory.Close(); return nil })
 
 	// ---- health monitor -------------------------------------------------
-	hopts := health.Options{Services: serviceHealth{b: o.Broker, agent: o.Agent}, Events: s.Events, Notifier: s.Notify,
+	hopts := health.Options{Services: serviceHealth{b: o.Broker, agent: o.Agent, issues: o.ListenerIssues}, Events: s.Events, Notifier: s.Notify,
 		Store: o.DB.Settings(), Logger: log}
 	if o.Agent != nil {
 		hopts.USB = o.Agent

@@ -102,10 +102,24 @@ app:
   listeners:                      # PUBLIC; explicit only. Never 0.0.0.0 unless configured.
     - { service: web, address: "192.0.2.10:443", tls: self-signed }
     # tls: self-signed (persisted in <state_dir>/app/tls) | uploaded (+ cert_file, key_file)
-    #      | plain (loopback only) | acme (M6). Wildcard hosts need allow_wildcard: true.
+    #      | plain (loopback only) | acme (M6). Wildcard hosts need allow_any: true on the listener
+    #      (or --allow-wildcard).
+    # Wildcard option (roaming hosts, installer --listen-any): one dual-stack listener answering on
+    # every address of the host. v1 has NO authentication: anyone who can reach any interface of the
+    # host gets full access; use only on trusted networks or behind a firewall.
+    # - { service: web, address: "[::]:443", tls: self-signed, allow_any: true }
+    # Do not also list "0.0.0.0:443": [::] is dual-stack and already serves IPv4 (the redundant
+    # IPv4 wildcard on the same port/service is skipped with a warning, in either order).
 log:
   level: info
 ```
+
+Listener runtime behaviour: a specific listener address that is not assigned to any local interface
+(checked at start and every 30 s) is logged at WARN and reported as a degraded `listener_address_missing`
+check (naming the address) on the `app` component of the health view; the listener stays bound
+(`IP_FREEBIND`) and answers again when the address returns. For self-signed wildcard listeners the
+certificate SANs contain the host name, `localhost` and all current interface addresses, and the certificate
+is regenerated when an address is missing from it (e.g. after roaming to another network).
 
 Env overrides: `CSD_CONFIG` (path), `CSD_STATE_DIR`, `CSD_LOG_LEVEL`. Every binary accepts `--config`;
 command-line flags (e.g. `--listen`, `--state-dir`) override the file only when given explicitly.

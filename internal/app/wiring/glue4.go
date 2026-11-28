@@ -238,10 +238,32 @@ func vaultHealth(v *secrets.Vault) api.HealthFunc {
 type serviceHealth struct {
 	b     BrokerClient
 	agent *agentclient.Client
+	// issues lists listener problems (see Options.ListenerIssues).
+	issues func() []string
+}
+
+// appHealth is the "app" component: degraded with a
+// listener_address_missing check naming the address(es) when a configured
+// listener address is not assigned to any interface (the GUI may then be
+// unreachable even though the listener is bound).
+func (s serviceHealth) appHealth() contracts.Health {
+	h := contracts.Health{Component: "app", Status: "ok"}
+	if s.issues == nil {
+		return h
+	}
+	var addrs []string
+	for _, i := range s.issues() {
+		addrs = append(addrs, strings.TrimPrefix(i, "listener_address_missing: "))
+	}
+	if len(addrs) > 0 {
+		h.Status = "degraded"
+		h.Checks = map[string]string{"listener_address_missing": strings.Join(addrs, ", ")}
+	}
+	return h
 }
 
 func (s serviceHealth) ServiceHealth(ctx context.Context) []contracts.Health {
-	out := []contracts.Health{{Component: "app", Status: "ok"}}
+	out := []contracts.Health{s.appHealth()}
 	probe := func(name string, fn func(context.Context) (contracts.Health, error)) {
 		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()

@@ -377,6 +377,10 @@ nok "--health-timeout non-numeric" bash "$INSTALLER" --dry-run --health-timeout 
 nok "--purge without --uninstall" bash "$INSTALLER" --dry-run --purge
 out_has "--purge message" "only valid with --uninstall"
 nok "--mgmt-iface and --mgmt-address together" bash "$INSTALLER" --dry-run --mgmt-iface eth0 --mgmt-address 192.0.2.10:443
+nok "--listen-any with --mgmt-address" bash "$INSTALLER" --dry-run --listen-any --mgmt-address 192.0.2.10:443
+out_has "--listen-any conflict message" "cannot be combined"
+nok "--mgmt-any with --mgmt-iface" bash "$INSTALLER" --dry-run --mgmt-any --mgmt-iface eth0
+ok "--help documents --listen-any" bash -c "bash '$INSTALLER' --help | grep -q -- '--listen-any'"
 nok "malformed --mgmt-address" bash "$INSTALLER" --dry-run --mgmt-address 192.0.2.10
 nok "hostname --mgmt-address" bash "$INSTALLER" --dry-run --mgmt-address example.org:443
 nok "--root / refused" bash "$INSTALLER" --root / --dry-run
@@ -462,7 +466,7 @@ out_has "ARMv6 message" "ARMv6"
 lib 'ARCH_OVERRIDE=mips; detect_arch'
 eq "unsupported arch refused" "$RC" 1
 
-covers iface_address resolve_mgmt_address
+covers iface_address resolve_mgmt_address is_wildcard_address
 lib 'resolve_mgmt_address; echo "addr=$MGMT_ADDRESS"'
 out_has "default route iface address" "addr=192.0.2.10:443"
 out_has "DHCP warning" "DHCP"
@@ -688,6 +692,31 @@ eq "dry-run without --root and without root privileges" "$RC" 0
 file_lacks "real dry-run calls no systemctl changes" "$FAKE_LOG" "systemctl \(start\|enable\|mask\)"
 
 # =============================================================================================
+section "install.sh: --listen-any / --mgmt-any (wildcard listener)"
+reset_fakes
+LA="$WORK/stage-listen-any"
+stage "$LA" --from "$DIST1" --listen-any
+eq "--listen-any install succeeds" "$RC" 0
+out_has "--listen-any warns about no login" "no login"
+file_has "wildcard listener written" "$LA/etc/csd/csd.yaml" 'address: "\[::\]:443"'
+file_has "wildcard listener has allow_any" "$LA/etc/csd/csd.yaml" 'allow_any: true'
+file_has "wildcard comment says no authentication" "$LA/etc/csd/csd.yaml" 'NO authentication'
+LA2="$WORK/stage-mgmt-any"
+stage "$LA2" --from "$DIST1" --mgmt-any --mgmt-port 8443
+eq "--mgmt-any alias succeeds" "$RC" 0
+file_has "alias honours --mgmt-port" "$LA2/etc/csd/csd.yaml" 'address: "\[::\]:8443"'
+file_has "alias sets allow_any" "$LA2/etc/csd/csd.yaml" 'allow_any: true'
+LA3="$WORK/stage-explicit-any"
+stage "$LA3" --from "$DIST1" --mgmt-address 0.0.0.0:443
+file_has "explicit 0.0.0.0 gets allow_any" "$LA3/etc/csd/csd.yaml" 'allow_any: true'
+stage "$LA" --from "$DIST1" --listen-any --force
+out_has "existing config: --listen-any ignored" "ignored"
+lib 'is_wildcard_address "[::]:443"'
+eq "is_wildcard_address [::]" "$RC" 0
+lib 'is_wildcard_address 192.0.2.10:443'
+eq "is_wildcard_address specific" "$RC" 1
+
+# =============================================================================================
 section "install.sh: staging (--root)"
 reset_fakes
 S="$WORK/stageroot"
@@ -703,6 +732,7 @@ exists "safe recovery copy" "$S/usr/lib/csd/recovery/csd-recovery"
 exists "safe escalate copy" "$S/usr/lib/csd/recovery/csd-escalate.sh"
 file_has "config has mgmt listener" "$S/etc/csd/csd.yaml" 'address: "192.0.2.10:443"'
 file_lacks "config never 0.0.0.0" "$S/etc/csd/csd.yaml" "0.0.0.0"
+file_lacks "explicit address has no allow_any" "$S/etc/csd/csd.yaml" "allow_any"
 eq "config mode 0640" "$(mode_of "$S/etc/csd/csd.yaml")" "-rw-r-----"
 exists "pki CA created" "$S/var/lib/csd/pki/ca/ca.pem"
 exists "pki broker cert" "$S/var/lib/csd/pki/broker/cert.pem"

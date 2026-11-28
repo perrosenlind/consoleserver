@@ -95,6 +95,14 @@ v1 has no login (§33), so exposure is controlled by binding:
   `--mgmt-address IP:PORT`, or the address of `--mgmt-iface IFACE`, or by default the interface
   carrying the default route. `0.0.0.0` is never chosen automatically (explicit
   `--mgmt-address 0.0.0.0:443` is accepted with a warning).
+* `--listen-any` (alias `--mgmt-any`) writes one dual-stack wildcard listener
+  `{ service: web, address: "[::]:PORT", tls: self-signed, allow_any: true }` (port from
+  `--mgmt-port`, default 443) so the GUI answers on every address and interface the host has,
+  which suits a host that roams between Wi-Fi networks or whose DHCP address changes. **Trade-off:
+  v1 has no authentication, so anyone who can reach the host on any interface gets full access.**
+  Use it only on networks you trust or behind a firewall. It conflicts with `--mgmt-iface` and
+  `--mgmt-address`, and applies only when `/etc/csd/csd.yaml` is created. The self-signed
+  certificate is regenerated automatically when the host's addresses change.
 * If the management address comes from DHCP and changes, the UI becomes unreachable: use a static
   address or a DHCP reservation. The recovery UI is always reachable on the host at
   `http://127.0.0.1:8080/` (e.g. via `ssh -L 8080:127.0.0.1:8080`).
