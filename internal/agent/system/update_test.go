@@ -249,6 +249,14 @@ func TestStageSourceIsSymlink(t *testing.T) {
 	_ = os.Symlink(filepath.Join(e.root, bundleSrc), filepath.Join(e.root, "/var/lib/csd/updates/staging/link"))
 	_, err := e.svc.Stage(StageRequest{Path: "/var/lib/csd/updates/staging/link", Version: "1"})
 	wantCode(t, err, contracts.ErrInvalid)
+	// a symlink in a middle component is refused too
+	writeTree(t, filepath.Join(e.root, "/elsewhere/core"), bundleFiles(""), 0o644)
+	_ = os.Symlink(filepath.Join(e.root, "/elsewhere"), filepath.Join(e.root, "/var/lib/csd/updates/staging/mid"))
+	_, err = e.svc.Stage(StageRequest{Path: "/var/lib/csd/updates/staging/mid/core", Version: "1"})
+	wantCode(t, err, contracts.ErrInvalid)
+	if err := e.svc.realDir("/nowhere/x"); err == nil {
+		t.Fatal("outside roots")
+	}
 }
 
 func (e *env) installLayout() {

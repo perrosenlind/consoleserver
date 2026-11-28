@@ -129,7 +129,11 @@ type Service struct {
 	jobs   *jobManager
 	mounts *mountManager
 	power  *powerManager
+	update *updateState
 
+	ctx       context.Context // canceled by Close
+	cancel    context.CancelFunc
+	bg        sync.WaitGroup // background mount restore
 	startOnce sync.Once
 }
 
@@ -198,34 +202,68 @@ func New(cfg Config, d Deps) (*Service, error) {
 	}
 	s.mounts = &mountManager{s: s, store: store, state: map[string]string{}, lastErr: map[string]string{}}
 	s.power = &powerManager{s: s, tokens: map[string]confirmToken{}}
+	s.update = &updateState{}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	return s, nil
 }
 
 // StartReport summarizes Start.
 type StartReport struct {
-	Mounts      persist.Result `json:"mounts"`
-	ResumedJobs []string       `json:"resumed_jobs,omitempty"`
+	ResumedJobs []string `json:"resumed_jobs,omitempty"`
+	// RestoringMounts are restored in the background (state "restoring").
+	RestoringMounts []string `json:"restoring_mounts,omitempty"`
+	// PendingCommit is a version awaiting POST system/update/commit.
+	PendingCommit string `json:"pending_commit,omitempty"`
 }
 
 // Start loads the job journal (resuming transient-unit jobs interrupted by an
 // agent restart, e.g. the installer restarting csd-agent mid-upgrade), removes
-// stale staging leftovers and restores persistent mounts (§79).
-func (s *Service) Start(ctx context.Context) (StartReport, error) {
+// stale staging leftovers, re-arms a pending commit timer and starts restoring
+// persistent mounts (§79). Start returns quickly: mounts are restored in the
+// background, so an unreachable NAS never delays the serial path or the
+// agent's systemd start timeout (doc 13 §6.2).
+func (s *Service) Start(_ context.Context) (StartReport, error) {
 	var rep StartReport
-	var err error
 	s.startOnce.Do(func() {
 		rep.ResumedJobs = s.jobs.load()
 		s.cleanStagingTmp()
-		rec := &persist.Reconciler{Store: s.mounts.store, Restorers: map[string]persist.Restorer{mountKind: s.mounts}, Log: s.log}
-		rep.Mounts, err = rec.Reconcile(ctx)
+		rep.PendingCommit = s.loadUpdateState()
+		for _, sp := range s.mounts.store.List(mountKind) {
+			if sp.Persistent {
+				s.mounts.setState(sp.ID, mountStateRestoring, "")
+				rep.RestoringMounts = append(rep.RestoringMounts, sp.ID)
+			}
+		}
+		s.bg.Add(1)
+		go func(ids []string) {
+			defer s.bg.Done()
+			rec := &persist.Reconciler{Store: s.mounts.store, Restorers: map[string]persist.Restorer{mountKind: s.mounts}, Log: s.log}
+			res, err := rec.Reconcile(s.ctx)
+			for _, id := range ids {
+				if st, _ := s.mounts.getState(id); st == mountStateRestoring {
+					if msg := res.Failed[mountKind+"/"+id]; msg != "" {
+						s.mounts.setState(id, mountStateError, msg)
+					} else {
+						s.mounts.setState(id, "", "")
+					}
+				}
+			}
+			s.log.Info("storage mounts restored", "restored", res.Restored, "removed", res.Removed, "failed", res.Failed, "err", err)
+		}(rep.RestoringMounts)
 	})
-	return rep, err
+	return rep, nil
 }
+
+// waitRestore blocks until the background mount restore finished (tests).
+func (s *Service) waitRestore() { s.bg.Wait() }
 
 // Close stops job pollers and any scheduled power action. Transient units
 // (installer, apt) keep running under systemd and are resumed by the next Start.
 func (s *Service) Close() {
+	s.cancel()
+	s.bg.Wait()
 	s.power.cancel()
+	s.stopCommitTimer()
 	s.jobs.close()
 }
 
@@ -240,10 +278,12 @@ func (s *Service) Register(mux *http.ServeMux, az httpx.Authorizer) {
 	mux.HandleFunc("GET /agent/v1/system/jobs", httpx.Guard(az, ActionSystemRead, func(w http.ResponseWriter, r *http.Request) {
 		httpx.Reply(w, map[string]any{"items": s.jobs.list()}, nil)
 	}))
-	mux.HandleFunc("GET /agent/v1/system/jobs/{id}", httpx.Guard(az, ActionSystemRead, func(w http.ResponseWriter, r *http.Request) {
+	getJob := httpx.Guard(az, ActionSystemRead, func(w http.ResponseWriter, r *http.Request) {
 		j, err := s.jobs.get(r.Context(), r.PathValue("id"))
 		httpx.Reply(w, j, err)
-	}))
+	})
+	mux.HandleFunc("GET /agent/v1/system/jobs/{id}", getJob)
+	mux.HandleFunc("GET /agent/v1/system/update/jobs/{id}", getJob) // alias
 }
 
 // newID returns n random bytes hex-encoded.

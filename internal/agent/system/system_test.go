@@ -98,6 +98,11 @@ func TestRoutesGuarded(t *testing.T) {
 		"POST /agent/v1/system/update/activate":                  ActionUpdate,
 		"POST /agent/v1/system/update/rollback":                  ActionRollback,
 		"GET /agent/v1/system/versions":                          ActionSystemRead,
+		"GET /agent/v1/system/update/versions":                   ActionSystemRead,
+		"GET /agent/v1/system/update/jobs/x":                     ActionSystemRead,
+		"GET /agent/v1/system/update/state":                      ActionSystemRead,
+		"POST /agent/v1/system/update/commit":                    ActionUpdate,
+		"GET /agent/v1/system/packages/updates":                  ActionSystemRead,
 		"GET /agent/v1/system/jobs":                              ActionSystemRead,
 		"GET /agent/v1/system/jobs/x":                            ActionSystemRead,
 		"GET /agent/v1/system/packages/upgradable":               ActionSystemRead,
@@ -131,19 +136,37 @@ func TestStartRestoresAndResumes(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(e.root, "/var/lib/csd/updates/staged/.tmp-1.0-x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A slow NAS must not block Start: systemd-mount blocks until released.
+	release := make(chan struct{})
+	ch.on("systemd-mount", func(sys.Cmd) (sys.Result, error) { <-release; return sys.Result{}, nil })
+	_ = e.svc.mounts.store.Put(mountKind, "bad", true, MountSpec{ID: "bad", Kind: "weird", Source: "x"})
 	rep, err := e.svc.Start(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Mounts.Restored) != 1 || len(rep.Mounts.Removed) != 1 {
+	if strings.Join(rep.RestoringMounts, ",") != "bad,nas" {
 		t.Fatalf("%+v", rep)
 	}
+	if st, _ := e.svc.mounts.Status(context.Background(), "nas"); st.State != "restoring" {
+		t.Fatalf("state %s", st.State)
+	}
+	close(release)
+	e.svc.waitRestore()
 	e.requireLine("systemd-mount --no-ask-password --fsck=no --collect --description=csd storage nas -t nfs4 -o nodev,nosuid,noexec,soft,timeo=50,retrans=2 --property=TimeoutSec=30 198.51.100.30:/export/csd /var/lib/csd/mnt/nas")
+	if st, _ := e.svc.mounts.Status(context.Background(), "nas"); st.State != "unmounted" {
+		t.Fatalf("state after restore %s", st.State)
+	}
+	if st, _ := e.svc.mounts.Status(context.Background(), "bad"); st.State != "error" || st.LastError == "" {
+		t.Fatalf("%+v", st)
+	}
+	if _, ok := e.svc.mounts.store.Get(mountKind, "tmp"); ok {
+		t.Fatal("temporary spec kept")
+	}
 	if _, err := os.Stat(filepath.Join(e.root, "/var/lib/csd/updates/staged/.tmp-1.0-x")); !os.IsNotExist(err) {
 		t.Fatal("stale staging dir not removed")
 	}
 	// Second Start is a no-op.
-	if rep2, _ := e.svc.Start(context.Background()); len(rep2.Mounts.Restored) != 0 {
+	if rep2, _ := e.svc.Start(context.Background()); len(rep2.RestoringMounts) != 0 {
 		t.Fatal("start twice")
 	}
 	_ = io.Discard

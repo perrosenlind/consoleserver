@@ -230,6 +230,11 @@ func (s *Service) registerPackages(mux *http.ServeMux, az httpx.Authorizer) {
 		l, err := s.Upgradable(r.Context(), do)
 		httpx.Reply(w, l, err)
 	}))
+	// Alias in the shape of docs/09 §11 / the app update service: a bare array, no refresh.
+	mux.HandleFunc("GET /agent/v1/system/packages/updates", httpx.Guard(az, ActionSystemRead, func(w http.ResponseWriter, r *http.Request) {
+		l, err := s.Upgradable(r.Context(), false)
+		httpx.Reply(w, l.Items, err)
+	}))
 	mux.HandleFunc("POST /agent/v1/system/packages/upgrade", httpx.Guard(az, ActionPackages, func(w http.ResponseWriter, r *http.Request) {
 		var req UpgradeRequest
 		if err := httpx.Decode(r, &req); err != nil {

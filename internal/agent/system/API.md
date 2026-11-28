@@ -32,7 +32,7 @@ Each route is wrapped with `httpx.Guard(authz, action)`. `system.IdentityActions
 |---|---|---|---|
 | `system.read` | every `GET /agent/v1/system/*` | ✓ | ✓ |
 | `system.write` | `PUT system/timezone`, `POST system/services/{name}/restart` | ✓ | — |
-| `system.update` | `POST system/update/stage`, `POST system/update/activate` | ✓ | — |
+| `system.update` | `POST system/update/stage`, `POST system/update/activate`, `POST system/update/commit` | ✓ | — |
 | `system.rollback` | `POST system/update/rollback` | ✓ | ✓ |
 | `system.packages` | `POST system/packages/upgrade`, `GET system/packages/upgradable?refresh=1` (checked in addition to `system.read`) | ✓ | — |
 | `system.power` | `POST system/reboot`, `POST system/shutdown`, `DELETE system/power` | ✓ | ✓ |
@@ -48,6 +48,7 @@ start returns `409 conflict` with `details.active`.
 ```jsonc
 // GET /agent/v1/system/jobs        -> {"items":[Job]}   newest first, output omitted
 // GET /agent/v1/system/jobs/{id}   -> Job               running unit jobs get a fresh journal tail
+//     (alias: GET /agent/v1/system/update/jobs/{id})
 {
   "id": "0001020304050607",
   "kind": "update.stage | update.activate | update.rollback | packages.upgrade",
@@ -132,8 +133,31 @@ deleted. A live installer maintenance flag (someone running `csd-install` over S
 Runs `csd-install --rollback` in `csd-rollback-<id>.service`. Returns `409` when there is no previous
 version or the maintenance flag is live.
 
+Activate also accepts the following fields, for the app's update service
+(`internal/app/update/AGENT_API.md`):
+
+- `commit_timeout` (0–1 h). After the installer succeeds, the agent waits for
+  `POST system/update/commit {"version"}` until the deadline. Without it, the agent runs the rollback
+  itself. If that rollback gets `409`, for example because the installer is still running, it retries
+  every 30 s, up to 10 times. The window is persisted in `/var/lib/csd/system/update-state.json` and
+  re-armed after an agent restart. It is opt-in: without `commit_timeout`, nothing auto-rolls back
+  beyond the installer's own health gate.
+- `breaking_schema` and `backup_ref` are recorded in the job params. The installer's `--rollback`
+  already restores the pre-upgrade backup recorded in `backups/last-upgrade` when it rolls back to the
+  version it came from.
+
 ```jsonc
-// GET /agent/v1/system/versions (system.read)
+// POST /agent/v1/system/update/commit (system.update) {"version":"1.5.0"} -> {"committed":"1.5.0"}
+//   200 when it was pending or already current (idempotent; records last_known_good); 409 otherwise
+// GET  /agent/v1/system/update/state (system.read)
+{"current":"1.5.0","previous":"1.4.0","pending":"","state":"idle|staged|activating|rolling_back|awaiting_commit",
+ "staged":[],"last_known_good":"1.5.0","commit_deadline":"RFC3339","last_error":"","job":"<running update job>"}
+```
+
+An explicit `rollback` (body `{"to","reason","force"}`) clears a pending commit.
+
+```jsonc
+// GET /agent/v1/system/versions        (alias: GET /agent/v1/system/update/versions) (system.read)
 {"current":"1.5.0","previous":"1.4.0","installed":["1.4.0","1.5.0"],"staged":["1.6.0"],"recovery":"1.5.0"}
 ```
 
@@ -149,6 +173,9 @@ dot-entries and `*.tmp.*`. `recovery` is the known-good csd-recovery copy
            "current":"3.0.14-1~deb12u2","arch":"arm64","security":true}],
  "refreshed": true, "truncated": false}
 ```
+
+Alias: `GET /agent/v1/system/packages/updates` returns only the bare `items` array (no refresh), in
+the shape of docs/09 §11.
 
 `refresh=1` first runs `apt-get -q update` (timeout 5 min). It returns 409 if a dpkg/apt lock is held
 or a package job is running. The list comes from `apt list --upgradable` (at most 2000 items).
@@ -333,8 +360,10 @@ systemd-mount --no-ask-password --fsck=no --collect --description=csd storage <i
 - Idempotent: a PUT with the same kind, source, options and read_only on a mounted target returns
   `changed:false`. Different settings on a mounted target give `409` (unmount first).
 - Specs (without credentials) live in `/var/lib/csd/system/mounts.json` (netsvc/persist store, kind
-  `mount`). At agent start:
-  - persistent specs are mounted again;
+  `mount`). At agent start, in the background (`Start` returns at once, so a dead NAS cannot delay
+  the agent past its systemd start timeout):
+  - persistent specs are marked `restoring` and then mounted again (on failure they go to `error`
+    with `last_error`);
   - SMB specs that need credentials go to `needs_credentials` until the app PUTs them again;
   - temporary specs are unmounted and dropped.
 
@@ -349,7 +378,8 @@ sysSvc, err := system.New(system.Config{
     Owner: "csd:csd", OwnerUID: csdUID, OwnerGID: csdGID, // resolved from /etc/passwd
     Log: log,
 }, system.Deps{}) // nil deps = real implementations
-rep, err := sysSvc.Start(ctx)          // before the HTTP listener: resumes update jobs, restores mounts
+rep, err := sysSvc.Start(ctx)          // before the HTTP listener: resumes update jobs, re-arms the
+                                        // commit timer; mounts are restored in the background
 sysSvc.Register(mux, system.IdentityAuthorizer(server.PeerIdentity))
 defer sysSvc.Close()                    // stops pollers; transient units keep running
 ```

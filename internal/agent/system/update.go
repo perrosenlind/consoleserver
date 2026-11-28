@@ -83,13 +83,22 @@ type ActivateRequest struct {
 	Version       string             `json:"version"`
 	HealthTimeout contracts.Duration `json:"health_timeout,omitempty"`
 	Force         bool               `json:"force,omitempty"` // ignore a live installer maintenance flag
+	// CommitTimeout, when set, arms an agent-side auto-rollback: after the
+	// installer succeeded, POST system/update/commit must arrive within it.
+	CommitTimeout contracts.Duration `json:"commit_timeout,omitempty"`
+	// BreakingSchema and BackupRef are accepted for the app's update service
+	// (ADR-025) and recorded in the job params. The installer's --rollback
+	// already restores the pre-upgrade backup it recorded itself.
+	BreakingSchema bool   `json:"breaking_schema,omitempty"`
+	BackupRef      string `json:"backup_ref,omitempty"`
 }
 
 // RollbackRequest rolls back to the previous version.
 type RollbackRequest struct {
 	// To, when set, must equal the current previous version.
-	To    string `json:"to,omitempty"`
-	Force bool   `json:"force,omitempty"`
+	To     string `json:"to,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	Force  bool   `json:"force,omitempty"`
 }
 
 // Versions describes installed, current, previous and staged releases.
@@ -160,13 +169,32 @@ func (s *Service) Stage(req StageRequest) (*Job, error) {
 	if err := s.validateStage(req); err != nil {
 		return nil, err
 	}
-	fi, err := s.deps.Tree.Lstat(req.Path)
-	if err != nil || !fi.IsDir || fi.Mode&os.ModeSymlink != 0 {
-		return nil, invalid("path is not a directory")
+	if err := s.realDir(req.Path); err != nil {
+		return nil, err
 	}
 	return s.jobs.startFunc(KindStage, map[string]string{"version": req.Version, "path": req.Path}, func(ctx context.Context, progress func(string)) (any, error) {
 		return s.stage(ctx, req, progress)
 	})
+}
+
+// realDir checks that every component of p below its source root is a real
+// directory (no symlinks): the staging roots are writable by the csd user.
+func (s *Service) realDir(p string) error {
+	for _, r := range s.cfg.StageSourceRoots {
+		if !strings.HasPrefix(p, r+"/") {
+			continue
+		}
+		cur := r
+		for _, c := range strings.Split(strings.TrimPrefix(p, r+"/"), "/") {
+			cur = path.Join(cur, c)
+			fi, err := s.deps.Tree.Lstat(cur)
+			if err != nil || !fi.IsDir || fi.Mode&os.ModeSymlink != 0 {
+				return invalid("path is not a directory (symlinks are not followed): " + cur)
+			}
+		}
+		return nil
+	}
+	return invalid("path must be inside a staging root")
 }
 
 type stageEntry struct {
@@ -522,8 +550,25 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) (*Job, erro
 	if !slices.Contains(s.staged(), req.Version) {
 		return nil, notFound("version " + req.Version + " is not staged")
 	}
+	commit, err := commitSeconds(req.CommitTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if len(req.BackupRef) > 512 {
+		return nil, invalid("backup_ref is too long")
+	}
 	if err := s.checkMaintenance(req.Force); err != nil {
 		return nil, err
+	}
+	params := map[string]string{"version": req.Version}
+	if commit > 0 {
+		params["commit_timeout"] = strconv.Itoa(commit)
+	}
+	if req.BreakingSchema {
+		params["breaking_schema"] = "true"
+	}
+	if req.BackupRef != "" {
+		params["backup_ref"] = req.BackupRef
 	}
 	id := s.newID(4)
 	u := unitSpec{
@@ -535,11 +580,23 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) (*Job, erro
 		MaxDuration: 2*time.Duration(secs)*time.Second + 30*time.Minute,
 		OnDone:      s.updateDone,
 	}
-	return s.jobs.startUnit(ctx, KindActivate, map[string]string{"version": req.Version}, u)
+	return s.jobs.startUnit(ctx, KindActivate, params, u)
 }
 
-// Rollback starts `csd-install --rollback` as a transient unit.
+// Rollback starts `csd-install --rollback` as a transient unit. An explicit
+// rollback supersedes a pending commit.
 func (s *Service) Rollback(ctx context.Context, req RollbackRequest) (*Job, error) {
+	j, err := s.startRollback(ctx, req, req.Force)
+	if err == nil {
+		s.clearPending()
+	}
+	return j, err
+}
+
+func (s *Service) startRollback(ctx context.Context, req RollbackRequest, force bool) (*Job, error) {
+	if len(req.Reason) > MaxReasonLen {
+		return nil, invalid("reason is too long")
+	}
 	v, err := s.GetVersions()
 	if err != nil {
 		return nil, err
@@ -550,7 +607,7 @@ func (s *Service) Rollback(ctx context.Context, req RollbackRequest) (*Job, erro
 	if req.To != "" && req.To != v.Previous {
 		return nil, invalid("only the previous version (" + v.Previous + ") can be rolled back to")
 	}
-	if err := s.checkMaintenance(req.Force); err != nil {
+	if err := s.checkMaintenance(force); err != nil {
 		return nil, err
 	}
 	u := unitSpec{
@@ -560,19 +617,31 @@ func (s *Service) Rollback(ctx context.Context, req RollbackRequest) (*Job, erro
 		MaxDuration: time.Hour,
 		OnDone:      s.updateDone,
 	}
-	return s.jobs.startUnit(ctx, KindRollback, map[string]string{"from": v.Current, "to": v.Previous}, u)
+	params := map[string]string{"from": v.Current, "to": v.Previous}
+	if req.Reason != "" {
+		params["reason"] = stripControl(req.Reason)
+	}
+	j, err := s.jobs.startUnit(ctx, KindRollback, params, u)
+	if err == nil && j.State == JobFailed {
+		return j, j.Error
+	}
+	return j, err
 }
 
-// updateDone reports the versions after an installer run and removes the
-// staged copy once it is current.
+// updateDone reports the versions after an installer run, removes the staged
+// copy once it is current and opens the commit window if one was requested.
 func (s *Service) updateDone(_ context.Context, j *Job, ok bool) (any, error) {
 	v, _ := s.GetVersions()
 	if ok && j.Kind == KindActivate {
-		if want := j.Params["version"]; want != "" && v.Current != want && !strings.HasPrefix(v.Current, want+"+") {
+		want := j.Params["version"]
+		if want != "" && v.Current != want && !strings.HasPrefix(v.Current, want+"+") {
 			return UpdateResult{Current: v.Current, Previous: v.Previous}, contracts.Errf(contracts.ErrInternal, "installer succeeded but current is "+v.Current)
 		}
-		if want := j.Params["version"]; want != "" {
+		if want != "" {
 			_ = s.deps.Tree.RemoveAll(s.stagedPath(want))
+			if d := commitTimeoutParam(j); d > 0 {
+				s.expectCommit(v.Current, d)
+			}
 		}
 	}
 	return UpdateResult{Current: v.Current, Previous: v.Previous}, nil
@@ -606,6 +675,12 @@ func (s *Service) registerUpdate(mux *http.ServeMux, az httpx.Authorizer) {
 		j, err := s.Rollback(r.Context(), req)
 		replyJob(w, j, err)
 	}))
+	s.registerCommit(mux, az)
+	versions := httpx.Guard(az, ActionSystemRead, func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.GetVersions()
+		httpx.Reply(w, v, err)
+	})
+	mux.HandleFunc("GET /agent/v1/system/update/versions", versions) // alias
 	mux.HandleFunc("GET /agent/v1/system/versions", httpx.Guard(az, ActionSystemRead, func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.GetVersions()
 		httpx.Reply(w, v, err)

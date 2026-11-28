@@ -39,6 +39,7 @@ const (
 	mountStateUnmounted  = "unmounted"
 	mountStateError      = "error"
 	mountStateNeedsCreds = "needs_credentials"
+	mountStateRestoring  = "restoring"
 )
 
 var (
@@ -123,7 +124,7 @@ type MountStatus struct {
 	Kind        string   `json:"kind,omitempty"`
 	Source      string   `json:"source,omitempty"`
 	MountPoint  string   `json:"mount_point"`
-	State       string   `json:"state"` // mounted | unmounted | error | needs_credentials
+	State       string   `json:"state"` // mounted | unmounted | error | needs_credentials | restoring
 	FSType      string   `json:"fs_type,omitempty"`
 	Options     string   `json:"mount_options,omitempty"`
 	TotalBytes  int64    `json:"total_bytes"`
