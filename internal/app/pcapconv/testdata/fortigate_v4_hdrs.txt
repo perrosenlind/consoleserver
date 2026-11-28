@@ -1,0 +1,9 @@
+FGT-EXAMPLE # diagnose sniffer packet port1 'icmp' 4 3 a
+interfaces=[port1]
+filters=[icmp]
+2024-05-01 10:00:00.123456 port1 in 192.0.2.10 -> 198.51.100.20: icmp: echo request
+2024-05-01 10:00:00.124001 port1 out 198.51.100.20 -> 192.0.2.10: icmp: echo reply
+2024-05-01 10:00:01.123456 port1 in 192.0.2.10 -> 198.51.100.20: icmp: echo request
+
+3 packets received by filter
+0 packets dropped by kernel
