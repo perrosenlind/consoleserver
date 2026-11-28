@@ -327,6 +327,13 @@ func TestSizeLimitStreaming(t *testing.T) {
 	for _, tc := range cases {
 		for _, max := range []int64{MinMaxBytes, 300 << 10, 1 << 20} {
 			t.Run(tc.name, func(t *testing.T) {
+				// The generators are shared across subtests: reset read counters.
+				if c, ok := tc.p.Console.(*console); ok && c.gen != nil {
+					c.gen.read = 0
+				}
+				if pc, ok := tc.p.PCAP.(*pcaps); ok && pc.gen != nil {
+					pc.gen.read = 0
+				}
 				b := newBuilder(t, tc.p)
 				req := tc.req
 				req.From, req.To, req.MaxBytes = t0, t1, max
@@ -342,7 +349,7 @@ func TestSizeLimitStreaming(t *testing.T) {
 				for _, e := range m.Entries {
 					content += e.Bytes
 				}
-				if budget := max - manifestReserve(max); content < budget*8/10 {
+				if budget := max - manifestReserve(req); content < budget*8/10 {
 					t.Fatalf("content %d bytes uses too little of budget %d", content, budget)
 				}
 				files, zm := unzip(t, buf.Bytes())
@@ -522,7 +529,7 @@ func TestHardLimitWriter(t *testing.T) {
 	if _, err := h.Write([]byte("de")); !errors.Is(err, errHardLimit) {
 		t.Fatal(err)
 	}
-	if manifestReserve(MinMaxBytes) != MinMaxBytes/2 || manifestReserve(1<<30) != 96<<10 {
+	if manifestReserve(Request{Events: true, PCAPs: []string{"a", "b"}}) != reserveBase+3*reservePerEntry {
 		t.Fatal("reserve")
 	}
 }
@@ -557,6 +564,8 @@ func TestValidate(t *testing.T) {
 		{"empty selector", b, Request{From: t0, To: t1, ConsoleLogs: []ConsoleLogSelector{{}}}, contracts.ErrInvalid},
 		{"bad selector", b, Request{From: t0, To: t1, ConsoleLogs: []ConsoleLogSelector{{AdapterID: "../etc"}}}, contracts.ErrInvalid},
 		{"bad pcap", b, Request{From: t0, To: t1, PCAPs: []string{"../../etc/shadow"}}, contracts.ErrInvalid},
+		{"bad category", b, mod(func(r *Request) { r.EventCategories = []string{"a b"} }), contracts.ErrInvalid},
+		{"reserve too big", b, Request{From: t0, To: t1, PCAPs: many[:64], MaxBytes: MinMaxBytes}, contracts.ErrInvalid},
 		{"unknown log", b, Request{From: t0, To: t1, Logs: []string{"syslog"}}, contracts.ErrInvalid},
 	}
 	for _, tc := range cases {
@@ -578,5 +587,71 @@ func TestValidate(t *testing.T) {
 	d, _ := New(Config{Redactor: rules(t)})
 	if d.cfg.MaxRange == 0 || d.cfg.DefaultMaxBytes == 0 || d.cfg.MaxBytesCap == 0 || d.cfg.MaxLineBytes == 0 || d.cfg.MaxSelectors == 0 || d.cfg.Now == nil {
 		t.Fatal("defaults")
+	}
+}
+
+type failAll struct{ msg string }
+
+func (f failAll) OpenConsoleLog(context.Context, ConsoleLogSelector, time.Time, time.Time) (io.ReadCloser, error) {
+	return nil, errors.New(f.msg)
+}
+func (f failAll) OpenPCAP(context.Context, string) (io.ReadCloser, error) {
+	return nil, errors.New(f.msg)
+}
+func (f failAll) Events(context.Context, time.Time, time.Time, func(contracts.Event) error) error {
+	return errors.New(f.msg)
+}
+func (f failAll) Bookmarks(context.Context, time.Time, time.Time, func(contracts.Bookmark) error) error {
+	return errors.New(f.msg)
+}
+
+type manyLogs struct {
+	failAll
+	names []string
+}
+
+func (m manyLogs) AvailableLogs() []string { return m.names }
+func (m manyLogs) OpenLog(context.Context, string, time.Time, time.Time) (io.ReadCloser, error) {
+	return nil, errors.New(m.msg)
+}
+
+// TestWorstCaseManifestFits uses every selector at its maximum, with long ids
+// and long provider errors, at the smallest MaxBytes validation accepts. The
+// manifest must still fit.
+func TestWorstCaseManifestFits(t *testing.T) {
+	long := func(prefix string, i int) string {
+		s := prefix + string(rune('a'+i%26)) + string(rune('a'+i/26)) + strings.Repeat("x", 200)
+		return s[:128]
+	}
+	fail := failAll{msg: strings.Repeat("\u00e9rror \"<>&", 2000)}
+	var req Request
+	var names []string
+	for i := 0; i < 64; i++ {
+		req.ConsoleLogs = append(req.ConsoleLogs, ConsoleLogSelector{AdapterID: long("a", i), SessionID: long("s", i)})
+		req.PCAPs = append(req.PCAPs, long("p", i))
+		names = append(names, long("l", i))
+		req.EventCategories = append(req.EventCategories, long("c", i))
+	}
+	req.Logs = names
+	req.Events, req.Bookmarks = true, true
+	req.From, req.To = t0, t1
+	req.MaxBytes = 2 * manifestReserve(req)
+	p := Providers{Console: fail, PCAP: fail, Events: fail, Bookmarks: fail, Logs: manyLogs{failAll: fail, names: names}}
+	b := newBuilder(t, p)
+	var buf bytes.Buffer
+	m, err := b.Build(ctx, &buf, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(buf.Len()) > req.MaxBytes {
+		t.Fatalf("%d > %d", buf.Len(), req.MaxBytes)
+	}
+	_, zm := unzip(t, buf.Bytes())
+	if len(zm.Entries) != 64*3+2 || len(m.Entries[0].Error) > maxErrorBytes+3 {
+		t.Fatalf("entries %d err %d", len(zm.Entries), len(m.Entries[0].Error))
+	}
+	mb, _ := json.MarshalIndent(m, "", "  ")
+	if int64(len(mb)) > manifestReserve(req) {
+		t.Fatalf("manifest %d bytes exceeds reserve %d", len(mb), manifestReserve(req))
 	}
 }

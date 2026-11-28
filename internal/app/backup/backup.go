@@ -12,6 +12,10 @@
 // This package never sees plaintext secrets: it moves the sealed blob through
 // the SecretsArchive interface.
 //
+// Security: an export with IncludeSecrets is equivalent to reading every
+// secret, because the caller picks the passphrase. Expose it only on
+// restricted paths (csdctl, local access); see the secrets package doc.
+//
 // Import is untrusted input. Entry names, sizes and checksums are verified
 // before any section sees its data. The vault caps the KDF parameters inside
 // the sealed blob. Migrations run before validation. Import can dry-run (a

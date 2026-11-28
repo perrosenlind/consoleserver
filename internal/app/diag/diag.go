@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
@@ -238,6 +239,15 @@ func (b *Builder) validate(req *Request) error {
 			return invalid("invalid pcap id")
 		}
 	}
+	for _, c := range req.EventCategories {
+		if !idRe.MatchString(c) {
+			return invalid("invalid event category")
+		}
+	}
+	if manifestReserve(*req) > req.MaxBytes/2 {
+		return invalid("max_bytes %d is too small for %d selected items (need at least %d)",
+			req.MaxBytes, entryCount(*req), 2*manifestReserve(*req))
+	}
 	if len(req.Logs) > 0 {
 		avail := map[string]bool{}
 		for _, n := range p.Logs.AvailableLogs() {
@@ -271,7 +281,7 @@ func (b *Builder) Build(ctx context.Context, w io.Writer, req Request) (Manifest
 	hw := &hardLimitWriter{w: w, max: req.MaxBytes}
 	bw := &bundleWriter{
 		b: b, ctx: ctx, zw: zip.NewWriter(hw), hw: hw, m: &m,
-		budget: req.MaxBytes - manifestReserve(req.MaxBytes),
+		budget: req.MaxBytes - manifestReserve(req),
 	}
 	if err := bw.run(req); err != nil {
 		return Manifest{}, err
@@ -299,14 +309,32 @@ func (b *Builder) Build(ctx context.Context, w io.Writer, req Request) (Manifest
 	return m, nil
 }
 
-// manifestReserve is the part of MaxBytes held back for the manifest and the
-// ZIP central directory.
-func manifestReserve(max int64) int64 {
-	r := int64(96 << 10)
-	if r > max/2 {
-		r = max / 2
+// Per-entry manifest size bound: path and source (selector ids are at most
+// 128 bytes), an error of at most maxErrorBytes, the numeric fields, JSON
+// indentation and the entry's echo in Request.
+const (
+	reserveBase     = 32 << 10
+	reservePerEntry = 2 << 10
+	maxErrorBytes   = 512
+)
+
+// entryCount bounds the number of manifest entries and selector echoes req produces.
+func entryCount(req Request) int {
+	n := len(req.ConsoleLogs) + len(req.PCAPs) + len(req.Logs) + len(req.EventCategories)
+	if req.Events {
+		n++
 	}
-	return r
+	if req.Bookmarks {
+		n++
+	}
+	return n
+}
+
+// manifestReserve is the part of MaxBytes held back for the manifest and the
+// ZIP central directory. It bounds their uncompressed size, so the manifest
+// always fits.
+func manifestReserve(req Request) int64 {
+	return reserveBase + reservePerEntry*int64(entryCount(req))
 }
 
 // errHardLimit means the output would exceed MaxBytes. The budget accounting
@@ -433,7 +461,10 @@ func (bw *bundleWriter) begin(info *EntryInfo) (io.Writer, bool, error) {
 // providerError records a provider failure; its message is redacted too.
 func (bw *bundleWriter) providerError(info *EntryInfo, err error) {
 	msg, n := bw.b.cfg.Redactor.Redact([]byte(err.Error()))
-	info.Error = string(msg)
+	if len(msg) > maxErrorBytes {
+		msg = append(msg[:maxErrorBytes:maxErrorBytes], "..."...)
+	}
+	info.Error = strings.ToValidUTF8(string(msg), "?")
 	info.Redactions += n
 }
 

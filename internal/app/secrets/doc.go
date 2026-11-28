@@ -53,6 +53,14 @@
 // be supplied at every start, and the unlocked key lives in process memory
 // until Close.
 //
+// Sealed export is equivalent to plaintext egress. ExportSealed (used by
+// config backup, §70) encrypts every secret under a passphrase the caller
+// chooses, so whoever can trigger it can decrypt all secrets offline. v1 has
+// no authentication (§90), so exposing a secret-including backup on REST or
+// MCP effectively exposes every secret. Wiring must restrict it, for example
+// to csdctl or local access only, or by requiring the master passphrase when
+// one is set. Every export is audited ("secrets.exported").
+//
 // Zeroization is best effort. Go's garbage collector may copy memory, and
 // strings cannot be zeroed, so callbacks must not convert values to string
 // or retain the slice.
