@@ -2,6 +2,7 @@
 
 import './workflow-editor.css';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { setSubSegment, subSegment, useSubTab } from '../../state/route';
 import { toastError } from '../../state/toasts';
 import { confirmDialog } from '../../ui/dialogs';
 import { workflowApi as defaultApi, type WorkflowApi } from './api';
@@ -13,6 +14,7 @@ import { emptyDefinition, type EditorStore } from './store';
 import type { Definition, Macro, NodeSpec, Schedule } from './types';
 
 export type PageTab = 'workflows' | 'macros' | 'schedules';
+const PAGE_TABS: readonly PageTab[] = ['workflows', 'macros', 'schedules'];
 
 export interface WorkflowEditorPageProps {
   api?: WorkflowApi;
@@ -57,17 +59,20 @@ function ListPane(p: { items: Item[] | null; selected: string | null; onSelect: 
 
 export function WorkflowEditorPage({ api = defaultApi, initialTab = 'workflows', initialId }: WorkflowEditorPageProps) {
   const refs = useMemo(() => new RefData(api), [api]);
-  const [tab, setTab] = useState<PageTab>(initialTab);
+  // Tab = URL segment 0 (`#/workflows/<tab>`), selected item = segment 1 (`#/workflows/macros/<id>`).
+  const [tab, setTabSeg] = useSubTab(PAGE_TABS, initialTab);
+  const urlId = subSegment(1) || null;
+  const startId = initialId ?? urlId;
   const [catalog, setCatalog] = useState<NodeSpec[]>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [workflows, setWorkflows] = useState<Definition[] | null>(null);
   const [macros, setMacros] = useState<Macro[] | null>(null);
   const [schedules, setSchedules] = useState<Schedule[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [sel, setSel] = useState<string | null>(initialTab === 'workflows' ? (initialId ?? null) : null);
+  const [sel, setSel] = useState<string | null>(initialId ? (initialTab === 'workflows' ? initialId : null) : urlId);
   const [current, setCurrent] = useState<{ kind: 'workflow'; def: Definition; isNew: boolean } | { kind: 'macro'; macro: Macro; isNew: boolean } | { kind: 'schedule'; schedule: Schedule; isNew: boolean } | null>(null);
   const store = useRef<EditorStore | null>(null);
-  const pendingInitial = useRef(initialId ?? null);
+  const pendingInitial = useRef(startId);
 
   useEffect(() => {
     api.catalog().then(
@@ -101,6 +106,8 @@ export function WorkflowEditorPage({ api = defaultApi, initialTab = 'workflows',
   const open = async (id: string, t: PageTab = tab) => {
     if (!(await guard())) return;
     setSel(id);
+    setSubSegment(0, t);
+    setSubSegment(1, id);
     try {
       if (t === 'workflows') setCurrent({ kind: 'workflow', def: await api.getWorkflow(id), isNew: false });
       else if (t === 'macros') setCurrent({ kind: 'macro', macro: await api.getMacro(id), isNew: false });
@@ -113,6 +120,7 @@ export function WorkflowEditorPage({ api = defaultApi, initialTab = 'workflows',
   const create = async () => {
     if (!(await guard())) return;
     setSel(null);
+    setTabSeg(tab);
     if (tab === 'workflows') setCurrent({ kind: 'workflow', def: emptyDefinition('new-workflow', 'New workflow'), isNew: true });
     else if (tab === 'macros') setCurrent({ kind: 'macro', macro: { id: 'new-macro', name: 'New macro', steps: [{ op: 'send', text: '' }] }, isNew: true });
     else setCurrent({ kind: 'schedule', schedule: newSchedule(workflows?.[0]?.id ?? ''), isNew: true });
@@ -120,7 +128,7 @@ export function WorkflowEditorPage({ api = defaultApi, initialTab = 'workflows',
 
   const switchTab = async (t: PageTab) => {
     if (t === tab || !(await guard())) return;
-    setTab(t);
+    setTabSeg(t);
     setSel(null);
     setCurrent(null);
   };
@@ -180,6 +188,7 @@ export function WorkflowEditorPage({ api = defaultApi, initialTab = 'workflows',
               store.current = null;
               setCurrent(null);
               setSel(null);
+              setTabSeg(tab);
               loadList('workflows');
             }}
           />
@@ -198,6 +207,7 @@ export function WorkflowEditorPage({ api = defaultApi, initialTab = 'workflows',
             onDeleted={() => {
               setCurrent(null);
               setSel(null);
+              setTabSeg(tab);
               loadList('macros');
             }}
           />
@@ -216,6 +226,7 @@ export function WorkflowEditorPage({ api = defaultApi, initialTab = 'workflows',
             onDeleted={() => {
               setCurrent(null);
               setSel(null);
+              setTabSeg(tab);
               loadList('schedules');
             }}
           />

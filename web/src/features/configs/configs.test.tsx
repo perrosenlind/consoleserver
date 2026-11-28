@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { devices } from '../../state/data';
+import { subRoute } from '../../state/route';
 import { currentView } from '../../state/workspace';
 import { device } from '../../test/fakes';
 import { DialogHost } from '../../ui/dialogs';
@@ -240,7 +241,8 @@ describe('config management page', () => {
     const id = (screen.getByLabelText('Approval id') as HTMLInputElement).value;
     expect(id).toMatch(/^apr_/);
     fireEvent.click(screen.getByText('Open the approvals queue'));
-    expect(currentView.value).toBe('approvals');
+    expect(currentView.value).toBe('policy');
+    expect(subRoute.value).toBe('approvals');
     fireEvent.click(screen.getByText('Retry deploy'));
     await waitFor(() => expect(document.querySelector('.cx-stepper')).toBeTruthy());
     expect(kit.calls.filter((c) => c.path === '/configs/deploy').at(-1)!.body).toMatchObject({ approval_id: id });

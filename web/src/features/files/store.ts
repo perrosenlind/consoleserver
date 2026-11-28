@@ -1,11 +1,14 @@
 // Page-level state shared by the Files tabs (browser → editor → diff).
 
 import { signal } from '@preact/signals';
+import { segmentRef } from '../../state/route';
 import type { DiffSide } from './types';
 
 export type FilesTab = 'browse' | 'editor' | 'diff' | 'transfers';
 
-export const filesTab = signal<FilesTab>('browse');
+export const FILES_TABS: readonly FilesTab[] = ['browse', 'editor', 'diff', 'transfers'];
+/** Active tab, bound to the URL: `#/files/<tab>`. */
+export const filesTab = segmentRef<FilesTab>(FILES_TABS, 'browse');
 /** Directory shown in the browser ('' = categories root). */
 export const currentDir = signal<string>('');
 /** File open in the editor. */

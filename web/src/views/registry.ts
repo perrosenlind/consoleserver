@@ -50,12 +50,16 @@ export const VIEW_ALIASES: Record<string, string> = {
   'workflow-editor': 'workflows',
 };
 
-/** Props passed to a feature page when opened through a given id (deep links). */
-export const VIEW_PROPS: Record<string, Record<string, unknown>> = {
-  approvals: { initialTab: 'approvals' },
-  health: { tab: 'health' },
-  captures: { tab: 'captures' },
-  macros: { initialTab: 'macros' },
+/**
+ * Aliases that name a page + sub-tab. Navigating to one (hash or
+ * `currentView.value = 'approvals'`) canonicalizes to `<view>/<sub>` (state/route.ts).
+ */
+export const ALIAS_ROUTES: Record<string, { view: string; sub: string }> = {
+  approvals: { view: 'policy', sub: 'approvals' },
+  health: { view: 'ops', sub: 'health' },
+  captures: { view: 'network', sub: 'captures' },
+  macros: { view: 'workflows', sub: 'macros' },
+  'workflow-editor': { view: 'workflows', sub: '' },
 };
 
 export function resolveViewId(id: string): string {

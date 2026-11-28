@@ -1,8 +1,8 @@
 // Network section page: Interfaces · Tools · Services · Captures (§46–56, §79).
 // Default export is the page component; the router mounts it for the "network" view.
 
-import { signal } from '@preact/signals';
 import { useEffect } from 'preact/hooks';
+import { segmentRef } from '../../state/route';
 import { Icon } from '../../ui/Icon';
 import { CapturesTab } from './CapturesTab';
 import { TxBanner, usePoll } from './common';
@@ -33,7 +33,8 @@ function loadTab(): NetworkTabId {
   return 'interfaces';
 }
 
-export const networkTab = signal<NetworkTabId>(loadTab());
+/** Selected top tab: `#/network/<tab>`; falls back to the last tab remembered in this browser. */
+export const networkTab = segmentRef<NetworkTabId>(NETWORK_TABS.map((t) => t.id), loadTab);
 
 export function setNetworkTab(t: NetworkTabId): void {
   networkTab.value = t;

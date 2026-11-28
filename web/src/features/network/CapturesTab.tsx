@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { refreshSessions, sessions } from '../../state/data';
 import { attempt, toast } from '../../state/toasts';
+import { useSubTab } from '../../state/route';
 import { currentView } from '../../state/workspace';
 import { confirmDialog } from '../../ui/dialogs';
 import { Icon } from '../../ui/Icon';
@@ -736,8 +737,11 @@ const SUBS = [
   { id: 'convert', label: 'Console → PCAP' },
 ] as const;
 
+const SUB_IDS: readonly string[] = SUBS.map((x) => x.id);
+
+/** Sub-tab is URL segment 1: `#/network/captures/<live|rings|files|convert>`. */
 export function CapturesTab({ initial = 'live' }: { initial?: string }) {
-  const [sub, setSub] = useState(initial);
+  const [sub, setSub] = useSubTab(SUB_IDS, SUB_IDS.includes(initial) ? initial : 'live', 1);
   const limits = useLoad(() => net().pcapLimits(), 5000);
   const caps = useLoad(() => net().captures(), sub === 'live' ? 2000 : 0);
   const rings = useLoad(() => net().rings(), sub === 'rings' ? 2000 : 0);

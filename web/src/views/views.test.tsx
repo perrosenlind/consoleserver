@@ -15,7 +15,7 @@ import { DevicesView, deleteDevice, deleteGroup, editDevice, editGroup, emptyInv
 import { EventsView, filterEvents, mergeEvents, newestId, sevRank } from './EventsView';
 import { HealthView, healthComponents, statusClass, systemUptimeMs } from './HealthView';
 import { Placeholder, SettingsView } from './Placeholder';
-import { FEATURE_NAMES, resolveViewId, VIEW_PROPS, VIEWS, viewById } from './registry';
+import { FEATURE_NAMES, ALIAS_ROUTES, resolveViewId, VIEWS, viewById } from './registry';
 import { SessionsView } from './SessionsView';
 import { countNodes, hasUnstable, nodeLabel, UsbView } from './UsbView';
 import { WorkspacesView } from './WorkspacesView';
@@ -460,16 +460,16 @@ describe('placeholders & registry', () => {
     expect(VIEWS.filter((x) => x.milestone).map((x) => x.id)).toEqual([]);
     // Captures live on the Network page, Health on Operations (one health page)
     expect(viewById('captures')!.id).toBe('network');
-    expect(VIEW_PROPS['captures']).toEqual({ tab: 'captures' });
+    expect(ALIAS_ROUTES['captures']?.sub).toBe('captures');
     expect(viewById('health')!.id).toBe('ops');
-    expect(VIEW_PROPS['health']).toEqual({ tab: 'health' });
+    expect(ALIAS_ROUTES['health']?.sub).toBe('health');
     expect(VIEWS.some((x) => x.section === 'later' || x.id === 'health' || x.id === 'captures')).toBe(false);
     expect(VIEWS.filter((x) => x.feature).map((x) => x.feature).sort()).toEqual([...FEATURE_NAMES].sort());
     expect(viewById('macros')!.id).toBe('workflows');
-    expect(VIEW_PROPS['macros']).toEqual({ initialTab: 'macros' });
+    expect(ALIAS_ROUTES['macros']?.sub).toBe('macros');
     expect(viewById('workflow-editor')!.id).toBe('workflows');
     expect(viewById('approvals')!.id).toBe('policy');
-    expect(VIEW_PROPS['approvals']).toEqual({ initialTab: 'approvals' });
+    expect(ALIAS_ROUTES['approvals']?.sub).toBe('approvals');
     expect(viewById('settings')!.feature).toBe('settings');
     expect(viewById('configs')!.feature).toBe('configs');
     expect(viewById('terminal-plus')).toBeUndefined();

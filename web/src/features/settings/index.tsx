@@ -2,7 +2,7 @@
 // connection profiles, secrets vault, general) plus a shortcut to the
 // per-browser preferences modal.
 
-import { useState } from 'preact/hooks';
+import { useSubTab } from '../../state/route';
 import { settingsOpen } from '../../state/commands';
 import { Icon } from '../../ui/Icon';
 import { Tabs, type TabDef } from '../policy/lib/ui';
@@ -25,8 +25,10 @@ export const SETTINGS_TABS: TabDef[] = [
   { id: 'general', label: 'General' },
 ];
 
+const SETTINGS_TAB_IDS: readonly string[] = SETTINGS_TABS.map((t) => t.id);
+
 export default function SettingsPage({ initialTab = 'listeners', loc }: { initialTab?: string; loc?: LocationLike }) {
-  const [tab, setTab] = useState(initialTab);
+  const [tab, setTab] = useSubTab(SETTINGS_TAB_IDS, SETTINGS_TAB_IDS.includes(initialTab) ? initialTab : 'listeners');
   return (
     <div class="view">
       <header class="view-head">

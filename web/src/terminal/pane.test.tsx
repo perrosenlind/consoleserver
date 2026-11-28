@@ -460,14 +460,15 @@ describe('app shell', () => {
     currentView.value = 'risk-somewhere-else';
     location.hash = '#/approvals';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
-    expect(currentView.value).toBe('approvals');
+    expect(currentView.value).toBe('policy');
+    await waitFor(() => expect(location.hash).toBe('#/policy/approvals'));
     expect(await screen.findByText('Policy & Automation', { selector: 'h1' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Approvals/ }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByText('Policy & Automation', { selector: '.nav-item span' }).closest('button')!.getAttribute('aria-current')).toBe('page');
     // one health page (Operations → Health) and captures on the Network page; no "Coming later" section
     location.hash = '#/health';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
-    expect(currentView.value).toBe('health');
+    expect(currentView.value).toBe('ops');
     await waitFor(() => expect(screen.getByText('Operations & Health', { selector: '.nav-item span' }).closest('button')!.getAttribute('aria-current')).toBe('page'));
     location.hash = '#/captures';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -476,7 +477,7 @@ describe('app shell', () => {
     // the top-bar approval badge opens the same place
     currentView.value = 'usb';
     fireEvent.click(await screen.findByLabelText(/pending approval/));
-    expect(currentView.value).toBe('approvals');
+    expect(currentView.value).toBe('policy');
     await tick(20);
     currentView.value = 'unknown-view';
     await tick();

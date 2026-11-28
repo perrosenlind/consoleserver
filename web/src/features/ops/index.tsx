@@ -1,8 +1,8 @@
 // Operations section: Health, Storage & Retention, Backup & Restore,
 // Diagnostics, Updates, Plugins, System. Default export for the view router.
 
-import { signal } from '@preact/signals';
 import type { ComponentType } from 'preact';
+import { segmentRef } from '../../state/route';
 import { BackupTab } from './BackupTab';
 import { DiagnosticsTab } from './DiagnosticsTab';
 import { HealthTab } from './HealthTab';
@@ -40,8 +40,8 @@ function initialTab(): string {
   return 'health';
 }
 
-/** Selected sub-tab (remembered per browser). */
-export const opsTab = signal<string>(initialTab());
+/** Selected sub-tab: `#/ops/<tab>`; falls back to the last tab remembered in this browser. */
+export const opsTab = segmentRef<string>(OPS_TABS.map((t) => t.id), initialTab);
 
 export function selectOpsTab(id: string): void {
   if (!OPS_TABS.some((t) => t.id === id)) return;
