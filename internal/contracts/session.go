@@ -47,6 +47,7 @@ type Session struct {
 	CreatedAt  time.Time    `json:"created_at"`
 	Cols       int          `json:"cols,omitempty"`
 	Rows       int          `json:"rows,omitempty"`
+	HeadSeq    uint64       `json:"head_seq,omitempty"` // newest seq in the session ring (resume cursor)
 }
 
 type Attachment struct {

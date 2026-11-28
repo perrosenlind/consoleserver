@@ -1,0 +1,112 @@
+package api
+
+import (
+	"context"
+	"io"
+	"time"
+
+	"github.com/perrosenlind/consoleserver/internal/contracts"
+)
+
+// Repository interfaces are deliberately narrow so that the DB-backed
+// implementations (internal/db) can be wired in later. All List methods use
+// keyset pagination: they return at most q.Limit items whose ID sorts
+// strictly after q.After, ordered by ID ascending. Not-found conditions
+// return *contracts.Error with ErrNotFound.
+
+// ListQuery is a keyset page request.
+type ListQuery struct {
+	After string // exclusive lower bound on ID ("" = from start)
+	Limit int    // >0
+}
+
+// AdapterFilter narrows adapter listings.
+type AdapterFilter struct {
+	Configured *bool // nil = all
+}
+
+// AdapterPatch holds the user-configurable adapter fields (only the app
+// writes these; presence fields belong to the broker).
+type AdapterPatch struct {
+	Name          *string                   `json:"name,omitempty"`
+	Settings      *contracts.SerialSettings `json:"settings,omitempty"`
+	BackgroundLog *bool                     `json:"background_logging,omitempty"`
+	DeviceID      *string                   `json:"device_id,omitempty"`
+	Configured    *bool                     `json:"configured,omitempty"`
+}
+
+// AdapterRepo reads adapters and updates their user-configured fields.
+type AdapterRepo interface {
+	ListAdapters(ctx context.Context, f AdapterFilter, q ListQuery) ([]contracts.Adapter, error)
+	GetAdapter(ctx context.Context, id string) (contracts.Adapter, error)
+	UpdateAdapter(ctx context.Context, id string, p AdapterPatch) (contracts.Adapter, error)
+}
+
+// DevicePatch holds updatable device fields.
+type DevicePatch struct {
+	Name      *string                    `json:"name,omitempty"`
+	Groups    *[]string                  `json:"groups,omitempty"`
+	Inventory *contracts.DeviceInventory `json:"inventory,omitempty"`
+	Labels    *map[string]string         `json:"labels,omitempty"`
+}
+
+// DeviceRepo stores devices.
+type DeviceRepo interface {
+	ListDevices(ctx context.Context, group string, q ListQuery) ([]contracts.Device, error)
+	GetDevice(ctx context.Context, id string) (contracts.Device, error)
+	CreateDevice(ctx context.Context, d contracts.Device) (contracts.Device, error)
+	UpdateDevice(ctx context.Context, id string, p DevicePatch) (contracts.Device, error)
+	DeleteDevice(ctx context.Context, id string) error
+}
+
+// GroupPatch holds updatable group fields.
+type GroupPatch struct {
+	Name        *string            `json:"name,omitempty"`
+	Description *string            `json:"description,omitempty"`
+	Labels      *map[string]string `json:"labels,omitempty"`
+}
+
+// GroupRepo stores device groups (§14).
+type GroupRepo interface {
+	ListGroups(ctx context.Context, q ListQuery) ([]contracts.DeviceGroup, error)
+	GetGroup(ctx context.Context, id string) (contracts.DeviceGroup, error)
+	CreateGroup(ctx context.Context, g contracts.DeviceGroup) (contracts.DeviceGroup, error)
+	UpdateGroup(ctx context.Context, id string, p GroupPatch) (contracts.DeviceGroup, error)
+	DeleteGroup(ctx context.Context, id string) error
+}
+
+// BookmarkRepo stores session bookmarks (§18). PutBookmark is an upsert by
+// ID so recording a bookmark the broker already persisted is harmless.
+type BookmarkRepo interface {
+	ListBookmarks(ctx context.Context, sessionID string, q ListQuery) ([]contracts.Bookmark, error)
+	PutBookmark(ctx context.Context, b contracts.Bookmark) error
+}
+
+// EventQuery selects system events.
+type EventQuery struct {
+	Since    string // exclusive event ID cursor
+	Category string // "" = all
+	Limit    int
+}
+
+// EventRepo stores system events.
+type EventRepo interface {
+	ListEvents(ctx context.Context, q EventQuery) ([]contracts.Event, error)
+	AppendEvent(ctx context.Context, e contracts.Event) (contracts.Event, error)
+}
+
+// LogExporter streams a session log export (proxied to the broker's
+// GET /broker/v1/sessions/{id}/log). Zero times mean unbounded. The caller
+// closes the body.
+type LogExporter interface {
+	ExportLog(ctx context.Context, id string, from, to time.Time, format string) (io.ReadCloser, string, error)
+}
+
+// Agent is the subset of the host agent the API needs.
+type Agent interface {
+	USBTopology(ctx context.Context) (contracts.USBNode, error)
+	Identify(ctx context.Context, usbPath string, d time.Duration) error
+}
+
+// HealthFunc reports a component's health.
+type HealthFunc func(ctx context.Context) (contracts.Health, error)
