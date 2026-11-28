@@ -222,7 +222,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, onReady func(net.
 	if o.insecureDev {
 		authz = nil
 	}
-	srv := api.New(mgr, api.Options{Authorizer: authz, Version: version, Logger: log, Logs: &api.LogExporter{Dir: logDir, Lookup: mgr.SessionRecord}})
+	srv := api.New(mgr, api.Options{Authorizer: authz, TLS: srvTLS, Version: version, Logger: log, Logs: &api.LogExporter{Dir: logDir, Lookup: mgr.SessionRecord}})
 
 	ln, err := net.Listen("tcp", o.listen)
 	if err != nil {
@@ -257,7 +257,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, onReady func(net.
 	if onReady != nil {
 		onReady(ln.Addr())
 	}
-	serveErr := srv.Serve(ctx, ln, srvTLS)
+	serveErr := srv.Serve(ctx, ln, nil) // TLS from Options
 
 	// Graceful shutdown: stop listeners, then sessions (flushes logs,
 	// persists agent cursors; serial ports stay open in the agent).

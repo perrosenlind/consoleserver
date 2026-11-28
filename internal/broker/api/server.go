@@ -38,6 +38,7 @@ type PortStater interface {
 // Options configures a Server.
 type Options struct {
 	Authorizer   Authorizer    // nil: allow all (tests / loopback dev only)
+	TLS          *tls.Config   // used by Serve when its tlsConf argument is nil; nil = plain HTTP (dev)
 	Logs         LogSource     // optional: GET /sessions/{id}/log
 	Version      string        // reported by /health
 	WriteTimeout time.Duration // per stream frame; default 10s
@@ -93,6 +94,9 @@ func (s *Server) Handler() http.Handler {
 // Serve serves on ln (TLS if tlsConf != nil) until ctx is cancelled, then
 // shuts down gracefully (streams are closed).
 func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsConf *tls.Config) error {
+	if tlsConf == nil {
+		tlsConf = s.o.TLS
+	}
 	hs := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, TLSConfig: tlsConf, ErrorLog: slog.NewLogLogger(s.log.Handler(), slog.LevelWarn)}
 	errc := make(chan error, 1)
 	go func() {

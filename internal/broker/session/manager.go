@@ -182,8 +182,6 @@ func (m *Manager) GetSession(_ context.Context, id string) (contracts.Session, e
 
 // OpenSession opens (or for serial, returns the existing) session.
 func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequest) (contracts.Session, error) {
-	m.openMu.Lock()
-	defer m.openMu.Unlock()
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -204,6 +202,10 @@ func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequ
 	)
 	switch req.Kind {
 	case contracts.KindSerial:
+		// Serial opens are serialized so one physical port never gets two
+		// sessions; network dials do not take this lock.
+		m.openMu.Lock()
+		defer m.openMu.Unlock()
 		a, err := m.cfg.Adapters.ResolveAdapter(ctx, req.Target)
 		if err != nil {
 			return contracts.Session{}, err
@@ -229,16 +231,24 @@ func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequ
 			start = c // broker restart: resume without losing agent-buffered output
 		}
 		key := a.Key
-		settings := a.Settings
-		portEP = backend.NewPortEndpoint(m.cfg.Backend, key, backend.PortEndpointOptions{
+		var pe *backend.PortEndpoint
+		pe = backend.NewPortEndpoint(m.cfg.Backend, key, backend.PortEndpointOptions{
 			StartSeq: start,
 			Settings: info.Settings,
 			Lines:    info.Lines,
 			Logger:   m.cfg.Logger,
+			// After an agent restart, reopen with the settings currently in
+			// effect (possibly changed via ApplySettings) and restore lines.
 			Reopen: func(ctx context.Context) (contracts.PortInfo, error) {
-				return m.cfg.Backend.OpenPort(ctx, key, contracts.PortOpenRequest{Settings: settings})
+				st, lines := pe.Settings()
+				pi, err := m.cfg.Backend.OpenPort(ctx, key, contracts.PortOpenRequest{Settings: st})
+				if err == nil && (lines.DTR != pi.Lines.DTR || lines.RTS != pi.Lines.RTS) {
+					_ = m.cfg.Backend.SetLines(ctx, key, lines)
+				}
+				return pi, err
 			},
 		})
+		portEP = pe
 		ep, adapter, logKey, cursorKey = portEP, a, a.ID, key
 	case contracts.KindShell:
 		if n >= m.cfg.MaxSessions {
@@ -280,6 +290,21 @@ func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequ
 	s := m.newSession(req, ep, adapter, logKey)
 	s.portEP, s.cursorKey = portEP, cursorKey
 	m.mu.Lock()
+	if m.closed || len(m.sessions) >= m.cfg.MaxSessions {
+		closed := m.closed
+		m.mu.Unlock()
+		// Lost a race with Shutdown or other opens. Serial ports are left
+		// open in the agent (they may predate this call); others are closed.
+		if req.Kind != contracts.KindSerial {
+			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = ep.Close(cctx)
+			cancel()
+		}
+		if closed {
+			return contracts.Session{}, contracts.Errf(contracts.ErrUnavailable, "broker shutting down")
+		}
+		return contracts.Session{}, contracts.Errf(contracts.ErrResourceLimit, "too many sessions")
+	}
 	m.sessions[s.id] = s
 	if req.Kind == contracts.KindSerial {
 		m.byAdapter[adapter.ID] = s
