@@ -20,8 +20,8 @@ Destructive operations require `"confirm": true`.
 | GET | `/jobs/{id}` | | `Job` |
 | GET | `/history` | | `{"items":[Job]}` newest first (last 50) |
 | POST | `/rollback` | `{"confirm":true,"to":"","reason":""}` | 202 `Job` (`to` empty = previous) |
-| GET | `/os-packages` | | `{"items":[{"name","current","candidate","security"}]}` (dry run via agent) |
-| POST | `/os-packages/upgrade` | `{"confirm":true,"packages":["openssl"]}` (empty = all) | 202 `Job` |
+| GET | `/os-packages[?refresh=1]` | | `{"items":[{"name","current","candidate","security","suite","arch"}]}` from the host's apt lists; `refresh=1` runs `apt-get update` first (network or local mirror; `409` while a dpkg/apt lock is held) |
+| POST | `/os-packages/upgrade` | `{"confirm":true,"packages":["openssl"]}` (empty = all, ≤ 200) | 202 `Job`; the agent job's `409` (dpkg/apt lock, installer maintenance flag) fails the job with `conflict`. `os_result`: `{upgraded, reboot_required, reboot_packages, log}` |
 | POST | `/channel/check` | | `ChannelInfo` (only if an online channel is configured, else 503) |
 | POST | `/channel/download` | | 202 `Job`; result is a normal verified upload (`job.upload_id`) |
 

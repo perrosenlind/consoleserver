@@ -60,7 +60,7 @@ agent and recovery update natively.
 | `images` | OCI image archive per component (`docker save` / `oci-archive`) | agent `images/load {bundle_path, target_id}` (verifies the uploaded bundle itself); without a container runtime (501) the app stages the verified archive in `updates/images/` for a manual `docker load` | operator or compose | previous tags |
 | `vendor-profiles` | Data-only vendor profile set (tar or tar.gz) | app (`vendor.Store`) | extract, switch `current`, hot reload, revert on reload error | previous release directory |
 | `plugins` | Signed plugin package (`.cspkg` / tar.gz) | app plugin manager (`Install` for new ids, `Update` otherwise) | plugin manager upgrade flow | per plugin |
-| OS packages | Debian upgrades (§77) | agent, `apt-get` in `csd-os-update.service` | apt | none (pre-update backup applies) |
+| OS packages | Debian upgrades (§77) | agent, `apt-get` in `csd-os-update.service` (app: `updatewire.AgentPackages`, `packages/upgrade` 202 job polled at `system/jobs/{id}`; list from `packages/upgradable`, `?refresh=1` only on request) | apt | none (pre-update backup applies) |
 | `csd-recovery` | The recovery binary and `csd-escalate.sh` | installer: **promoted automatically** to `/usr/lib/csd/recovery/` after a healthy upgrade | — | previous copy is replaced |
 
 OS packages are not a bundle target: `GET /api/v1/system/updates/os-packages` and `POST .../os-packages/upgrade`
@@ -540,9 +540,6 @@ Not implemented: `update.recovery_entered`, `system.watchdog_restart`, `system.s
 - **Images.** There is no image-digest state, and nothing re-renders the compose file after a load.
 - **Key rotation of core-less bundles.** The agent applies only rotations of bundles it staged and that were
   committed; a bundle with only data targets cannot rotate keys.
-- **OS package upgrade over the app.** `updatewire.AgentPackages.Upgrade` still expects the older synchronous
-  `packages/upgrade` reply; the agent now answers `202` with a job and requires `confirm`. OS upgrades from the app
-  are therefore not usable against the current agent.
 - **Restore transactionality.** The DB document repositories do not take a transaction from the context, so the
   backup `Transactor` in csd-app is best effort: all sections are validated before the first write, but a failure in
   a later section leaves the earlier ones applied (reported as `failed` with the error).

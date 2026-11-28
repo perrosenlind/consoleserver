@@ -1047,12 +1047,28 @@ func (s *Service) Rollback(ctx context.Context, opt RollbackOptions) (*Job, erro
 
 var debName = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{0,127}$`)
 
-// OSUpgradable lists upgradable OS packages (dry run through the agent).
+// MaxOSPackages bounds the names of one OS upgrade request (the agent's limit).
+const MaxOSPackages = 200
+
+// OSUpgradable lists upgradable OS packages from the host's current apt lists.
 func (s *Service) OSUpgradable(ctx context.Context) ([]Package, error) {
+	return s.OSUpgradableRefresh(ctx, false)
+}
+
+// OSUpgradableRefresh lists upgradable OS packages; refresh first updates the apt lists (only on
+// explicit operator request: it contacts the configured mirrors).
+func (s *Service) OSUpgradableRefresh(ctx context.Context, refresh bool) ([]Package, error) {
 	if s.cfg.OS == nil {
 		return nil, errf(contracts.ErrUnavailable, "OS package management not available")
 	}
-	return s.cfg.OS.Upgradable(ctx)
+	if !refresh {
+		return s.cfg.OS.Upgradable(ctx)
+	}
+	r, ok := s.cfg.OS.(OSPackagesRefresher)
+	if !ok {
+		return nil, errf(contracts.ErrUnavailable, "refreshing the package lists is not supported here")
+	}
+	return r.RefreshUpgradable(ctx)
 }
 
 // OSUpgradeOptions select packages; Confirm is mandatory.
@@ -1069,8 +1085,8 @@ func (s *Service) OSUpgrade(ctx context.Context, opt OSUpgradeOptions) (*Job, er
 	if !opt.Confirm {
 		return nil, errf(contracts.ErrInvalid, "OS upgrades require confirm=true (list them first with GET os-packages)")
 	}
-	if len(opt.Packages) > 512 {
-		return nil, errf(contracts.ErrInvalid, "too many packages")
+	if len(opt.Packages) > MaxOSPackages {
+		return nil, errf(contracts.ErrInvalid, "too many packages (at most %d)", MaxOSPackages)
 	}
 	for _, p := range opt.Packages {
 		if !debName.MatchString(p) {

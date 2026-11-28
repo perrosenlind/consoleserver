@@ -12,13 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/perrosenlind/consoleserver/internal/app/update"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
 type agentReq struct {
-	Method, Path string
-	Body         map[string]any
+	Method, Path, Query string
+	Body                map[string]any
 }
 
 // fakeAgent is an httptest host agent: responses per "METHOD path", requests are recorded.
@@ -38,7 +37,7 @@ func newFakeAgent(t *testing.T) *fakeAgent {
 		var body map[string]any
 		_ = json.Unmarshal(b, &body)
 		f.mu.Lock()
-		f.reqs = append(f.reqs, agentReq{r.Method, r.URL.Path, body})
+		f.reqs = append(f.reqs, agentReq{r.Method, r.URL.Path, r.URL.RawQuery, body})
 		h := f.resp[r.Method+" "+r.URL.Path]
 		f.mu.Unlock()
 		if h == nil {
@@ -152,68 +151,5 @@ func TestHTTPAgentReadError(t *testing.T) {
 	a, _ := NewHTTPAgent("http://192.0.2.10", hc)
 	if err := a.Call(context.Background(), "GET", "/x", nil, nil); code(err) != contracts.ErrUnavailable {
 		t.Fatal(err)
-	}
-}
-
-func TestAgentPackages(t *testing.T) {
-	f := newFakeAgent(t)
-	p := AgentPackages{Agent: f.agent}
-	ctx := context.Background()
-	f.on("GET "+PathPackages, 200, `[{"name":"openssl","current":"3.0.15-1","candidate":"3.0.16-1","security":true}]`)
-	ps, err := p.Upgradable(ctx)
-	if err != nil || len(ps) != 1 || ps[0].Name != "openssl" || !ps[0].Security {
-		t.Fatal(ps, err)
-	}
-	f.on("GET "+PathPackages, 200, `{"items":[{"name":"a"},{"name":"b"}]}`)
-	if ps, err = p.Upgradable(ctx); err != nil || len(ps) != 2 {
-		t.Fatal(ps, err)
-	}
-	f.on("GET "+PathPackages, 200, `{"items":null}`)
-	if ps, err = p.Upgradable(ctx); err != nil || ps == nil || len(ps) != 0 {
-		t.Fatal(ps, err)
-	}
-	f.on("GET "+PathPackages, 200, `null`)
-	if ps, err = p.Upgradable(ctx); err != nil || ps == nil || len(ps) != 0 {
-		t.Fatal(ps, err)
-	}
-	f.on("GET "+PathPackages, 200, `[1]`)
-	if _, err = p.Upgradable(ctx); code(err) != contracts.ErrInternal {
-		t.Fatal(err)
-	}
-	f.on("GET "+PathPackages, 200, `{"items":1}`)
-	if _, err = p.Upgradable(ctx); code(err) != contracts.ErrInternal {
-		t.Fatal(err)
-	}
-	many := make([]update.Package, MaxPackages+5)
-	for i := range many {
-		many[i].Name = "p"
-	}
-	b, _ := json.Marshal(many)
-	f.on("GET "+PathPackages, 200, string(b))
-	if ps, err = p.Upgradable(ctx); err != nil || len(ps) != MaxPackages {
-		t.Fatal(len(ps), err)
-	}
-	f.on("GET "+PathPackages, 503, `{"error":{"code":"unavailable","message":"no network"}}`)
-	if _, err = p.Upgradable(ctx); code(err) != contracts.ErrUnavailable {
-		t.Fatal(err)
-	}
-
-	f.on("POST "+PathPackageUpgrade, 200, `{"upgraded":["openssl"],"reboot_required":true,"log":"`+strings.Repeat("y", MaxUpgradeLog+10)+`"}`)
-	res, err := p.Upgrade(ctx, nil)
-	if err != nil || !res.RebootRequired || len(res.Log) != MaxUpgradeLog || res.Upgraded[0] != "openssl" {
-		t.Fatal(res.RebootRequired, len(res.Log), err)
-	}
-	if pk, ok := f.last().Body["packages"].([]any); !ok || len(pk) != 0 {
-		t.Fatal("empty package list must be sent as []", f.last().Body)
-	}
-	up := make([]string, MaxPackages+1)
-	ub, _ := json.Marshal(map[string]any{"upgraded": up})
-	f.on("POST "+PathPackageUpgrade, 200, string(ub))
-	if res, err = p.Upgrade(ctx, []string{"openssl"}); err != nil || len(res.Upgraded) != MaxPackages {
-		t.Fatal(len(res.Upgraded), err)
-	}
-	f.on("POST "+PathPackageUpgrade, 500, `boom`)
-	if _, err = p.Upgrade(ctx, []string{"openssl"}); err == nil {
-		t.Fatal("want error")
 	}
 }

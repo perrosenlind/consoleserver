@@ -124,6 +124,15 @@ func TestHTTP(t *testing.T) {
 	if c, out := do(t, mux, "GET", p+"/os-packages", nil, ""); c != 200 || len(out["items"].([]any)) != 1 {
 		t.Fatal("os list")
 	}
+	if c, _ := do(t, mux, "GET", p+"/os-packages?refresh=maybe", nil, ""); c != 400 {
+		t.Fatal("bad refresh")
+	}
+	if c, _ := do(t, mux, "GET", p+"/os-packages?refresh=1", nil, ""); c != 503 {
+		t.Fatal("refresh without refresher")
+	}
+	if c, _ := do(t, mux, "GET", p+"/os-packages?refresh=0", nil, ""); c != 200 {
+		t.Fatal("refresh=0")
+	}
 	// Busy (rollback still rolling_back).
 	if c, _ := do(t, mux, "POST", p+"/os-packages/upgrade", strings.NewReader(`{"confirm":true}`), ""); c != 409 {
 		t.Fatalf("os upgrade busy: %d", c)

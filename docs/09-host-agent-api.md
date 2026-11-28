@@ -82,7 +82,7 @@ Per-action table for `system/*` and `storage/*` (`agentd.SystemActions`):
 |---|---|---|---|---|
 | `system.read` | every `GET system/*` | ✓ | ✓ | ✓ |
 | `system.write` | `PUT system/timezone`, `POST system/services/{name}/restart` | ✓ | — | ✓ |
-| `system.update` | `update/stage`, `update/activate`, `update/commit` | ✓ | — | ✓ |
+| `system.update` | `update/stage`, `update/activate`, `update/commit`, `update/trust`, `images/load` | ✓ | — | ✓ |
 | `system.rollback` | `update/rollback` | ✓ | ✓ | ✓ |
 | `system.packages` | `packages/upgrade`, `packages/upgradable?refresh=1` | ✓ | — | — |
 | `system.power` | `reboot`, `shutdown`, `DELETE power` | ✓ | ✓ | — |
@@ -519,10 +519,13 @@ Field-level reference: [`system/API.md`](../internal/agent/system/API.md). All r
 | `GET timezone[?list=0]`, `PUT timezone` | read / write | Validated against `timedatectl list-timezones`. |
 | `GET services` | read | `UnitStatus` of csd units, `chrony`, `dnsmasq`, `hostapd` and any `csd*`, `dnsmasq*`, `hostapd*`, `chrony*` unit (≤ 64). `dnsmasq`/`hostapd` show `masked` (csd runs its own instances). |
 | `POST services/{name}/restart` | write | Allowlist: `csd-broker`, `csd-app`, `csd-recovery`, `csd-agent` (`--no-block`, so the response is sent first). |
-| `GET versions` | read | `{current, previous, installed, staged, recovery}` from `/usr/lib/csd`. |
-| `GET packages/upgradable[?refresh=1]` | read (+ packages) | `apt list --upgradable` (≤ 2000). `refresh=1` runs `apt-get update` first. Alias `GET packages/updates` returns the bare array. |
-| `POST packages/upgrade` | packages | `{packages, confirm:true, force}` → 202 job. |
-| `POST update/stage`, `POST update/activate`, `POST update/commit`, `POST update/rollback`, `GET update/state` | update / rollback | See [`13-update-recovery.md`](13-update-recovery.md) §4. |
+| `GET versions` (alias `GET update/versions`) | read | `{current, previous, installed, staged, recovery}` from `/usr/lib/csd`. |
+| `GET packages/upgradable[?refresh=1]` | read (+ packages) | `{items:[{name, suite, candidate, current, arch, security}], refreshed, truncated}` from `apt list --upgradable` (≤ 2000). `refresh=1` runs `apt-get update` first (5 min; `409` while a dpkg/apt lock is held or a package job runs). Alias `GET packages/updates` returns the bare `items` array. |
+| `POST packages/upgrade` | packages | `{packages (≤ 200, empty = all), confirm:true, force}` → 202 job (`packages.upgrade`, result `{reboot_required, reboot_packages}`). `409` when the installer maintenance flag is live (unless `force`) or a dpkg/apt lock is held; an apt `Could not get lock` failure ends the job with `conflict`. |
+| `POST update/stage`, `POST update/activate`, `POST update/rollback` | update / rollback | 202 jobs. `stage {bundle_path, target_id?, version?, bundle_id?}`: the agent copies and verifies the uploaded bundle itself (anti-rollback, `min_from_version`); `activate {version, health_timeout, commit_timeout?, breaking_schema?, backup_ref?, force?}`; `rollback {to?, reason?, force?}`. See [`13-update-recovery.md`](13-update-recovery.md) §4. |
+| `POST update/commit`, `GET update/state` | update / read | `commit {version}` → 200 (idempotent). `state` → `{current, previous, pending, state, staged, last_known_good, commit_deadline, last_error, job}`. |
+| `POST update/trust` | update | `{version?, add_keys?, revoke_keys?}` → 200: applies only the key rotation announced by the committed, re-verified bundle. |
+| `POST images/load` | update | `{bundle_path, target_id}` → 202 job (`images.load`); `501` without docker/podman. Loads only an `images` member of a bundle the agent verified itself. |
 | `GET jobs`, `GET jobs/{id}` | read | Async operations. |
 | `POST reboot`, `POST shutdown`, `GET power`, `DELETE power` | power / read | Two-step with a confirm token (§11.1). |
 
@@ -532,9 +535,9 @@ makes itself is invisible to `csd-app`. So installer runs, `apt-get upgrade` and
 transient units (`systemd-run --unit=csd-update-<id>`, `csd-os-update.service`, `systemd-mount`), outside the
 agent's cgroup and sandbox.
 
-**Jobs.** `stage`, `activate`, `rollback` and `packages/upgrade` return `202 {"operation_id","job"}`. Only one job
+**Jobs.** `stage`, `activate`, `rollback`, `images/load` and `packages/upgrade` return `202 {"operation_id","job"}`. Only one job
 runs at a time (`409` with `details.active`). `Job` = `{id, kind (update.stage | update.activate |
-update.rollback | packages.upgrade), state (running|succeeded|failed|canceled), progress, result, error, unit,
+update.rollback | images.load | packages.upgrade), state (running|succeeded|failed|canceled), progress, result, error, unit,
 params, output, created_at, finished_at, deadline, kill_on_deadline}`. 64 jobs are retained (finished ones for
 1 h) with 64 KiB of output each. The journal `/var/lib/csd/system/jobs.json` (0600) survives restarts: on start the
 first running unit job is polled again, and running in-process jobs (stage) are marked `failed`. Installer jobs
