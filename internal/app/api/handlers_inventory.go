@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,18 +19,18 @@ import (
 
 // HealthReport is the body of GET /api/v1/health.
 type HealthReport struct {
-	Status     string                      `json:"status"` // ok, degraded
-	Version    string                      `json:"version"`
-	Components map[string]contracts.Health `json:"components"`
+	Status     string             `json:"status"` // ok, degraded
+	Version    string             `json:"version"`
+	Components []contracts.Health `json:"components"` // sorted by component; "app" first
 }
 
 func (a *API) health(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.allow(w, r, "system.health", "system"); !ok {
 		return
 	}
-	rep := HealthReport{Status: "ok", Version: a.d.Version, Components: map[string]contracts.Health{
-		"app": {Component: "app", Status: "ok", Version: a.d.Version, Uptime: contracts.Duration(time.Since(a.started).Truncate(time.Second))},
-	}}
+	rep := HealthReport{Status: "ok", Version: a.d.Version}
+	app := contracts.Health{Component: "app", Status: "ok", Version: a.d.Version, Uptime: contracts.Duration(time.Since(a.started).Truncate(time.Second))}
+	comps := map[string]contracts.Health{}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	var mu sync.Mutex
@@ -41,8 +43,11 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				h = contracts.Health{Component: name, Status: "failing", Checks: map[string]string{"error": AsError(err).Message}}
 			}
+			if h.Component == "" {
+				h.Component = name
+			}
 			mu.Lock()
-			rep.Components[name] = h
+			comps[name] = h
 			if h.Status != "ok" {
 				rep.Status = "degraded"
 			}
@@ -50,6 +55,10 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	wg.Wait()
+	rep.Components = append(rep.Components, app)
+	for _, name := range slices.Sorted(maps.Keys(comps)) {
+		rep.Components = append(rep.Components, comps[name])
+	}
 	WriteJSON(w, http.StatusOK, rep)
 }
 
@@ -58,9 +67,14 @@ type SystemInfo struct {
 	Version   string             `json:"version"`
 	Hostname  string             `json:"hostname"`
 	Platform  string             `json:"platform"` // GOOS/GOARCH
+	Arch      string             `json:"arch"`
 	GoVersion string             `json:"go_version"`
 	StartedAt time.Time          `json:"started_at"`
 	Uptime    contracts.Duration `json:"uptime"`
+	// UptimeSeconds is Uptime as a number (seconds).
+	UptimeSeconds int64 `json:"uptime_seconds"`
+	// Timezone is the configured display timezone (storage is UTC).
+	Timezone string `json:"timezone"`
 }
 
 func (a *API) systemInfo(w http.ResponseWriter, r *http.Request) {
@@ -68,10 +82,15 @@ func (a *API) systemInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host, _ := os.Hostname()
+	up := time.Since(a.started).Truncate(time.Second)
+	tz := a.d.Timezone
+	if tz == "" {
+		tz = "UTC"
+	}
 	WriteJSON(w, http.StatusOK, SystemInfo{
-		Version: a.d.Version, Hostname: host, Platform: runtime.GOOS + "/" + runtime.GOARCH,
+		Version: a.d.Version, Hostname: host, Platform: runtime.GOOS + "/" + runtime.GOARCH, Arch: runtime.GOARCH,
 		GoVersion: runtime.Version(), StartedAt: a.started.UTC(),
-		Uptime: contracts.Duration(time.Since(a.started).Truncate(time.Second)),
+		Uptime: contracts.Duration(up), UptimeSeconds: int64(up / time.Second), Timezone: tz,
 	})
 }
 

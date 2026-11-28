@@ -48,6 +48,8 @@ func TestSPA(t *testing.T) {
 		{"GET", "/.keep", "", 404, "", "", false, ""},
 		{"GET", "/assets/.hidden.txt", "", 404, "", "", false, ""},
 		{"GET", "/../../etc/passwd", "", 200, "text/html", "no-cache", false, "<div id=app>"}, // cleaned, SPA fallback
+		{"GET", "/popout/session/01J.ABC", "", 200, "text/html", "no-cache", false, "<div id=app>"}, // SPA route with a dot
+		{"GET", "/popout/session/s1", "", 200, "text/html", "no-cache", false, "<div id=app>"},
 		{"HEAD", "/", "", 200, "text/html", "no-cache", false, ""},
 		{"POST", "/", "", 405, "", "", false, ""},
 	}

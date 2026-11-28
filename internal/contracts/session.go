@@ -48,6 +48,9 @@ type Session struct {
 	Cols       int          `json:"cols,omitempty"`
 	Rows       int          `json:"rows,omitempty"`
 	HeadSeq    uint64       `json:"head_seq,omitempty"` // newest seq in the session ring (resume cursor)
+	// Lines is the current DTR/RTS (and read-only input) state of a serial
+	// session when known; nil for non-serial sessions or unknown state.
+	Lines *ModemLines `json:"lines,omitempty"`
 }
 
 type Attachment struct {

@@ -95,10 +95,13 @@ func TestStreamProtocol(t *testing.T) {
 		t.Fatalf("rx %+v", m)
 	}
 
-	send(t, c, ClientMsg{T: "in", D: base64.StdEncoding.EncodeToString([]byte("ls\r"))})
+	send(t, c, ClientMsg{T: "in", D: base64.StdEncoding.EncodeToString([]byte("ls\r")), BID: "b-1"})
 	m = read(t, c)
 	if m.T != "tx" || string(m.D) != "ls\r" || m.Src != contracts.SourceWeb || m.CID != "tab-1" {
 		t.Fatalf("tx %+v", m)
+	}
+	if txs := fb.TXRequests(); len(txs) != 1 || txs[0].BroadcastID != "b-1" {
+		t.Fatalf("broadcast id not forwarded: %+v", txs)
 	}
 
 	send(t, c, ClientMsg{T: "resize", Cols: 132, Rows: 43})
@@ -112,6 +115,7 @@ func TestStreamProtocol(t *testing.T) {
 
 	for _, bad := range []any{
 		ClientMsg{T: "in", D: "***"},
+		ClientMsg{T: "in", D: "eA==", BID: strings.Repeat("b", 200)},
 		ClientMsg{T: "in", D: base64.StdEncoding.EncodeToString(make([]byte, 70<<10))},
 		ClientMsg{T: "resize", Cols: 0, Rows: 1},
 		ClientMsg{T: "dance"},

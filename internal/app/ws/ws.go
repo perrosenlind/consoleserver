@@ -4,7 +4,7 @@
 //	server→client: {"t":"hello","session":Session,"head_seq":N} first, then
 //	               {"t":"rx"|"tx"|"ev","seq","ts","src","cid","d","ev"},
 //	               {"t":"pong"}, {"t":"error","error":{code,message,details}}
-//	client→server: {"t":"in","d":"<base64>"}, {"t":"resize","cols","rows"}, {"t":"ping"}
+//	client→server: {"t":"in","d":"<base64>","bid":"<broadcast id, optional>"}, {"t":"resize","cols","rows"}, {"t":"ping"}
 //
 // Each client gets a bounded send queue. The pump goroutine draining the
 // broker subscription never blocks on the browser: when the queue is full,
@@ -41,6 +41,9 @@ type Options struct {
 	Authz          authz.Authorizer
 	Logger         *slog.Logger
 }
+
+// maxBroadcastID bounds the optional broadcast id on "in" messages.
+const maxBroadcastID = 128
 
 // Handler serves GET /api/v1/sessions/{id}/stream.
 type Handler struct {
@@ -87,6 +90,7 @@ type ServerMsg struct {
 type ClientMsg struct {
 	T    string `json:"t"`
 	D    string `json:"d,omitempty"`
+	BID  string `json:"bid,omitempty"` // optional broadcast id for "in" (§15)
 	Cols int    `json:"cols,omitempty"`
 	Rows int    `json:"rows,omitempty"`
 }
@@ -349,7 +353,11 @@ func (br *bridge) handleClient(ctx context.Context, raw []byte) {
 			br.sendErr(contracts.Errf(contracts.ErrInvalid, "input too large"))
 			return
 		}
-		if err := br.h.b.Send(cctx, br.id, contracts.TXRequest{Data: data, Principal: br.p}); err != nil {
+		if len(m.BID) > maxBroadcastID {
+			br.sendErr(contracts.Errf(contracts.ErrInvalid, "bid too long"))
+			return
+		}
+		if err := br.h.b.Send(cctx, br.id, contracts.TXRequest{Data: data, Principal: br.p, BroadcastID: m.BID}); err != nil {
 			br.sendErr(err)
 		}
 	case "resize":

@@ -356,6 +356,34 @@ func (c *Client) AddBookmark(ctx context.Context, id string, comment string, p c
 	return b, err
 }
 
+// PortState returns the current serial settings and modem lines of a
+// session (GET /broker/v1/sessions/{id}/port-state).
+func (c *Client) PortState(ctx context.Context, id string) (contracts.SerialSettings, contracts.ModemLines, error) {
+	var out struct {
+		Settings contracts.SerialSettings `json:"settings"`
+		Lines    contracts.ModemLines     `json:"lines"`
+	}
+	err := c.do(ctx, http.MethodGet, sessPath(id, "/port-state"), nil, &out)
+	return out.Settings, out.Lines, err
+}
+
+// ReloadPolicy asks the broker to reload risk/redaction policy (and other
+// DB-synced configuration) from the shared database
+// (POST /broker/v1/policy/reload).
+func (c *Client) ReloadPolicy(ctx context.Context) error {
+	return c.do(ctx, http.MethodPost, "/broker/v1/policy/reload", struct{}{}, nil)
+}
+
+// DecideApproval delivers an approval decision for TX held by the broker
+// (POST /broker/v1/sessions/{id}/approvals/{approval_id}, ADR-022).
+// decision is "approved", "denied" or "expired".
+func (c *Client) DecideApproval(ctx context.Context, sessionID, approvalID, decision string) error {
+	body := struct {
+		Decision string `json:"decision"`
+	}{decision}
+	return c.do(ctx, http.MethodPost, sessPath(sessionID, "/approvals/"+url.PathEscape(approvalID)), body, nil)
+}
+
 // Health returns the broker's health report.
 func (c *Client) Health(ctx context.Context) (contracts.Health, error) {
 	var h contracts.Health

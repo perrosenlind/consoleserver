@@ -35,6 +35,7 @@ type FakeBroker struct {
 
 	callsMu sync.Mutex
 	calls   []string
+	txs     []contracts.TXRequest
 }
 
 type fakeSession struct {
@@ -100,6 +101,10 @@ func (b *FakeBroker) snapshot(fs *fakeSession) contracts.Session {
 		}
 	}
 	s.HeadSeq = fs.head
+	if s.Lines != nil {
+		l := *s.Lines
+		s.Lines = &l
+	}
 	return s
 }
 
@@ -330,6 +335,12 @@ func (b *FakeBroker) Send(ctx context.Context, id string, req contracts.TXReques
 	}
 	b.emitLocked(fs, contracts.Frame{Dir: contracts.DirTX, Source: req.Principal.Source, Client: req.Principal.ClientID, Data: append([]byte(nil), req.Data...)})
 	b.mu.Unlock()
+	b.callsMu.Lock()
+	if len(b.txs) >= 1024 {
+		b.txs = b.txs[1:]
+	}
+	b.txs = append(b.txs, req)
+	b.callsMu.Unlock()
 	if b.OnSend != nil {
 		b.OnSend(id, req.Data)
 	}
@@ -493,8 +504,37 @@ func (b *FakeBroker) SetLines(ctx context.Context, id string, l contracts.ModemL
 		return err
 	}
 	defer unlock()
-	b.emitLocked(fs, contracts.Frame{Dir: contracts.DirEvent, Event: &contracts.SessionEvent{Type: contracts.EvLines}})
+	cur := l
+	fs.s.Lines = &cur
+	b.emitLocked(fs, contracts.Frame{Dir: contracts.DirEvent, Event: &contracts.SessionEvent{Type: contracts.EvLines,
+		Data: map[string]any{"dtr": l.DTR, "rts": l.RTS}}})
 	return nil
+}
+
+// TXRequests returns the last (up to 1024) accepted TX requests.
+func (b *FakeBroker) TXRequests() []contracts.TXRequest {
+	b.callsMu.Lock()
+	defer b.callsMu.Unlock()
+	return append([]contracts.TXRequest(nil), b.txs...)
+}
+
+// PortState reports the session's current settings and modem lines
+// (mirrors the broker's optional GET /sessions/{id}/port-state).
+func (b *FakeBroker) PortState(ctx context.Context, id string) (contracts.SerialSettings, contracts.ModemLines, error) {
+	if err := b.record("PortState"); err != nil {
+		return contracts.SerialSettings{}, contracts.ModemLines{}, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	fs, err := b.get(id)
+	if err != nil {
+		return contracts.SerialSettings{}, contracts.ModemLines{}, err
+	}
+	var l contracts.ModemLines
+	if fs.s.Lines != nil {
+		l = *fs.s.Lines
+	}
+	return contracts.SerialSettings{}, l, nil
 }
 
 func (b *FakeBroker) SendBreak(ctx context.Context, id string, d time.Duration, p contracts.Principal) error {

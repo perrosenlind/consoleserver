@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/api/authz"
+	"github.com/perrosenlind/consoleserver/internal/app/restx"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
@@ -73,6 +74,27 @@ type Deps struct {
 	Logger    *slog.Logger
 	Version   string
 	Limits    Limits
+
+	// Workspaces stores UI workspaces (default in-memory).
+	Workspaces WorkspaceRepo
+	// Timezone is the display timezone reported by /system/info.
+	Timezone string
+	// Routes are feature packages mounted on the same mux, behind the same
+	// principal, body-limit and idempotency middleware. Patterns must not
+	// collide with the built-in ones (ServeMux panics on conflicts).
+	Routes []restx.Routes
+	// ExternalEvents disables the built-in GET /api/v1/events because a
+	// feature package (internal/app/events) serves it.
+	ExternalEvents bool
+	// StreamingPrefixes are path prefixes whose request bodies are not
+	// limited to Limits.MaxBodyBytes and never buffered by the idempotency
+	// middleware (uploads). Default: DefaultStreamingPrefixes.
+	StreamingPrefixes []string
+}
+
+// DefaultStreamingPrefixes are the upload endpoints of the feature packages.
+var DefaultStreamingPrefixes = []string{
+	"/api/v1/files/upload", "/api/v1/plugins", "/api/v1/backups/restore", "/api/v1/vendor-profiles",
 }
 
 // API is the /api/v1 handler.
@@ -109,6 +131,12 @@ func New(d Deps) *API {
 	if d.Events == nil {
 		d.Events = NewMemEventRepo(0)
 	}
+	if d.Workspaces == nil {
+		d.Workspaces = NewMemWorkspaceRepo()
+	}
+	if d.StreamingPrefixes == nil {
+		d.StreamingPrefixes = DefaultStreamingPrefixes
+	}
 	if d.Authz == nil {
 		d.Authz = authz.AllowAll{}
 	}
@@ -124,7 +152,14 @@ func New(d Deps) *API {
 	d.Limits.defaults()
 	a := &API{d: d, log: d.Logger.With("component", "api"), mux: http.NewServeMux(), started: time.Now()}
 	a.routes()
-	a.handler = authz.Middleware(a.limitBody(d.Idem.Middleware(a.mux)))
+	idem := d.Idem.Middleware(a.mux)
+	a.handler = authz.Middleware(a.limitBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.streaming(r.URL.Path) {
+			a.mux.ServeHTTP(w, r)
+			return
+		}
+		idem.ServeHTTP(w, r)
+	})))
 	return a
 }
 
@@ -135,9 +170,20 @@ func (a *API) Deps() Deps { return a.d }
 // ServeHTTP implements http.Handler for paths under /api/v1/.
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.handler.ServeHTTP(w, r) }
 
+// streaming reports whether path is an upload endpoint (no body limit, no
+// idempotency buffering; those handlers bound and stream bodies themselves).
+func (a *API) streaming(path string) bool {
+	for _, p := range a.d.StreamingPrefixes {
+		if path == p || strings.HasPrefix(path, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *API) limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil && r.Body != http.NoBody {
+		if r.Body != nil && r.Body != http.NoBody && !a.streaming(r.URL.Path) {
 			r.Body = http.MaxBytesReader(w, r.Body, a.d.Limits.MaxBodyBytes)
 		}
 		next.ServeHTTP(w, r)
@@ -191,7 +237,18 @@ func (a *API) routes() {
 	h("POST /api/v1/sessions/{id}/bookmarks", a.addBookmark)
 	h("GET /api/v1/sessions/{id}/log", a.downloadLog)
 
-	h("GET /api/v1/events", a.listEvents)
+	if !a.d.ExternalEvents {
+		h("GET /api/v1/events", a.listEvents)
+	}
+
+	h("GET /api/v1/workspaces", a.listWorkspaces)
+	h("GET /api/v1/workspaces/{id}", a.getWorkspace)
+	h("PUT /api/v1/workspaces/{id}", a.putWorkspace)
+	h("DELETE /api/v1/workspaces/{id}", a.deleteWorkspace)
+
+	for _, rt := range a.d.Routes {
+		rt.Register(m)
+	}
 
 	h("/api/v1/", func(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, contracts.Errf(contracts.ErrNotFound, "no such endpoint: "+r.Method+" "+r.URL.Path))

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"time"
 
@@ -110,3 +111,21 @@ type Agent interface {
 
 // HealthFunc reports a component's health.
 type HealthFunc func(ctx context.Context) (contracts.Health, error)
+
+// Workspace is a saved UI workspace (§13). Layout is opaque to the server:
+// the web UI serialises its whole workspace state into it.
+type Workspace struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Layout    json.RawMessage `json:"layout"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+// WorkspaceRepo stores workspaces. PutWorkspace is an upsert by ID (ids
+// are client-chosen); it sets UpdatedAt.
+type WorkspaceRepo interface {
+	ListWorkspaces(ctx context.Context, q ListQuery) ([]Workspace, error)
+	GetWorkspace(ctx context.Context, id string) (Workspace, error)
+	PutWorkspace(ctx context.Context, w Workspace) (Workspace, error)
+	DeleteWorkspace(ctx context.Context, id string) error
+}

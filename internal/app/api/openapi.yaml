@@ -469,6 +469,46 @@ paths:
       responses:
         "200": { description: Page of events, content: { application/json: { schema: { $ref: "#/components/schemas/EventPage" } } } }
 
+  /workspaces:
+    get:
+      tags: [workspaces]
+      summary: List saved UI workspaces
+      operationId: listWorkspaces
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: Page of workspaces, content: { application/json: { schema: { $ref: "#/components/schemas/WorkspacePage" } } } }
+  /workspaces/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [workspaces]
+      operationId: getWorkspace
+      responses:
+        "200": { description: Workspace, content: { application/json: { schema: { $ref: "#/components/schemas/Workspace" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [workspaces]
+      summary: Create or replace a workspace (client-chosen id, [A-Za-z0-9._:-]{1,128})
+      operationId: putWorkspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, maxLength: 64 }
+                layout: { description: Opaque UI state (max 256 KiB) }
+      responses:
+        "200": { description: Stored, content: { application/json: { schema: { $ref: "#/components/schemas/Workspace" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [workspaces]
+      operationId: deleteWorkspace
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+
 components:
   parameters:
     ID: { name: id, in: path, required: true, schema: { type: string } }
@@ -507,7 +547,7 @@ components:
       properties:
         status: { type: string, enum: [ok, degraded] }
         version: { type: string }
-        components: { type: object, additionalProperties: { $ref: "#/components/schemas/Health" } }
+        components: { type: array, items: { $ref: "#/components/schemas/Health" }, description: "app first, then sorted by component" }
     Health:
       type: object
       properties:
@@ -521,10 +561,13 @@ components:
       properties:
         version: { type: string }
         hostname: { type: string }
-        platform: { type: string }
+        platform: { type: string, description: GOOS/GOARCH }
+        arch: { type: string }
         go_version: { type: string }
         started_at: { type: string, format: date-time }
         uptime: { $ref: "#/components/schemas/Duration" }
+        uptime_seconds: { type: integer }
+        timezone: { type: string, description: Display timezone (IANA); storage is UTC }
     SerialSettings:
       type: object
       additionalProperties: false
@@ -623,6 +666,18 @@ components:
         inventory: { $ref: "#/components/schemas/DeviceInventory" }
         labels: { type: object, additionalProperties: { type: string } }
     DevicePage: { $ref: "#/components/schemas/PageBase", properties: { items: { type: array, items: { $ref: "#/components/schemas/Device" } } } }
+    Workspace:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        layout: { description: Opaque UI state }
+        updated_at: { type: string, format: date-time }
+    WorkspacePage:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Workspace" } }
+        next_cursor: { type: string }
     DeviceGroup:
       type: object
       additionalProperties: false
@@ -676,6 +731,15 @@ components:
         cols: { type: integer }
         rows: { type: integer }
         head_seq: { type: integer, description: Newest seq in the session ring }
+        lines:
+          type: object
+          description: Current modem lines of a serial session (absent when unknown)
+          properties:
+            dtr: { type: boolean }
+            rts: { type: boolean }
+            cts: { type: boolean }
+            dsr: { type: boolean }
+            dcd: { type: boolean }
     SessionPage: { $ref: "#/components/schemas/PageBase", properties: { items: { type: array, items: { $ref: "#/components/schemas/Session" } } } }
     SessionEvent:
       type: object
