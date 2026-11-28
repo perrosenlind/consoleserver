@@ -1,0 +1,27 @@
+# Example /etc/csd/csd.yaml for the container profile (deploy/compose/compose.yaml).
+# The native host agent reads the same file (agent section); broker and app read theirs.
+state_dir: /var/lib/csd
+timezone: UTC
+database:
+  driver: sqlite
+  dsn: ""
+agent:
+  # Host agent listens on the hostlink bridge gateway (CSD_HOSTLINK_GATEWAY). The bridge exists
+  # only once the container network is up: the agent must tolerate a missing address at boot
+  # (IP_FREEBIND / retry), or listen on loopback plus this address.
+  listen: 172.29.250.1:7443
+  ring_size: 1MiB
+  shell_user: csd-shell
+broker:
+  listen: 0.0.0.0:7444            # inside the broker container (private networks only)
+  agent_url: https://172.29.250.1:7443
+  session_ring: 256KiB
+  lock_ttl: 30s
+app:
+  broker_url: https://broker:7444
+  agent_url: https://172.29.250.1:7443
+  listeners:
+    # inside the app container; the host side is published only on ${CSD_MGMT_ADDRESS}
+    - { service: web, address: "0.0.0.0:8443", tls: self-signed }
+log:
+  level: info

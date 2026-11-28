@@ -1,0 +1,65 @@
+# csd session broker: logical sessions, TX arbitration, locks, logging (ADR-001..004).
+# Depends on the agent only with Wants=/After= (never Requires/BindsTo): an agent or app restart
+# must not stop the broker (requirements §80). Nothing here depends on csd-app.
+[Unit]
+Description=csd session broker
+Documentation=https://github.com/perrosenlind/consoleserver/blob/main/deploy/README.md
+After=csd-agent.service network.target
+Wants=csd-agent.service
+PartOf=csd.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+OnFailure=csd-escalate@%N.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=csd
+Group=csd
+ExecStart=/usr/lib/csd/current/bin/csd-broker --config /etc/csd/csd.yaml
+Restart=always
+RestartSec=2s
+TimeoutStartSec=60s
+TimeoutStopSec=20s
+WatchdogSec=30s
+Environment=CSD_CONFIG=/etc/csd/csd.yaml
+# Go soft limit below MemoryMax so the GC works harder before the kernel OOM-kills.
+Environment=GOMEMLIMIT=96MiB
+MemoryHigh=105M
+MemoryMax=120M
+OOMScoreAdjust=-500
+RuntimeDirectory=csd/broker
+RuntimeDirectoryMode=0750
+UMask=0027
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+# DAC confines writes to csd-owned subdirectories (db, logs, pki/broker).
+ReadWritePaths=/var/lib/csd
+InaccessiblePaths=-/var/lib/csd/pki/ca -/var/lib/csd/pki/agent -/var/lib/csd/pki/app -/var/lib/csd/pki/recovery -/var/lib/csd/vault -/var/lib/csd/backups
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=csd.target

@@ -1,0 +1,38 @@
+# Podman quadlet for csd-broker. Install to /etc/containers/systemd/, then:
+#   systemctl daemon-reload && systemctl start csd-broker
+# Replace 999:999 with `id -u csd`:`id -g csd` and pin the image tag.
+[Unit]
+Description=csd session broker (container)
+After=csd-agent.service network-online.target
+Wants=csd-agent.service
+
+[Container]
+ContainerName=csd-broker
+Image=ghcr.io/perrosenlind/consoleserver/csd-broker:latest
+Exec=--config /etc/csd/csd.yaml
+User=999
+Group=999
+Network=csd-backend.network
+Network=csd-hostlink.network
+NetworkAlias=broker
+Volume=/etc/csd:/etc/csd:ro
+Volume=/var/lib/csd:/var/lib/csd
+ReadOnly=true
+Tmpfs=/tmp:size=16m
+DropCapability=ALL
+NoNewPrivileges=true
+Environment=CSD_CONFIG=/etc/csd/csd.yaml GOMEMLIMIT=96MiB
+PodmanArgs=--memory=120m
+HealthCmd=/usr/bin/csd-broker --config /etc/csd/csd.yaml --healthcheck
+HealthInterval=15s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=20s
+HealthOnFailure=kill
+
+[Service]
+Restart=always
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

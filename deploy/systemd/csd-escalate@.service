@@ -1,0 +1,17 @@
+# Watchdog escalation for %i.service (requirements §81). Started by OnFailure= of
+# csd-agent/csd-broker/csd-app once systemd's own restarts hit the start limit.
+# Ladder: restart service -> restart dependents -> restart stack -> reboot (max 2 per hour, else
+# recovery mode). State and history: /var/lib/csd/watchdog/. Not part of csd.target.
+# Runs the known-good copy in /usr/lib/csd/recovery/ so a broken upgrade cannot break escalation.
+[Unit]
+Description=csd watchdog escalation for %i
+Documentation=https://github.com/perrosenlind/consoleserver/blob/main/deploy/README.md
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# Optional overrides: CSD_ESCALATE_REBOOT_MAX, CSD_ESCALATE_REBOOT_WINDOW_SECS,
+# CSD_ESCALATE_STABLE_SECS, CSD_ESCALATE_LEVEL_WINDOW_SECS
+EnvironmentFile=-/etc/csd/escalate.env
+ExecStart=/usr/lib/csd/recovery/csd-escalate.sh %i
+TimeoutStartSec=20min

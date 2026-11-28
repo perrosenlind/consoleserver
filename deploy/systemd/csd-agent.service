@@ -1,0 +1,89 @@
+# csd host agent: the ONLY component touching /dev/tty*, USB, netlink, nftables, dnsmasq,
+# hostapd, chrony, tcpdump and local-shell PTYs (requirements §2, ADR-001). Runs as root, sandboxed.
+#
+# Hardening notes (see deploy/README.md "Hardening"):
+# * NoNewPrivileges is intentionally NOT set: local shell sessions run as csd-shell and inherit
+#   this unit's settings; with NNP set, setuid/file-capability tools (ping, su, passwd) would fail
+#   inside those shells. The agent drops to csd-shell with setuid/setgid (CAP_SETUID/CAP_SETGID).
+# * The same inheritance applies to ProtectSystem, PrivateTmp, DevicePolicy and the capability
+#   bounding set: shells see a read-only /usr and /etc and a private /tmp, and cannot gain caps
+#   beyond the bounding set.
+# * ProtectKernelTunables is NOT set: NAT/routing writes /proc/sys/net/ipv4/ip_forward.
+# * SystemCallFilter/MemoryDenyWriteExecute are NOT set: they would also apply to arbitrary
+#   programs run in local shells (JITs, debuggers).
+# * OS package updates cannot run under ProtectSystem=strict: the agent must launch them as a
+#   transient unit (systemd-run --unit=csd-os-update ...) outside this sandbox.
+[Unit]
+Description=csd host agent (serial, USB, network services; privileged)
+Documentation=https://github.com/perrosenlind/consoleserver/blob/main/deploy/README.md
+# usbserial/cdc_acm must be loaded before start so DeviceAllow=char-ttyUSB/char-ttyACM resolve.
+After=systemd-modules-load.service systemd-udevd.service network.target
+Wants=network.target
+PartOf=csd.target
+# Restart=always restarts it; after 10 failed starts in 5 min the unit fails and escalates.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+OnFailure=csd-escalate@%N.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/lib/csd/current/bin/csd-agent --config /etc/csd/csd.yaml
+Restart=always
+RestartSec=1s
+TimeoutStartSec=90s
+TimeoutStopSec=20s
+WatchdogSec=30s
+# SIGTERM to the agent only, so it can stop dnsmasq/hostapd/tcpdump/shells in order.
+KillMode=mixed
+Environment=CSD_CONFIG=/etc/csd/csd.yaml
+Environment=GOMEMLIMIT=96MiB
+RuntimeDirectory=csd/agent
+RuntimeDirectoryMode=0750
+UMask=0027
+# Serial owner: last to be OOM-killed. No MemoryMax (an OOM kill drops every console);
+# MemoryHigh throttles runaway shells/tcpdump in this cgroup instead.
+OOMScoreAdjust=-900
+MemoryHigh=200M
+
+# --- capabilities ---
+# NET_ADMIN/NET_RAW: interfaces, VLANs, routes, nftables, hostapd, dnsmasq DHCP, tcpdump
+# NET_BIND_SERVICE: DHCP/DNS/NTP/TFTP/syslog on service interfaces
+# SETUID/SETGID/SETPCAP: drop to csd-shell for local shells; children drop their caps
+# DAC_OVERRIDE/DAC_READ_SEARCH/CHOWN/FOWNER/FSETID: PKI and state files of other users
+# KILL: signal children running as other users; SYS_TIME/SYS_NICE/IPC_LOCK: chronyd
+# SYS_ADMIN: sethostname, TIOCSSERIAL (low_latency), USB authorize/power via sysfs
+# SYS_TTY_CONFIG: vhangup on PTYs; AUDIT_WRITE: login records for shells; SYS_BOOT: reboot
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_KILL CAP_SYS_TIME CAP_SYS_NICE CAP_IPC_LOCK CAP_SYS_ADMIN CAP_SYS_TTY_CONFIG CAP_AUDIT_WRITE CAP_SYS_BOOT
+
+# --- filesystem ---
+ProtectSystem=strict
+ReadWritePaths=/var/lib/csd /etc/csd /var/lib/csd-shell
+ReadWritePaths=-/etc/chrony/conf.d -/etc/chrony/sources.d
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+
+# --- devices ---
+# Class names are resolved via /proc/devices at unit start (see /etc/modules-load.d/csd.conf).
+# /dev/null, zero, full, random, urandom are always allowed with DevicePolicy=closed.
+# To disable device restrictions entirely: drop-in with DevicePolicy=auto.
+DevicePolicy=closed
+DeviceAllow=char-ttyUSB rw
+DeviceAllow=char-ttyACM rw
+DeviceAllow=char-ttyAMA rw
+DeviceAllow=char-ttyS rw
+DeviceAllow=char-usb_device rw
+DeviceAllow=/dev/ptmx rw
+DeviceAllow=char-pts rw
+DeviceAllow=/dev/tty rw
+DeviceAllow=/dev/rfkill rw
+
+[Install]
+WantedBy=csd.target

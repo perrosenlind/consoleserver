@@ -1,0 +1,15 @@
+# BuildKit picks up <Dockerfile>.dockerignore next to the Dockerfile.
+.git
+bin
+dist
+**/node_modules
+web/dist
+internal/app/webui/dist/*
+!internal/app/webui/dist/.keep
+*.db
+*.db-wal
+*.db-shm
+*.pem
+*.key
+.env
+.claude

@@ -1,0 +1,5 @@
+# Podman quadlet: internal network for app <-> broker (no egress, no published ports).
+# Install to /etc/containers/systemd/ and run `systemctl daemon-reload`.
+[Network]
+NetworkName=csd-backend
+Internal=true
