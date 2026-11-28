@@ -298,6 +298,14 @@ func (s *Service) Watch(ctx context.Context, sess contracts.Session) (bool, erro
 	s.mu.Unlock()
 	if old != nil {
 		if old.deviceID == devID {
+			// A run that ended because the subscription failed (broker
+			// restart, attach error) is resumed; stable and exhausted runs
+			// stay detached until Identify.
+			if old.stoppedUnexpectedly() {
+				if err := old.start(); err != nil {
+					s.o.Logger.Debug("inventory: re-attach", "session", sess.ID, "err", err)
+				}
+			}
 			return true, nil
 		}
 		s.Unwatch(sess.ID)

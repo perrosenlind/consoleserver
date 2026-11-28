@@ -32,6 +32,7 @@ type Options struct {
 	SeriesResolution time.Duration // default 1m
 	SeriesLength     int           // buckets kept (default 1440 = 24h at 1m)
 	MaxTracked       int           // max unstable paths / flapping adapters / services tracked (default 256)
+	MinTriggerGap    time.Duration // min time between event-triggered polls (default 2s)
 }
 
 // StoreKey is the ThresholdStore key.
@@ -58,6 +59,9 @@ func (o *Options) defaults() {
 	}
 	if o.MaxTracked <= 0 {
 		o.MaxTracked = 256
+	}
+	if o.MinTriggerGap <= 0 {
+		o.MinTriggerGap = 2 * time.Second
 	}
 }
 
@@ -138,6 +142,7 @@ type Monitor struct {
 	th         Thresholds
 	snap       *AgentSnapshot
 	snapAt     time.Time
+	lastPoll   time.Time
 	agentErr   string
 	failures   int
 	topo       *contracts.USBNode
@@ -262,6 +267,7 @@ func (m *Monitor) Run(ctx context.Context) error {
 	m.Poll(ctx)
 	t := m.o.Clock.NewTicker(m.o.PollInterval)
 	defer t.Stop()
+	var deferred <-chan time.Time // pending trigger held back by MinTriggerGap
 	for {
 		select {
 		case <-ctx.Done():
@@ -269,6 +275,19 @@ func (m *Monitor) Run(ctx context.Context) error {
 		case <-t.C():
 			m.Poll(ctx)
 		case <-m.trigger:
+			if deferred != nil {
+				continue
+			}
+			m.mu.Lock()
+			wait := m.o.MinTriggerGap - m.o.Clock.Now().Sub(m.lastPoll)
+			m.mu.Unlock()
+			if wait > 0 {
+				deferred = m.o.Clock.After(wait)
+				continue
+			}
+			m.Poll(ctx)
+		case <-deferred:
+			deferred = nil
 			m.Poll(ctx)
 		}
 	}
@@ -381,6 +400,7 @@ func (m *Monitor) Poll(ctx context.Context) {
 	}
 
 	m.mu.Lock()
+	m.lastPoll = now
 	if m.o.Agent != nil {
 		if snapErr != nil {
 			m.failures++

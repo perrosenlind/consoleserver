@@ -93,6 +93,17 @@ func (w *watcher) start() error {
 	return nil
 }
 
+// stoppedUnexpectedly reports a watcher that is neither running nor
+// finished by its own budget/stability rules.
+func (w *watcher) stoppedUnexpectedly() bool {
+	w.runMu.Lock()
+	running := w.running()
+	w.runMu.Unlock()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return !running && w.state == StateStopped
+}
+
 // stop ends the current run and waits for it.
 func (w *watcher) stop() {
 	w.runMu.Lock()
@@ -206,9 +217,14 @@ func signature(res vendor.FingerprintResult, minConf float64) string {
 	if res.Vendor == "" {
 		return ""
 	}
-	parts := []string{res.Vendor, ""}
+	// The confident bit makes a result that only crosses the threshold (no
+	// new field values) count as a change, so it is applied.
+	parts := []string{res.Vendor, "", "low"}
 	if res.PlatformConfidence >= minConf {
 		parts[1] = res.Platform
+	}
+	if res.Confidence >= minConf {
+		parts[2] = "ok"
 	}
 	for _, f := range []string{vendor.FieldHostname, vendor.FieldModel, vendor.FieldSerial, vendor.FieldVersion, vendor.FieldHARole} {
 		parts = append(parts, res.Fields[f].Value)

@@ -587,3 +587,44 @@ func TestInventoryView(t *testing.T) {
 		t.Fatal("expected not found")
 	}
 }
+
+func TestConfidenceCrossingApplies(t *testing.T) {
+	h := newHarness(t, nil)
+	h.watch(t, "s1")
+	h.br.rx(t, "s1", "FGT-LAB-A # \r\n")
+	h.waitFor(t, "weak result", func() bool { return h.svc.watcher("s1").result().Vendor != "" })
+	if c := h.svc.watcher("s1").result().Confidence; c >= 0.6 {
+		t.Fatalf("precondition: confidence %v", c)
+	}
+	h.br.rx(t, "s1", "FortiOS\r\nOperation Mode: NAT\r\nCurrent virtual domain: root\r\n")
+	h.waitFor(t, "applied after crossing threshold", func() bool {
+		inv := h.dev.inv("dev1")
+		return inv.Vendor.Value == "fortinet" && inv.Hostname.Value == "FGT-LAB-A"
+	})
+}
+
+func TestStoppedWatcherReattaches(t *testing.T) {
+	h := newHarness(t, nil)
+	h.br.attachErr = errors.New("broker restarting")
+	h.watch(t, "s1")
+	h.br.mu.Lock()
+	h.br.attachErr = nil
+	h.br.mu.Unlock()
+	h.svc.Reconcile(context.Background())
+	if h.br.subCount("s1") != 1 || h.svc.VendorFor("s1").State != StateWatching {
+		t.Fatalf("not re-attached: %+v", h.svc.VendorFor("s1"))
+	}
+	// subscription ends (broker restart): next reconcile re-attaches
+	close(h.br.sub("s1").ch)
+	h.waitFor(t, "stopped", func() bool { return h.svc.VendorFor("s1").State == StateStopped })
+	h.svc.Reconcile(context.Background())
+	if h.br.subCount("s1") != 2 {
+		t.Fatal("not re-attached after subscription end")
+	}
+	h.br.mu.Lock()
+	h.br.attachErr = errors.New("still down")
+	h.br.mu.Unlock()
+	close(h.br.sub("s1").ch)
+	h.waitFor(t, "stopped again", func() bool { return h.svc.VendorFor("s1").State == StateStopped })
+	h.svc.Reconcile(context.Background()) // attach error logged
+}

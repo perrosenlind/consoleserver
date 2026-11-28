@@ -36,7 +36,7 @@ func TestAdapters(t *testing.T) {
 func TestNewDefaultsAndInvalid(t *testing.T) {
 	m, err := New(Options{})
 	if err != nil || m.o.PollInterval != 15*time.Second || m.o.SeriesLength != 1440 || m.o.MaxTracked != 256 ||
-		m.o.EventsWait != 25*time.Second || m.o.SeriesResolution != time.Minute {
+		m.o.EventsWait != 25*time.Second || m.o.SeriesResolution != time.Minute || m.o.MinTriggerGap != 2*time.Second {
 		t.Fatalf("%+v %v", m.o, err)
 	}
 	bad := DefaultThresholds()
@@ -580,7 +580,18 @@ func TestRunEventsAndTriggers(t *testing.T) {
 	waitUntil(t, "first poll", func() bool { return h.agent.count() >= 1 })
 
 	src.ch <- []contracts.HostEvent{{Seq: 7, Type: "health.undervoltage"}, {Seq: 5, Type: "usb.unstable", Key: "1-1.4"}}
+	// Right after the first poll the trigger is deferred by MinTriggerGap.
+	waitUntil(t, "deferred trigger", func() bool { return h.clk.waiting() > 0 })
+	h.m.Trigger() // coalesced into the deferred poll
+	time.Sleep(5 * time.Millisecond)
+	if h.agent.count() != 1 {
+		t.Fatal("trigger not throttled")
+	}
+	h.clk.Advance(2 * time.Second)
 	waitUntil(t, "triggered poll", func() bool { return h.agent.count() >= 2 })
+	h.clk.Advance(3 * time.Second)
+	h.m.Trigger() // gap elapsed: immediate
+	waitUntil(t, "immediate poll", func() bool { return h.agent.count() >= 3 })
 	if s := <-src.since; s != 0 {
 		t.Fatalf("since %d", s)
 	}
