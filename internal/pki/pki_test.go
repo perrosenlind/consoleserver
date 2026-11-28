@@ -166,7 +166,7 @@ func TestIssue(t *testing.T) {
 	if id, ok := IdentityFromCert(c); !ok || id != "broker" || c.Subject.CommonName != "broker" {
 		t.Fatalf("identity %q", id)
 	}
-	if life := c.NotAfter.Sub(c.NotBefore); life != DefaultCertLifetime {
+	if life := c.NotAfter.Sub(c.NotBefore); life != DefaultCertLifetime+NotBeforeSkew {
 		t.Fatalf("lifetime %v", life)
 	}
 	if len(c.ExtKeyUsage) != 2 || len(c.DNSNames) != 1 || len(c.IPAddresses) != 1 {

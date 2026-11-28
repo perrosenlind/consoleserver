@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -63,7 +64,9 @@ func RenewHandler(ca *CA, opts IssueOptions) http.Handler {
 	})
 }
 
-// CRLHandler serves the current CRL as PEM (GET /agent/v1/pki/crl).
+// CRLHandler serves the current CRL (GET /agent/v1/pki/crl): DER
+// (application/pkix-crl, RFC 5280 §4.2.1.13 distribution format) by default,
+// PEM with ?format=pem. Any other format is 400.
 func CRLHandler(ca *CA) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -71,12 +74,26 @@ func CRLHandler(ca *CA) http.Handler {
 			obs.WriteError(w, http.StatusMethodNotAllowed, contracts.Errf(contracts.ErrInvalid, "method not allowed"))
 			return
 		}
+		format := r.URL.Query().Get("format")
+		if format != "" && format != "der" && format != "pem" {
+			obs.WriteError(w, http.StatusBadRequest, contracts.Errf(contracts.ErrInvalid, "format must be der or pem"))
+			return
+		}
 		crl, err := ca.CurrentCRL()
 		if err != nil {
 			obs.WriteError(w, http.StatusInternalServerError, contracts.Errf(contracts.ErrInternal, "CRL unavailable"))
 			return
 		}
-		w.Header().Set("Content-Type", "application/x-pem-file")
+		ctype := "application/x-pem-file"
+		if format != "pem" {
+			b, _ := pem.Decode(crl)
+			if b == nil {
+				obs.WriteError(w, http.StatusInternalServerError, contracts.Errf(contracts.ErrInternal, "CRL unavailable"))
+				return
+			}
+			crl, ctype = b.Bytes, "application/pkix-crl"
+		}
+		w.Header().Set("Content-Type", ctype)
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(crl)
 	})
