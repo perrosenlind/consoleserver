@@ -54,8 +54,8 @@ type Run struct {
 	Error           string           `json:"error,omitempty"`
 	Source          contracts.Source `json:"source,omitempty"`
 	QueuedAt        time.Time        `json:"queued_at"`
-	StartedAt       time.Time        `json:"started_at,omitempty"`
-	FinishedAt      time.Time        `json:"finished_at,omitempty"`
+	StartedAt       time.Time        `json:"started_at,omitzero"`
+	FinishedAt      time.Time        `json:"finished_at,omitzero"`
 	done            chan struct{}
 	cancel          context.CancelFunc
 }

@@ -50,18 +50,18 @@ type Schedule struct {
 	Inputs       map[string]any     `json:"inputs,omitempty"`
 	Enabled      bool               `json:"enabled"`
 	Kind         Kind               `json:"kind"`
-	At           time.Time          `json:"at,omitempty"`    // once
+	At           time.Time          `json:"at,omitzero"`    // once
 	Every        contracts.Duration `json:"every,omitempty"` // interval
 	Cron         string             `json:"cron,omitempty"`  // cron
 	Timezone     string             `json:"timezone,omitempty"`
-	StartAt      time.Time          `json:"start_at,omitempty"` // interval anchor / earliest activation
-	EndAt        time.Time          `json:"end_at,omitempty"`   // no activations after this
+	StartAt      time.Time          `json:"start_at,omitzero"` // interval anchor / earliest activation
+	EndAt        time.Time          `json:"end_at,omitzero"`   // no activations after this
 	MissedPolicy MissedPolicy       `json:"missed_policy,omitempty"`
 	Jitter       contracts.Duration `json:"jitter,omitempty"`
 
-	NextRun     time.Time `json:"next_run,omitempty"`  // nominal next activation (UTC); zero = none
-	NextFire    time.Time `json:"next_fire,omitempty"` // NextRun + jitter
-	LastRun     time.Time `json:"last_run,omitempty"`
+	NextRun     time.Time `json:"next_run,omitzero"`  // nominal next activation (UTC); zero = none
+	NextFire    time.Time `json:"next_fire,omitzero"` // NextRun + jitter
+	LastRun     time.Time `json:"last_run,omitzero"`
 	LastRunID   string    `json:"last_run_id,omitempty"`
 	LastError   string    `json:"last_error,omitempty"`
 	RunCount    int       `json:"run_count"`
