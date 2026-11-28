@@ -869,6 +869,10 @@ ensure_dirs() {
 		ensure_dir "$STATE_DIR/files/$sub" 0750 "$SVC_USER:$SVC_USER"
 	done
 	ensure_dir "$STATE_DIR/vault" 0700 "$SVC_USER:$SVC_USER"
+	# update service (internal/app/update), vendor profile releases, ACME account/certs
+	ensure_dir "$STATE_DIR/updates" 0750 "$SVC_USER:$SVC_USER"
+	ensure_dir "$STATE_DIR/vendor-profiles" 0750 "$SVC_USER:$SVC_USER"
+	ensure_dir "$STATE_DIR/acme" 0700 "$SVC_USER:$SVC_USER"
 	ensure_dir "$STATE_DIR/pki" 0750 "root:$SVC_USER"
 	ensure_dir "$STATE_DIR/pki/ca" 0700 "root:root"
 	ensure_dir "$STATE_DIR/pki/agent" 0700 "root:root"
