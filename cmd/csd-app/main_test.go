@@ -282,7 +282,7 @@ func TestIntegration(t *testing.T) {
 			"/api/v1/settings/general", "/api/v1/settings/listeners", "/api/v1/settings/acme",
 			"/api/v1/profiles/ssh", "/api/v1/profiles/telnet",
 			"/api/v1/health/dashboard", "/api/v1/health/thresholds", "/api/v1/health/conditions",
-			"/api/v1/macro-runs", "/api/v1/workflow-nodes", "/api/v1/workflows/schema",
+			"/api/v1/macro-runs", "/api/v1/workflow-nodes", "/api/v1/workflows/schema", "/api/v1/search/presets",
 			"/", "/popout/session/s1",
 		}
 		for _, p := range paths {
@@ -445,6 +445,7 @@ func TestIntegration(t *testing.T) {
 			"list_events", "get_timeline", // logs
 			"list_approvals", "get_approval", // approvals (read-only)
 			"list_plugin_tools", // plugins
+			"search_logs", "replay_meta", // logs
 		} {
 			if !have[want] {
 				t.Errorf("tools/list missing %s", want)

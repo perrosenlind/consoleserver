@@ -158,3 +158,24 @@ func TestSeedTriggers(t *testing.T) {
 		t.Fatal(len(again))
 	}
 }
+
+func TestLiveFirstLogs(t *testing.T) {
+	a, fb, _ := build(t)
+	ctx := context.Background()
+	l := liveFirstLogs{b: fb, stored: a.Services.Logs.LogExporter()}
+	sid := fb.AddSession(contracts.KindSerial, "a1")
+	rc, _, err := l.ExportLog(ctx, sid, time.Time{}, time.Time{}, "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Close()
+	if !strings.Contains(strings.Join(fb.Calls(), ","), "GetSession") {
+		t.Fatal(fb.Calls())
+	}
+	if _, _, err := l.ExportLog(ctx, "nope", time.Time{}, time.Time{}, "asciicast"); err == nil {
+		t.Fatal("asciicast for unknown session")
+	}
+	if _, _, err := l.ResolveRange(ctx, sid, time.Time{}, time.Time{}, "missing", ""); err == nil {
+		t.Fatal("unknown bookmark")
+	}
+}

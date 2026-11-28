@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/restx"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
@@ -168,4 +169,36 @@ func TestMemWorkspaceRepo(t *testing.T) {
 	if err := r.DeleteWorkspace(ctx, "a"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+type rangeLogs struct {
+	LogExporter
+	from, to string
+}
+
+func (r *rangeLogs) ResolveRange(_ context.Context, _ string, from, to time.Time, fb, tb string) (time.Time, time.Time, error) {
+	r.from, r.to = fb, tb
+	if fb == "missing" {
+		return from, to, contracts.Errf(contracts.ErrNotFound, "bookmark")
+	}
+	return time.Unix(1, 0), time.Unix(2, 0), nil
+}
+
+func TestLogBookmarkRange(t *testing.T) {
+	var rl *rangeLogs
+	e := newEnv(t, func(d *Deps) {
+		rl = &rangeLogs{LogExporter: d.Broker.(LogExporter)}
+		d.Logs = rl
+	})
+	sid := e.fb.AddSession(contracts.KindSerial, "a1")
+	if r := e.do("GET", "/api/v1/sessions/"+sid+"/log?format=asciicast&bookmark_from=b1&to_bookmark=b2", nil); r.status != 200 {
+		t.Fatalf("%d %s", r.status, r.raw)
+	}
+	if rl.from != "b1" || rl.to != "b2" {
+		t.Fatal(rl.from, rl.to)
+	}
+	e.expect(e.do("GET", "/api/v1/sessions/"+sid+"/log?bookmark_from=missing", nil), 404, "not_found")
+	plain := newEnv(t)
+	sid2 := plain.fb.AddSession(contracts.KindSerial, "a1")
+	plain.expect(plain.do("GET", "/api/v1/sessions/"+sid2+"/log?bookmark_from=b1", nil), 503, "unavailable")
 }

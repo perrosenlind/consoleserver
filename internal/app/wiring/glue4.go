@@ -3,11 +3,13 @@ package wiring
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/agentclient"
 	"github.com/perrosenlind/consoleserver/internal/app/api"
+	"github.com/perrosenlind/consoleserver/internal/app/logsapi"
 	"github.com/perrosenlind/consoleserver/internal/app/macro"
 	"github.com/perrosenlind/consoleserver/internal/app/risk"
 	"github.com/perrosenlind/consoleserver/internal/app/riskapi"
@@ -288,4 +290,26 @@ func seedTriggers(ctx context.Context, d *db.DB, st trigger.Persister) error {
 		}
 	}
 	return d.Settings().Set(ctx, keyTriggersSeeded, true)
+}
+
+// liveFirstLogs serves session log downloads: open sessions come from the
+// broker (it includes the not-yet-flushed tail), closed sessions and
+// asciicast from the stored segments (logsapi). Bookmark ranges resolve via
+// the stored index.
+type liveFirstLogs struct {
+	b      BrokerClient
+	stored *logsapi.Exporter
+}
+
+func (l liveFirstLogs) ExportLog(ctx context.Context, id string, from, to time.Time, format string) (io.ReadCloser, string, error) {
+	if format != "asciicast" {
+		if s, err := l.b.GetSession(ctx, id); err == nil && s.State != contracts.SessionClosed {
+			return l.b.ExportLog(ctx, id, from, to, format)
+		}
+	}
+	return l.stored.ExportLog(ctx, id, from, to, format)
+}
+
+func (l liveFirstLogs) ResolveRange(ctx context.Context, id string, from, to time.Time, fb, tb string) (time.Time, time.Time, error) {
+	return l.stored.ResolveRange(ctx, id, from, to, fb, tb)
 }

@@ -594,7 +594,13 @@ func (a *API) addBookmark(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, bm)
 }
 
-var logExt = map[string]string{"text": "txt", "raw": "bin", "csl": "csl"}
+var logExt = map[string]string{"text": "txt", "raw": "bin", "csl": "csl", "asciicast": "cast"}
+
+// LogRangeResolver is optionally implemented by the LogExporter: it turns
+// bookmark ids into a time range (bookmark_from / bookmark_to).
+type LogRangeResolver interface {
+	ResolveRange(ctx context.Context, id string, from, to time.Time, fromBookmark, toBookmark string) (time.Time, time.Time, error)
+}
 
 func (a *API) downloadLog(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -621,7 +627,7 @@ func (a *API) downloadLog(w http.ResponseWriter, r *http.Request) {
 	}
 	ext, ok := logExt[format]
 	if !ok {
-		WriteError(w, invalidField("format", "must be text|raw|csl"))
+		WriteError(w, invalidField("format", "must be text|raw|csl|asciicast"))
 		return
 	}
 	var from, to time.Time
@@ -645,6 +651,25 @@ func (a *API) downloadLog(w http.ResponseWriter, r *http.Request) {
 	if a.d.Logs == nil {
 		WriteError(w, contracts.Errf(contracts.ErrUnavailable, "log export not available"))
 		return
+	}
+	bf, bt := qv.Get("bookmark_from"), qv.Get("bookmark_to")
+	if bf == "" {
+		bf = qv.Get("from_bookmark")
+	}
+	if bt == "" {
+		bt = qv.Get("to_bookmark")
+	}
+	if bf != "" || bt != "" {
+		rr, ok := a.d.Logs.(LogRangeResolver)
+		if !ok {
+			WriteError(w, contracts.Errf(contracts.ErrUnavailable, "bookmark ranges not available"))
+			return
+		}
+		var err error
+		if from, to, err = rr.ResolveRange(r.Context(), id, from, to, bf, bt); err != nil {
+			WriteError(w, err)
+			return
+		}
 	}
 	body, ctype, err := a.d.Logs.ExportLog(r.Context(), id, from, to, format)
 	if err != nil {

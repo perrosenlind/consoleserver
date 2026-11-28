@@ -435,12 +435,16 @@ paths:
     parameters: [{ $ref: "#/components/parameters/ID" }]
     get:
       tags: [sessions]
-      summary: Download the session log (proxied from the broker)
+      summary: Download the session log (stored segments, broker fallback)
       operationId: downloadLog
       parameters:
         - { name: from, in: query, schema: { type: string, format: date-time } }
         - { name: to, in: query, schema: { type: string, format: date-time } }
-        - { name: format, in: query, schema: { type: string, enum: [text, raw, csl], default: text } }
+        - { name: bookmark_from, in: query, schema: { type: string }, description: "Bookmark id as range start (alias from_bookmark)" }
+        - { name: bookmark_to, in: query, schema: { type: string }, description: "Bookmark id as range end (alias to_bookmark)" }
+        - { name: client, in: query, schema: { type: string, enum: [web] }, description: Attribution for browser downloads }
+        - { name: client_id, in: query, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string, enum: [text, raw, csl, asciicast], default: text } }
       responses:
         "200": { description: Log file (attachment), content: { text/plain: { schema: { type: string } }, application/octet-stream: { schema: { type: string, contentEncoding: binary } } } }
         "400": { $ref: "#/components/responses/Error" }

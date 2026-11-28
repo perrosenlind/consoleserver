@@ -36,6 +36,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/app/files"
 	"github.com/perrosenlind/consoleserver/internal/app/health"
 	"github.com/perrosenlind/consoleserver/internal/app/inventory"
+	"github.com/perrosenlind/consoleserver/internal/app/logsapi"
 	"github.com/perrosenlind/consoleserver/internal/app/macro"
 	"github.com/perrosenlind/consoleserver/internal/app/mcp"
 	"github.com/perrosenlind/consoleserver/internal/app/mcptools"
@@ -148,6 +149,7 @@ type Services struct {
 	Settings  *settingsapi.Handler
 	Timeline  *timeline.Timeline
 	Inventory *inventory.Service
+	Logs      *logsapi.Service
 	Health    *health.Monitor
 }
 
@@ -489,6 +491,12 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	}
 	a.onClose(func(context.Context) error { s.Settings.Close(); return nil })
 
+	// ---- log search, replay, baud detection -------------------------------
+	if s.Logs, err = logsapi.New(logsapi.Deps{Broker: o.Broker, LogsDir: c.LogsDir(), Bookmarks: s.Stores.Bookmarks,
+		Adapters: s.Stores.Adapters, Authz: o.Authz, Logger: log}); err != nil {
+		return nil, fmt.Errorf("logs api: %w", err)
+	}
+
 	// ---- timeline ---------------------------------------------------------
 	s.Timeline = timeline.New(timeline.EventSource{Store: s.Events}, timeline.BookmarkSource{Lister: bookmarkSource{s.Stores.Bookmarks}})
 
@@ -507,10 +515,10 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	routes := []restx.Routes{
 		&events.API{Store: s.Events}, s.Triggers, s.Notify, s.Scripts, s.Timeline, s.Files,
 		diff.NewHandler(s.Files), &transfer.Handler{Jobs: s.Transfers, Services: s.Servers}, s.Storage, s.Config,
-		s.Plugins, admin, s.Risk, s.Vendor, s.Flows, s.Network, s.Settings, s.Inventory, s.Health, ops,
+		s.Plugins, admin, s.Risk, s.Vendor, s.Flows, s.Network, s.Settings, s.Inventory, s.Health, ops, s.Logs,
 		// TODO(update agent): mount update.Register(mux) once internal/app/update lands on main.
 	}
-	a.API = api.New(api.Deps{Broker: o.Broker, Logs: o.Broker, Agent: apiAgent,
+	a.API = api.New(api.Deps{Broker: o.Broker, Logs: liveFirstLogs{b: o.Broker, stored: s.Logs.LogExporter()}, Agent: apiAgent,
 		Adapters: s.Stores.Adapters, Devices: s.Stores.Devices, Groups: s.Stores.Groups, Bookmarks: s.Stores.Bookmarks,
 		Events: s.Stores.Events, Workspaces: s.Stores.Workspaces, Authz: o.Authz, Health: health,
 		Logger: log, Version: o.Version, Timezone: tz, Routes: routes, ExternalEvents: true})
@@ -529,6 +537,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		mcptools.Config(s.Config, cfgStore, approvalQueue{approvals}),
 		s.Vendor.MCPTools(),
 		mcptools.Logs(s.Events, s.Timeline),
+		s.Logs.MCPTools(),
 		s.Risk.MCPTools(),
 		pluginTools{s.Plugins},
 	}
