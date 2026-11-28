@@ -8,6 +8,12 @@
 | Related | ADR-001/005 in [`01-architecture.md`](../01-architecture.md); [ADR-009](ADR-009-service-listeners-container-profile.md) |
 | Affects | events/trigger service, [`03`](../03-component-boundaries.md), [`09`](../09-host-agent-api.md), [`14`](../14-deployment.md) |
 
+> **Implementation note (integration, 2026-11-28):** the implemented receiver lives in the host agent
+> (`internal/agent/netsvc/syslogd`, endpoints `/agent/v1/services/syslog/*`, app identity only). It is
+> kept there for now: `csd-agent` drains its bounded output channel, and consumers read the bounded
+> ring through the long-poll `GET /agent/v1/services/syslog/messages?since=N&wait=..`. Moving it into
+> the app as decided here remains open.
+
 ## Context
 
 §54 requires receiving syslog "on selected interfaces". The standard ports are 514/udp and 514/tcp, plus
