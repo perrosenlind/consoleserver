@@ -334,7 +334,10 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 	}
 	srv := api.New(mgr, api.Options{Authorizer: authz, TLS: tm.server, Version: obs.Version, Logger: log,
 		Logs:     &api.LogExporter{Dir: logDir, Lookup: mgr.SessionRecord},
-		Register: pol.Register,
+		Register: func(mux *http.ServeMux) {
+			pol.Register(mux)
+			registerBaud(mux, baudHandler(mgr, database, s.LockTTL))
+		},
 		Health:   func(ctx context.Context) contracts.Health { return health.Report(ctx) },
 	})
 

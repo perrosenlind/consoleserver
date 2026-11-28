@@ -11,7 +11,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/user"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -22,6 +25,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/agent/ptyhost"
 	"github.com/perrosenlind/consoleserver/internal/agent/serialport"
 	"github.com/perrosenlind/consoleserver/internal/agent/server"
+	"github.com/perrosenlind/consoleserver/internal/agent/system"
 	"github.com/perrosenlind/consoleserver/internal/agent/usb"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 	"github.com/perrosenlind/consoleserver/internal/obs"
@@ -36,6 +40,8 @@ type Hooks struct {
 	Uevents func(ctx context.Context) (<-chan struct{}, error)
 	// NetDeps overrides the network-service OS seams (nil fields: real).
 	NetDeps netsvc.Deps
+	// SystemDeps overrides the system-service OS seams (nil fields: real).
+	SystemDeps system.Deps
 	// RunAsCurrentUser starts local shells as the current user (tests).
 	RunAsCurrentUser bool
 	// Ready is called with the bound address once serving.
@@ -68,7 +74,9 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 // Matrix is the agent authorization matrix: pki.AgentMatrix plus the agent
 // identity on /agent/v1/health (for --healthcheck with the agent's own
-// certificate).
+// certificate) and /agent/v1/storage for app (storage mounts). Per-action
+// limits inside /agent/v1/system and /agent/v1/storage come from
+// SystemActions.
 func Matrix() pki.Matrix {
 	m := pki.AgentMatrix()
 	for i := range m {
@@ -76,7 +84,7 @@ func Matrix() pki.Matrix {
 			m[i].Identities = append(slices.Clone(m[i].Identities), pki.IdentityAgent)
 		}
 	}
-	return m
+	return append(m, pki.Rule{Prefix: "/agent/v1/storage", Identities: []string{pki.IdentityApp}})
 }
 
 // netAuthorizer allows network/services/pcap calls from the app identity
@@ -91,6 +99,37 @@ func netAuthorizer(insecure bool) netsvc.Authorizer {
 			return nil
 		}
 		return contracts.Errf(contracts.ErrForbidden, "network services require the app identity")
+	})
+}
+
+// SystemActions is the identity -> action table for the system/storage
+// endpoints: system.IdentityActions plus csdctl (status, updates, rollback,
+// unit restarts; no power or package upgrades).
+func SystemActions() map[string][]string {
+	m := map[string][]string{}
+	for id, acts := range system.IdentityActions {
+		m[id] = slices.Clone(acts)
+	}
+	m[pki.IdentityCSDCtl] = []string{system.ActionSystemRead, system.ActionSystemWrite, system.ActionUpdate,
+		system.ActionRollback, system.ActionStorageRead}
+	return m
+}
+
+// systemAuthorizer checks SystemActions against the pki identity.
+func systemAuthorizer(insecure bool) netsvc.Authorizer {
+	table := SystemActions()
+	return httpAuthorizer(func(r *http.Request, action string) error {
+		if insecure {
+			return nil
+		}
+		id, ok := pki.IdentityFromContext(r.Context())
+		if !ok {
+			return contracts.Errf(contracts.ErrForbidden, "client identity required")
+		}
+		if slices.Contains(table[id], action) {
+			return nil
+		}
+		return contracts.Errf(contracts.ErrForbidden, "identity "+id+" may not perform "+action)
 	})
 }
 
@@ -303,6 +342,18 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		}
 	}
 
+	sysCfg := system.Config{StateDir: s.StateDir, CredDir: filepath.Join(s.RunDir, "mnt"), Log: log.With("sub", "system")}
+	if u, err := user.Lookup("csd"); err == nil {
+		sysCfg.Owner = "csd:csd"
+		sysCfg.OwnerUID, _ = strconv.Atoi(u.Uid)
+		sysCfg.OwnerGID, _ = strconv.Atoi(u.Gid)
+	}
+	sysSvc, err := system.New(sysCfg, hk.SystemDeps)
+	if err != nil {
+		return fmt.Errorf("system service: %w", err)
+	}
+	defer sysSvc.Close()
+
 	hl := obs.NewHealth("agent", 2*time.Second)
 	_ = hl.Register("host", hostCheck(hc))
 	if tm.rot != nil {
@@ -317,8 +368,7 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		if nsvc != nil {
 			nsvc.Register(mux, netAuthorizer(s.InsecureDev))
 		}
-		// TODO(system): mount internal/agent/system (mounts, updates,
-		// packages, power, timezone) here once it lands on main.
+		sysSvc.Register(mux, systemAuthorizer(s.InsecureDev))
 	}
 	var mw func(http.Handler) http.Handler
 	if !s.InsecureDev {
@@ -361,6 +411,11 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		log.Info("network services started", "management", rep.Management, "reverted", rep.Reverted)
 		_ = hl.Register("netsvc", func(context.Context) error { return nil })
 		wg.Go(func() { drainSyslog(bg, nsvc) })
+	}
+	if rep, err := sysSvc.Start(ctx); err != nil {
+		log.Error("system service start incomplete", "err", err)
+	} else {
+		log.Info("system service started", "resumed_jobs", rep.ResumedJobs, "restoring_mounts", rep.RestoringMounts, "pending_commit", rep.PendingCommit)
 	}
 	wg.Go(func() { obs.RunWatchdog(bg, log, obs.HealthAlive(hl)) })
 

@@ -91,6 +91,9 @@ func start(t *testing.T, s *Settings, hk Hooks) *running {
 	if hk.Uevents == nil {
 		hk.Uevents = noUevents
 	}
+	if hk.SystemDeps.FS == nil {
+		hk.SystemDeps = fakeSystem()
+	}
 	go func() { r.done <- Run(ctx, s, r.log, hk) }()
 	select {
 	case r.addr = <-ready:
