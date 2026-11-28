@@ -232,6 +232,17 @@ func TestMaxSubscribers(t *testing.T) {
 	b.Close()
 }
 
+func TestOnCloseAfterEnd(t *testing.T) {
+	r := New(0)
+	s, _ := r.Attach(0, 0)
+	s.Close()
+	ran := false
+	s.OnClose(func() { ran = true })
+	if !ran {
+		t.Fatal("OnClose after end did not run")
+	}
+}
+
 func TestConcurrentProducersMonotonic(t *testing.T) {
 	r := New(1 << 20)
 	s, _ := r.Attach(0, 100000)

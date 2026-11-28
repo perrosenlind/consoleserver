@@ -241,7 +241,8 @@ type Sub struct {
 	once    sync.Once
 	cursor  uint64 // next seq to deliver; guarded by r.mu
 	lost    uint64 // total frames lost; guarded by r.mu
-	onClose func()
+	onClose func() // guarded by r.mu
+	ended   bool   // guarded by r.mu
 }
 
 // Attach subscribes starting after fromSeq (0 = live: only frames appended
@@ -282,8 +283,17 @@ func (r *Ring) Attach(fromSeq uint64, buffer int) (*Sub, error) {
 func (s *Sub) Frames() <-chan contracts.Frame { return s.out }
 
 // OnClose registers fn to run once when the subscription ends (Close or ring
-// close). Must be called before the subscription is shared.
-func (s *Sub) OnClose(fn func()) { s.onClose = fn }
+// close). If the subscription has already ended, fn runs immediately.
+func (s *Sub) OnClose(fn func()) {
+	s.r.mu.Lock()
+	if !s.ended {
+		s.onClose = fn
+		s.r.mu.Unlock()
+		return
+	}
+	s.r.mu.Unlock()
+	fn()
+}
 
 // Lost returns the total number of frames this subscriber missed.
 func (s *Sub) Lost() uint64 {
@@ -303,10 +313,12 @@ func (s *Sub) run() {
 	defer func() {
 		s.r.mu.Lock()
 		delete(s.r.subs, s)
+		s.ended = true
+		fn := s.onClose
 		s.r.mu.Unlock()
 		close(s.out)
-		if s.onClose != nil {
-			s.onClose()
+		if fn != nil {
+			fn()
 		}
 		close(s.exited)
 	}()
