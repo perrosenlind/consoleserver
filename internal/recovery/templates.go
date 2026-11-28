@@ -23,7 +23,7 @@ var pageTmpls = map[string]string{
 <h2>Services</h2>{{if .UnitsErr}}<p class="msg bad">{{.UnitsErr}}</p>{{end}}
 <table><tr><th>Unit</th><th>State</th><th>Result</th><th>Restarts</th><th>Since</th><th></th></tr>
 {{range .Units}}<tr><td>{{.Name}}</td><td class="{{if .OK}}ok{{else}}bad{{end}}">{{.Active}} ({{.Sub}})</td><td>{{.Result}}</td><td>{{.Restarts}}</td><td>{{.Since}}</td><td><a href="/logs?unit={{.Name}}">logs</a></td></tr>{{end}}</table>
-<p>Host agent port: {{if .AgentPort}}<span class="ok">reachable</span>{{else}}<span class="bad">not reachable</span>{{end}} &middot;
+<p>Host agent: {{if .AgentPort}}<span class="ok">running</span>{{else}}<span class="bad">not running</span>{{end}} &middot;
 Version: {{if .Current}}{{.Current}}{{else}}unknown{{end}}{{if .Previous}} (previous {{.Previous}}){{end}}</p>
 <h2>System</h2><table>
 <tr><th>Memory</th><td>{{bytes .MemAvail}} available of {{bytes .MemTotal}}</td></tr>

@@ -273,9 +273,20 @@ func certCheck(rot *pki.Rotator) obs.CheckFunc {
 	}
 }
 
-// listenerCheck verifies the API listener still accepts connections.
-func listenerCheck(addr string) obs.CheckFunc {
+// listenerCheck verifies the API listener still accepts connections. With
+// clientTLS it completes a real mTLS handshake (with the agent's own
+// certificate): a bare TCP connect to the TLS port makes the HTTP server log
+// "TLS handshake error ... EOF" on every health evaluation.
+func listenerCheck(addr string, clientTLS func() *tls.Config) obs.CheckFunc {
 	return func(ctx context.Context) error {
+		if clientTLS != nil {
+			d := tls.Dialer{Config: clientTLS()}
+			c, err := d.DialContext(ctx, "tcp", dialAddr(addr))
+			if err != nil {
+				return err
+			}
+			return c.Close()
+		}
 		var d net.Dialer
 		c, err := d.DialContext(ctx, "tcp", dialAddr(addr))
 		if err != nil {
@@ -392,7 +403,11 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		return err
 	}
 	addr := ln.Addr().String()
-	_ = hl.Register("api", listenerCheck(addr))
+	var probeTLS func() *tls.Config
+	if tm.rot != nil {
+		probeTLS = func() *tls.Config { return tm.rot.ClientTLSConfig(pki.IdentityAgent) }
+	}
+	_ = hl.Register("api", listenerCheck(addr, probeTLS))
 	log.Info("csd-agent starting", "listen", addr, "tls", tm.server != nil, "ring_size", s.RingSize,
 		"config", s.Config.Path(), "state_dir", s.StateDir, "network_services", nsvc != nil)
 

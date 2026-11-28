@@ -183,7 +183,7 @@ func TestStatusPage(t *testing.T) {
 	os.WriteFile(filepath.Join(e.root, "var/lib/csd/watchdog/maintenance"), []byte("123 boot"), 0o644)
 	rec := e.get("/")
 	body := rec.Body.String()
-	for _, want := range []string{"RECOVERY MODE", "reboot limit reached", "database locked", "csd-app.service", "suppressed", "Installer running", "1.1.0", "previous 1.0.0", "not reachable"} {
+	for _, want := range []string{"RECOVERY MODE", "reboot limit reached", "database locked", "csd-app.service", "suppressed", "Installer running", "1.1.0", "previous 1.0.0", "Host agent: <span class=\"ok\">running"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("status page lacks %q", want)
 		}
@@ -202,12 +202,8 @@ func TestStatusPage(t *testing.T) {
 	if !strings.Contains(body, "Failed to connect to bus") || !strings.Contains(body, "journalctl: exit status 1") {
 		t.Fatal(body)
 	}
-	// Agent port reachable.
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	defer ln.Close()
-	e2.srv.opt.AgentAddr = ln.Addr().String()
-	if !e2.srv.collectStatus(context.Background()).AgentPort {
-		t.Fatal("agent port")
+	if strings.Contains(body, "Host agent: <span class=\"ok\">") || e2.srv.collectStatus(context.Background()).AgentPort {
+		t.Fatal("agent reported running without systemctl")
 	}
 }
 
