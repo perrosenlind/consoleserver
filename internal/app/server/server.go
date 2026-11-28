@@ -123,6 +123,8 @@ type Server struct {
 	addrs   []net.Addr
 	errs    chan error
 	cancel  context.CancelFunc
+	base    context.Context
+	dyn     map[string]*dynListener // runtime listeners (AddListener)
 
 	connMu   sync.Mutex
 	newConns map[net.Conn]struct{} // accepted, no request read yet
@@ -229,6 +231,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	base, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.cancel = cancel
+	s.base = base
 	s.errs = make(chan error, len(lns))
 	for i, ln := range lns {
 		l := s.cfg.Listeners[i]
@@ -270,7 +273,11 @@ func (s *Server) Addrs() []net.Addr {
 // Shutdown gracefully stops all listeners.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
-	servers := s.servers
+	servers := append([]*http.Server(nil), s.servers...)
+	for _, d := range s.dyn {
+		servers = append(servers, d.srv)
+	}
+	s.dyn = nil
 	cancel := s.cancel
 	s.mu.Unlock()
 	var errs []error
