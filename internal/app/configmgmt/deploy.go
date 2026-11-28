@@ -282,8 +282,9 @@ func (d *deployer) runSteps(ctx context.Context, term *terminal, ss []step) erro
 // runStep sends one step and records progress on the change.
 func (d *deployer) runStep(ctx context.Context, term *terminal, st step, body bool) error {
 	res := d.ch.Deploy
-	if st.Applies {
-		// A line-by-line CLI may apply even a line whose echo times out.
+	if st.Applies && body && res != nil {
+		// A line-by-line CLI may apply even a line whose echo times out or
+		// that is rejected half-way: count it as applied before sending.
 		res.Committed = true
 	}
 	var out string
@@ -328,6 +329,10 @@ func (d *deployer) runStep(ctx context.Context, term *terminal, st step, body bo
 	}
 	if body && res != nil {
 		res.LinesSent++
+	}
+	if st.Applies && !body && res != nil {
+		// Transactional commit: applied only once it succeeded.
+		res.Committed = true
 	}
 	return nil
 }

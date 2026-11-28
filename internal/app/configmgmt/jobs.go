@@ -113,6 +113,10 @@ func (m *jobManager) run(e *jobEntry, fn func(ctx context.Context) (string, erro
 		return
 	}
 	defer func() { <-m.sem }()
+	if m.ctx.Err() != nil {
+		m.finish(e, "", contracts.Errf(contracts.ErrUnavailable, "shutting down"))
+		return
+	}
 	m.mu.Lock()
 	t := m.now()
 	e.job.State, e.job.StartedAt = JobRunning, &t

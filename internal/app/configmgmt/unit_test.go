@@ -225,7 +225,9 @@ type stubProvider struct {
 	err error
 }
 
-func (s stubProvider) Procedure(context.Context, string, string) (Procedure, error) { return s.p, s.err }
+func (s stubProvider) Procedure(context.Context, string, string) (Procedure, error) {
+	return s.p, s.err
+}
 
 func TestChainProviders(t *testing.T) {
 	ctx := context.Background()

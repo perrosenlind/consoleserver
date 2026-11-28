@@ -218,7 +218,9 @@ func (b *fakeBroker) AcquireConfigLock(context.Context, string, contracts.Princi
 func (b *fakeBroker) HeartbeatConfigLock(context.Context, string, contracts.Principal) (contracts.Lease, error) {
 	return contracts.Lease{}, nil
 }
-func (b *fakeBroker) ReleaseConfigLock(context.Context, string, contracts.Principal) error { return nil }
+func (b *fakeBroker) ReleaseConfigLock(context.Context, string, contracts.Principal) error {
+	return nil
+}
 func (b *fakeBroker) ForceReleaseConfigLock(context.Context, string, contracts.Principal) error {
 	return nil
 }
