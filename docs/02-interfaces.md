@@ -275,8 +275,21 @@ Interactive refusal details (WS `{"t":"error"}` / HTTP error envelope): `risk_bl
 `approval_required` carry `details` `{rule_id, rule_name, scope, consequence?, critical?, command (redacted),
 vendor?, device_id?, device_name?, vendor_unknown?}`; `approval_required` adds `approval_id`,
 `mode` (`confirm`|`approval`) and `confirm_phrase` (critical only); a `risk_blocked` with
-`pending_approval_id` means the session is held by that earlier approval. Sending `^U`/`^C` from the
-holding client withdraws a held line (approval denied, `decided_by: withdrawn:<client>`) and clears it.
+`pending_approval_id` means the session is held by that earlier approval. Both also carry `line_erase`
+(how to erase the device input line: `del` | `bs` | `ctrl-u` | `del+ctrl-u` | `bs+ctrl-u`, from the target
+vendor profile's `line_erase`, default `del+ctrl-u`) and `line_length` (characters the device line may
+hold); held approvals store both in `context`. A frame from the holding client that contains `^U`/`^C` or
+consists only of erase bytes (BS/DEL/^U/^W/^C) withdraws a held line (approval denied, `decided_by:
+withdrawn:<client>`); the web Cancel sends the `line_erase` bytes (one DEL/BS per character, then ^U where
+the mode says so) and then `POST /approvals/{id}/deny` with comment `cancelled by user`. An erase is not
+trusted until RX echo confirms it: until the device's line (RX display model) no longer shows the old text,
+the next Enter is also checked against old text + text typed since. Every Enter is additionally checked
+against the device's echoed current line with the prompt stripped (`#`, `>`, `$`, `%`, `]`, `:` markers,
+e.g. `FGT-LAB-A login: execute factoryreset`), even when nothing was typed in this broker process (restart);
+the most severe verdict wins. On a clean-suspend restore the broker replays the last 4 KiB of the ring's RX
+to the risk filter. The app's broker-approval mirror settles mirrors whose broker approval is no longer
+pending (withdrawn → denied with comment `cancelled by user`; expired → denied; approved → approved;
+vanished → denied by `system:broker`).
 Risk events (category `risk`): `risk.blocked`, `risk.approval_requested`, `risk.preauthorized` with
 `session_id`, `adapter_id`, `device_id`, `source` and `data {rule_id, rule_name, scope, client_id, command
 (redacted), approval_id?, mode?, vendor?, vendor_unknown?}`; plus the approval store's `approval.*` events.

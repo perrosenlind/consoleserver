@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/perrosenlind/consoleserver/internal/app/risk"
 )
 
 // checkRiskDefs validates risk rule definitions (duplicate ids, action,
@@ -59,6 +61,9 @@ func compileProfile(p *Profile) error {
 	ve := &ValidationError{File: p.ID}
 	bad := func(format string, a ...any) { ve.Errors = append(ve.Errors, fmt.Sprintf(format, a...)) }
 
+	if p.LineErase != "" && !risk.ValidLineErase(p.LineErase) {
+		bad("line_erase: unknown mode %q", p.LineErase)
+	}
 	plat := map[string]bool{}
 	for _, pl := range p.Platforms {
 		if plat[pl.ID] {

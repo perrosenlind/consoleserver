@@ -52,6 +52,11 @@ type Profile struct {
 	Aliases     []string        `yaml:"aliases,omitempty" json:"aliases,omitempty"`
 	Platforms   []Platform      `yaml:"platforms" json:"platforms"`
 	Fingerprint FingerprintSpec `yaml:"fingerprint" json:"fingerprint"`
+	// LineErase is how to erase the text on the device's input line (risk
+	// Cancel / Clear line): del, bs, ctrl-u, del+ctrl-u or bs+ctrl-u
+	// (risk.Erase*). Empty = risk.DefaultLineErase (del+ctrl-u), which also
+	// works on prompts that ignore ^U.
+	LineErase string `yaml:"line_erase,omitempty" json:"line_erase,omitempty"`
 
 	CLI       CLILibrary    `yaml:"-" json:"-"`
 	Risk      RiskSpec      `yaml:"-" json:"-"`

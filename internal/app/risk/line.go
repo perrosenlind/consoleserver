@@ -279,17 +279,50 @@ func (d *displayLine) text() string {
 	return string(bytes.TrimRight(d.buf, " "))
 }
 
-// promptSplit returns the text after the first CLI prompt marker
-// ("# ", "> ", "$ ", "% ", "] "), or "" when there is none.
-func promptSplit(s string) string {
-	best := -1
-	for _, m := range []string{"# ", "> ", "$ ", "% ", "] "} {
-		if i := strings.Index(s, m); i >= 0 && (best < 0 || i < best) {
-			best = i
+// promptMarks end a CLI prompt: "FGT # ", "R1#", "user@host> ", "$ ",
+// "[edit] % ", "[admin@MikroTik] > ", "FGT-LAB-A login: ", "Username: ".
+const promptMarks = "#>$%]:"
+
+// lineCandidates returns the texts a display line may hold as a command:
+// the whole (trimmed) line plus the text after the first and the last
+// occurrence of every prompt marker. Splitting only adds candidates, so a
+// marker inside the command itself can never hide a match. nil for a blank
+// line.
+func lineCandidates(disp string) []string {
+	disp = strings.TrimSpace(disp)
+	if disp == "" {
+		return nil
+	}
+	out := []string{disp}
+	add := func(i int) {
+		if t := strings.TrimSpace(disp[i+1:]); t != "" {
+			for _, o := range out {
+				if o == t {
+					return
+				}
+			}
+			out = append(out, t)
 		}
 	}
-	if best < 0 {
-		return ""
+	for _, m := range []byte(promptMarks) {
+		if i := strings.IndexByte(disp, m); i >= 0 {
+			add(i)
+			if j := strings.LastIndexByte(disp, m); j != i {
+				add(j)
+			}
+		}
 	}
-	return s[best+2:]
+	return out
+}
+
+// longestTail is the longest candidate after a prompt marker (the likely
+// typed text), or "" when the line shows no prompt.
+func longestTail(cands []string) string {
+	best := ""
+	for _, c := range cands[min(1, len(cands)):] {
+		if len(c) > len(best) {
+			best = c
+		}
+	}
+	return best
 }

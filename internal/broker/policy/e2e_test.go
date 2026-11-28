@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ type e2e struct {
 	aid string
 	sid string
 	ev  *chanEvents
+	rx  atomic.Int64 // RX bytes the policy observed
 }
 
 type chanEvents struct{ c chan contracts.Event }
@@ -61,7 +63,7 @@ func newE2E(t *testing.T, rows ...riskRow) *e2e {
 	if _, err := x.p.Reload(ctxb); err != nil {
 		t.Fatal(err)
 	}
-	x.m = session.New(session.Config{Backend: x.fb, Filters: []session.TXFilter{x.p}, OnRX: x.p.ObserveRX, OnClosed: x.p.Forget, Logger: quiet()})
+	x.m = session.New(session.Config{Backend: x.fb, Filters: []session.TXFilter{x.p}, OnRX: func(id string, d []byte) { x.p.ObserveRX(id, d); x.rx.Add(int64(len(d))) }, OnClosed: x.p.Forget, Logger: quiet()})
 	t.Cleanup(func() { _ = x.m.Shutdown(context.Background()) })
 	s, err := x.m.EnsureSerial(ctxb, a.ID)
 	if err != nil {
@@ -149,6 +151,12 @@ func TestE2EUnknownVendorWebBlock(t *testing.T) {
 	if err := x.send("\x15"); err != nil {
 		t.Fatalf("clear line: %v", err)
 	}
+	// Until the device's echo confirms the erase, the old text may still be
+	// on its line (^U is ignored by some prompts): still refused.
+	if err := x.send("\r"); code(err) != contracts.ErrRiskBlocked {
+		t.Fatalf("Enter before echo: %v", err)
+	}
+	x.echo(t, "\r\x1b[KFGT # ")
 	if err := x.typeKeys(t, "get system status\r"); err != nil {
 		t.Fatalf("after ^U: %v", err)
 	}
@@ -194,8 +202,37 @@ func TestE2EUnknownVendorWebConfirm(t *testing.T) {
 	if a, _ := x.p.Approvals().Get(ctxb, id2); a.State != contracts.ApprovalDenied || !strings.HasPrefix(a.DecidedBy, "withdrawn:") {
 		t.Fatalf("approval %+v", a)
 	}
-	if err := x.send("\r"); err != nil {
-		t.Fatalf("Enter after cancel: %v", err)
+	// No echo confirms the erase: the next Enter asks again, nothing is sent.
+	if err := x.send("\r"); code(err) != contracts.ErrApprovalRequired {
+		t.Fatalf("Enter after unconfirmed cancel: %v", err)
 	}
-	x.wantTX(t, "execute factoryreset full\rexecute factoryreset\x15\r")
+	if err := x.send("\x15"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	x.echo(t, "\r\x1b[KFGT # ")
+	if err := x.send("\r"); err != nil {
+		t.Fatalf("Enter after echoed cancel: %v", err)
+	}
+	x.wantTX(t, "execute factoryreset full\rexecute factoryreset\x15\x15\r")
+}
+
+// echo injects device output and waits until the policy has observed it.
+func (x *e2e) echo(t *testing.T, s string) {
+	t.Helper()
+	want := x.rx.Load() + int64(len(s))
+	if err := x.fb.InjectRX(x.aid, []byte(s)); err != nil {
+		t.Fatal(err)
+	}
+	x.waitRX(t, want)
+}
+
+func (x *e2e) waitRX(t *testing.T, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for x.rx.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("RX observed %d, want %d", x.rx.Load(), want)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }

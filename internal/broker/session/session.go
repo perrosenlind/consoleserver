@@ -114,7 +114,39 @@ func (m *Manager) newSession(req contracts.OpenSessionRequest, ep backend.Endpoi
 		logReason: contracts.LogReasonOff,
 	}
 	s.lock = lock.New(lock.Options{DefaultTTL: m.cfg.LockTTL, Now: m.cfg.Now, OnEvent: s.onLockEvent})
+	if ro != nil && m.cfg.OnRX != nil {
+		replayRXTail(id, ro.seed, m.cfg.OnRX)
+	}
 	return s
+}
+
+// seedRXTail bounds how much of a restored ring is replayed to OnRX.
+const seedRXTail = 4096
+
+// replayRXTail feeds the last RX bytes of a restored ring to OnRX, so
+// observers that track the device's current line (the risk filter's echo
+// model) know what the device showed before the restart.
+func replayRXTail(id string, seed []contracts.Frame, fn func(string, []byte)) {
+	n, i := 0, len(seed)
+	for i > 0 && n < seedRXTail {
+		i--
+		if seed[i].Dir == contracts.DirRX {
+			n += len(seed[i].Data)
+		}
+	}
+	for _, f := range seed[i:] {
+		if f.Dir != contracts.DirRX || len(f.Data) == 0 {
+			continue
+		}
+		d := f.Data
+		if n > seedRXTail { // first frame partly beyond the bound
+			cut := min(n-seedRXTail, len(d))
+			d, n = d[cut:], n-cut
+		}
+		if len(d) > 0 {
+			fn(id, d)
+		}
+	}
 }
 
 // ID returns the session id.

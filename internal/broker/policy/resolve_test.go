@@ -256,10 +256,12 @@ func TestVendorRowOverridesReplaceDefaults(t *testing.T) {
 		t.Fatalf("override not applied: %+v", d)
 	}
 	_, _ = f.p.Check(ctxb, f.info(), contracts.TXRequest{Data: []byte("\x15"), Principal: web})
+	f.p.ObserveRX("s1", []byte("\r\x1b[KFGT-LAB-A # ")) // the device echoes the erase
 	if d := typeLine(t, f.p, f.info(), "execute reboot\r"); d.RuleID != "global.reboot" {
 		t.Fatalf("disabled vendor rule still applies: %+v", d)
 	}
 	_, _ = f.p.Check(ctxb, f.info(), contracts.TXRequest{Data: []byte("\x15"), Principal: web}) // withdraw
+	f.p.ObserveRX("s1", []byte("\r\x1b[KFGT-LAB-A # "))
 	if d := typeLine(t, f.p, f.info(), "config.apply\r"); d.Action != session.Allow {
 		t.Fatalf("action rule applied to TX: %+v", d)
 	}

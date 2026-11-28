@@ -2,6 +2,8 @@ id: cisco
 name: Cisco
 description: 'Cisco IOS, IOS-XE, NX-OS and ASA devices'
 aliases: [ios, nexus, catalyst, asa]
+# IOS / NX-OS / ASA honour ^U (kill line)
+line_erase: ctrl-u
 platforms:
   - {id: ios, name: IOS, description: 'Classic Cisco IOS (Catalyst / ISR)'}
   - {id: iosxe, name: IOS-XE, description: 'Cisco IOS XE (Catalyst 9000, ISR 4000, ASR 1000)'}

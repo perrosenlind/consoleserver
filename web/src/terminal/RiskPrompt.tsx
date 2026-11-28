@@ -54,7 +54,7 @@ export function RiskBanner({ ctl, b, paneTitle, standalone }: { ctl: TermControl
       <span key={b.at} class="risk-pulse" aria-hidden="true" />
       <div class="risk-text">
         <div>
-          <b>⛔ Blocked by risk rule ‘{b.ruleName}’.</b> Nothing was sent. Press Ctrl+C or Ctrl+U to clear the line.
+          <b>⛔ Blocked by risk rule ‘{b.ruleName}’.</b> Nothing was sent. The text is still on the device's input line — use Clear line (or Backspace) to erase it.
           {b.count > 1 && (
             <span class="badge badge-err risk-count" title="Times blocked">
               ×{b.count}

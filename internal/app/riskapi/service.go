@@ -1223,6 +1223,18 @@ type publishingStore struct {
 	pub func(contracts.Approval)
 }
 
+// Decide forwards to the wrapped store's Decide (comment support), else
+// Approve / Deny.
+func (p *publishingStore) Decide(ctx context.Context, id string, st contracts.ApprovalState, by, comment string) (contracts.Approval, error) {
+	if dc, ok := p.Store.(decider); ok {
+		return dc.Decide(ctx, id, st, by, comment)
+	}
+	if st == contracts.ApprovalApproved {
+		return p.Store.Approve(ctx, id, by)
+	}
+	return p.Store.Deny(ctx, id, by)
+}
+
 func (p *publishingStore) Create(ctx context.Context, a contracts.Approval) (contracts.Approval, error) {
 	a, err := p.Store.Create(ctx, a)
 	if err == nil {

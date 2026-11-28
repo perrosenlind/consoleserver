@@ -116,18 +116,47 @@ func TestDisplayLine(t *testing.T) {
 	}
 }
 
-func TestPromptSplit(t *testing.T) {
-	tests := map[string]string{
-		"FGT-LAB-A # execute reboot": "execute reboot",
-		"R1> enable":                 "enable",
-		"user@host:~$ rm -rf x":      "rm -rf x",
-		"[edit] root% x":             "root% x",
-		"no prompt":                  "",
-		"a # b > c":                  "b > c",
-	}
-	for in, want := range tests {
-		if got := promptSplit(in); got != want {
-			t.Errorf("promptSplit(%q) = %q want %q", in, got, want)
+func TestLineCandidates(t *testing.T) {
+	has := func(c []string, w string) bool {
+		for _, x := range c {
+			if x == w {
+				return true
+			}
 		}
+		return false
+	}
+	tests := []struct {
+		in   string
+		want []string // must be among the candidates
+		tail string
+	}{
+		{"FGT-LAB-A # execute reboot", []string{"FGT-LAB-A # execute reboot", "execute reboot"}, "execute reboot"},
+		{"R1#reload", []string{"reload"}, "reload"},
+		{"R1> enable", []string{"enable"}, "enable"},
+		{"user@host:~$ rm -rf x", []string{"rm -rf x", "~$ rm -rf x"}, "~$ rm -rf x"},
+		{"[edit] root% x", []string{"root% x", "x"}, "root% x"},
+		{"FGT-LAB-A login: execute factoryreset", []string{"execute factoryreset"}, "execute factoryreset"},
+		{"[admin@MikroTik] > /system reset-configuration", []string{"/system reset-configuration"}, "> /system reset-configuration"},
+		{"a # b > c", []string{"b > c", "c"}, "b > c"},
+		{"no prompt", []string{"no prompt"}, ""},
+		{"FGT-LAB-A login: ", []string{"FGT-LAB-A login:"}, ""},
+	}
+	for _, tc := range tests {
+		c := lineCandidates(tc.in)
+		for _, w := range tc.want {
+			if !has(c, w) {
+				t.Errorf("lineCandidates(%q) = %q, missing %q", tc.in, c, w)
+			}
+		}
+		if got := longestTail(c); got != tc.tail {
+			t.Errorf("longestTail(%q) = %q want %q", tc.in, got, tc.tail)
+		}
+	}
+	if lineCandidates("   ") != nil || longestTail(nil) != "" {
+		t.Fatal("blank")
+	}
+	// no duplicates
+	if c := lineCandidates("a # b"); len(c) != 2 {
+		t.Fatalf("dupes %q", c)
 	}
 }

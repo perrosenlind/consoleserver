@@ -177,6 +177,27 @@ func TestMemStoreBackedService(t *testing.T) {
 	}
 }
 
+func TestPublishingStoreDecide(t *testing.T) {
+	ctx := context.Background()
+	ms := risk.NewMemStore(risk.MemConfig{})
+	p := &publishingStore{Store: ms, pub: func(contracts.Approval) {}}
+	a, _ := p.Create(ctx, contracts.Approval{RuleID: "r"})
+	if d, err := p.Decide(ctx, a.ID, contracts.ApprovalApproved, "u", "c"); err != nil || d.State != contracts.ApprovalApproved {
+		t.Fatalf("%+v %v", d, err)
+	}
+	b, _ := p.Create(ctx, contracts.Approval{RuleID: "r"})
+	if d, err := p.Decide(ctx, b.ID, contracts.ApprovalDenied, "u", "c"); err != nil || d.State != contracts.ApprovalDenied {
+		t.Fatalf("%+v %v", d, err)
+	}
+	// A commenting store gets the comment.
+	e := newEnv(t)
+	dp := &publishingStore{Store: e.s.store, pub: func(contracts.Approval) {}}
+	c, _ := dp.Create(ctx, contracts.Approval{RuleID: "r", ExpiresAt: time.Now().Add(time.Minute)})
+	if d, err := dp.Decide(ctx, c.ID, contracts.ApprovalDenied, "u", "cancelled by user"); err != nil || d.Context[ctxComment] != "cancelled by user" {
+		t.Fatalf("%+v %v", d, err)
+	}
+}
+
 func TestServiceRunDBStore(t *testing.T) {
 	e := newEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)

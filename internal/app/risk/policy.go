@@ -398,6 +398,12 @@ type Decision struct {
 	Vendor     string `json:"vendor,omitempty"`
 	DeviceID   string `json:"device_id,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
+	// LineErase and LineLength tell an interactive client how to erase the
+	// refused line from the device's input line (TXFilter only): the
+	// target's erase mode (EraseDel ...) and the longest text the device
+	// line may hold, in characters.
+	LineErase  string `json:"line_erase,omitempty"`
+	LineLength int    `json:"line_length,omitempty"`
 	// Audited: TXFilter emitted a risk event for this decision.
 	Audited bool `json:"-"`
 }
@@ -427,6 +433,10 @@ func (d Decision) details() map[string]any {
 	}
 	if d.VendorUnknown {
 		m["vendor_unknown"] = true
+	}
+	add("line_erase", d.LineErase)
+	if d.LineLength > 0 {
+		m["line_length"] = d.LineLength
 	}
 	return m
 }

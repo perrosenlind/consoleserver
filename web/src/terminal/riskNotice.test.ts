@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Approval } from '../features/policy/api';
-import { approvalMatches, decidedNote, EMPTY_RISK, phraseOk, promptFromApproval, RateLimiter, reduceRiskError, riskInfo, riskRuleHref, scopeText, type RiskState } from './riskNotice';
+import { approvalMatches, CANCEL_COMMENT, decidedNote, EMPTY_RISK, eraseBytes, eraseFor, FALLBACK_ERASE_LEN, MAX_ERASE_LEN, phraseOk, promptFromApproval, RateLimiter, reduceRiskError, riskInfo, riskRuleHref, scopeText, type RiskState } from './riskNotice';
 
 const BLOCK = { rule_id: 'fortinet.factoryreset', rule_name: 'Factory reset', scope: 'vendor:fortinet', consequence: 'Wipes the configuration.', command: 'execute factoryreset full', vendor: 'fortinet', device_id: 'd1', device_name: 'FGT-LAB-A' };
 
@@ -163,5 +163,41 @@ describe('approvalMatches', () => {
     expect(approvalMatches(a, 'apr-b1')).toBe(true);
     expect(approvalMatches(a, 'other')).toBe(false);
     expect(approvalMatches({ id: 'x', context: { broker_approval_id: '' } } as unknown as Approval, '')).toBe(false);
+  });
+});
+
+describe('line erase', () => {
+  const b = (u: Uint8Array) => [...u];
+  it('builds the erase bytes per mode, default DEL per char then ^U', () => {
+    expect(b(eraseBytes('del', 3))).toEqual([0x7f, 0x7f, 0x7f]);
+    expect(b(eraseBytes('bs', 2))).toEqual([0x08, 0x08]);
+    expect(b(eraseBytes('ctrl-u', 9))).toEqual([0x15]);
+    expect(b(eraseBytes('del+ctrl-u', 2))).toEqual([0x7f, 0x7f, 0x15]);
+    expect(b(eraseBytes('bs+ctrl-u', 1))).toEqual([0x08, 0x15]);
+    expect(b(eraseBytes(undefined, 1))).toEqual([0x7f, 0x15]);
+    expect(b(eraseBytes('bogus', 1))).toEqual([0x7f, 0x15]);
+    expect(b(eraseBytes('del', -3))).toEqual([]);
+    expect(b(eraseBytes('del', Number.NaN))).toEqual([]);
+    expect(eraseBytes('del', 1e9).length).toBe(MAX_ERASE_LEN);
+  });
+
+  it('eraseFor uses the server length, else the command length, else a generous default', () => {
+    expect(b(eraseFor({ lineErase: 'del', lineLength: 20, command: 'x' }))).toEqual(Array<number>(20).fill(0x7f));
+    expect(eraseFor({ command: 'exécute' }).length).toBe(7 + 1); // characters, not bytes
+    expect(eraseFor(null).length).toBe(FALLBACK_ERASE_LEN + 1);
+    expect(eraseFor({ lineLength: 0 }).length).toBe(FALLBACK_ERASE_LEN + 1);
+    expect(b(eraseFor({ lineErase: 'ctrl-u' }))).toEqual([0x15]);
+    expect(CANCEL_COMMENT).toBe('cancelled by user');
+  });
+
+  it('riskInfo and promptFromApproval carry line_erase / line_length', () => {
+    const i = riskInfo({ ...BLOCK, line_erase: 'del', line_length: 20 });
+    expect(i.lineErase).toBe('del');
+    expect(i.lineLength).toBe(20);
+    expect(riskInfo({ line_length: '20' }).lineLength).toBeUndefined();
+    expect(riskInfo({ line_length: 0 }).lineLength).toBeUndefined();
+    const p = promptFromApproval(ap({ id: 'a1', context: { mode: 'confirm', line_erase: 'del', line_length: 12 } }));
+    expect(p.lineErase).toBe('del');
+    expect(p.lineLength).toBe(12);
   });
 });
