@@ -16,10 +16,11 @@ import {
 } from '../layout/model';
 import { broadcastOn, broadcastSelection, selectPanes } from '../state/broadcast';
 import { restorablePopouts, restorePopouts, dismissRestorable } from '../state/popouts';
-import { sessionsById } from '../state/data';
+import { adaptersById, devicesById, sessionsById } from '../state/data';
 import { updateWorkspace, workspace } from '../state/workspace';
 import { openDialog, promptDialog } from '../ui/dialogs';
 import { Icon } from '../ui/Icon';
+import { tabLabel } from './identity';
 import { reconcileControllers } from './registry';
 import { TerminalPane } from './TerminalPane';
 
@@ -64,6 +65,7 @@ function TabBar() {
     <div class="tabbar" role="tablist">
       {ws.tabs.map((t, i) => {
         const n = panes(t.root).filter((p) => p.sessionId).length;
+        const tab = tabLabel(t.title, panes(t.root).filter((p) => p.sessionId), sessionsById.value, adaptersById.value, devicesById.value);
         return (
           <div
             role="tab"
@@ -93,7 +95,9 @@ function TabBar() {
             }}
             title="Double-click to rename · middle-click to close · drag to reorder"
           >
-            <span class="tab-title">{t.title}</span>
+            <span class="tab-title" title={tab.tooltip ? `${tab.tooltip}\n\nDouble-click to rename` : undefined}>
+              {tab.text}
+            </span>
             {n > 0 && <span class="tab-count">{n}</span>}
             <button
               class="tab-close"

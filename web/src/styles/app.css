@@ -1000,7 +1000,14 @@ button:focus-visible {
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
-  min-width: 30px;
+  /* identity wins over the toolbar: never shrink below the adapter name */
+  flex: 0 0 auto;
+  min-width: 11ch;
+  max-width: 55%;
+}
+.pane-device {
+  font-weight: 400;
+  color: var(--fg-2);
 }
 .pane-sub {
   color: var(--fg-3);
@@ -1010,6 +1017,8 @@ button:focus-visible {
   display: flex;
   align-items: center;
   gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 .grip {
   color: var(--fg-3);

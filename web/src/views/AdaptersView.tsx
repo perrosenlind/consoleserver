@@ -4,6 +4,7 @@ import { api } from '../state/services';
 import { attempt, toast } from '../state/toasts';
 import { openAdapter } from '../state/workspace';
 import { ADAPTER_DND } from '../terminal/TerminalPane';
+import { detectBaudFlow, saveAdapterSettings } from '../terminal/adapterSettings';
 import { SerialSettingsForm, type SerialSettingsResult } from '../terminal/SerialSettingsDialog';
 import { confirmDialog, openDialog, promptDialog } from '../ui/dialogs';
 import { Icon } from '../ui/Icon';
@@ -63,11 +64,7 @@ export async function editDefaults(a: Adapter): Promise<void> {
     null,
   );
   if (!r) return;
-  const saved = await patch(a, { settings: r.settings }, 'Serial defaults');
-  if (saved) {
-    const open = sessions.value.some((s) => s.kind === 'serial' && s.target === a.id && s.state !== 'closed');
-    toast(`Saved ${formatSerial(r.settings)} for ${a.name}${open ? ' — the open session keeps its current settings until changed from the terminal' : ''}`, 'success');
-  }
+  await saveAdapterSettings(a, r.settings);
 }
 
 export async function identify(a: Adapter): Promise<void> {
@@ -77,6 +74,8 @@ export async function identify(a: Adapter): Promise<void> {
 
 function AdapterRow({ a }: { a: Adapter }) {
   const dev = a.device_id ? devicesById.value.get(a.device_id) : undefined;
+  const live = sessions.value.find((x) => x.kind === 'serial' && x.target === a.id && x.state !== 'closed')?.settings;
+  const liveDiffers = !!live && formatSerial(live) !== formatSerial(a.settings);
   const unstable = a.reconnect_count > UNSTABLE_RECONNECTS;
   const present = a.state === 'present';
   return (
@@ -117,6 +116,11 @@ function AdapterRow({ a }: { a: Adapter }) {
         <button class="link mono" onClick={() => editDefaults(a)} title="Edit serial defaults">
           {formatSerial(a.settings)}
         </button>
+        {liveDiffers && (
+          <div class="small muted" title="The open session runs at a different speed than the saved default">
+            live: <span class="mono">{formatSerial(live!)}</span>
+          </div>
+        )}
       </td>
       <td>
         <label class="switch" title="Background continuous logging (off by default)">
@@ -134,6 +138,9 @@ function AdapterRow({ a }: { a: Adapter }) {
         {present ? 'now' : relativeTime(a.last_seen)}
       </td>
       <td class="actions">
+        <button class="btn btn-xs" aria-label={`Detect baud ${a.name}`} title="Auto-detect baud (passive; needs an open session)" disabled={!present} onClick={() => detectBaudFlow(a)}>
+          Detect baud
+        </button>
         <button class="icon-btn" title="Identify (blink port where supported)" disabled={!present} onClick={() => identify(a)}>
           <Icon name="identify" />
         </button>

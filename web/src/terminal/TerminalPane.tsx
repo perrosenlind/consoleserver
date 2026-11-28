@@ -17,6 +17,10 @@ import { ExportForm, type ExportChoice } from './ExportDialog';
 import { currentPlan, disposeController, ensureController, routeInput, tsFormatter } from './registry';
 import type { PanePlus } from './plus';
 import { textToBytes } from '../util/base64';
+import { useWidth } from '../ui/useWidth';
+import { detectBaudFlow } from './adapterSettings';
+import { hiddenControls, type HeaderControl } from './headerLayout';
+import { identityOf } from './identity';
 
 /** terminal-plus glue (highlighter, CLI assist/library, replay, log search, export), loaded on first pane. */
 type PlusModule = typeof import('./plus');
@@ -181,8 +185,10 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [more, setMore] = useState(false);
   const moreBtn = useRef<HTMLButtonElement>(null);
+  const head = useRef<HTMLDivElement>(null);
   const [plus, setPlus] = useState<{ m: PlusModule; p: PanePlus } | null>(null);
   const dnd = usePaneDnD(paneId, standalone);
+  const headW = useWidth(head, !!ctl);
 
   // terminal-plus: lazily attach highlighter + command assist to this pane.
   useEffect(() => {
@@ -321,6 +327,15 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
     else void el.requestFullscreen?.().catch(() => toast('Fullscreen not available', 'warning'));
   };
 
+  const vendorInfo = plus?.p.vendor.value;
+  const ident = identityOf(s, adaptersById.value, devicesById.value, vendorInfo);
+  const serial = s?.kind === 'serial';
+  const present: HeaderControl[] = ['timestamps', 'search', 'export', 'bookmark', 'fullscreen'];
+  if (plus) present.push('cli');
+  if (!standalone) present.push('popout');
+  if (serial) present.push('lines', 'break', 'settings');
+  const hid = hiddenControls({ width: headW, titleChars: ident.text.length, present, standalone });
+  const shown = (c: HeaderControl) => !hid.has(c);
   const ownerLabel = act.txOwnerLabel(s);
   const tsOn = ctl.showTimestamps.value;
 
@@ -332,7 +347,7 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
       onMouseDown={focusMe}
       {...dnd.handlers}
     >
-      <div class="pane-header" draggable={!standalone} onDragStart={(e) => e.dataTransfer?.setData(PANE_DND, paneId)}>
+      <div ref={head} class="pane-header" draggable={!standalone} onDragStart={(e) => e.dataTransfer?.setData(PANE_DND, paneId)}>
         {!standalone && (
           <label class="bcast-check" title="Include in broadcast">
             <input type="checkbox" checked={selected} onChange={(e) => setSelected(paneId, e.currentTarget.checked)} aria-label="Include in broadcast" />
@@ -344,10 +359,10 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
           </span>
         )}
         <span class={`dot ${st.cls}`} title={st.text} />
-        <span class="pane-title" title={`${label.title}${label.adapter ? ` · adapter ${label.adapter}` : ''}`}>
-          {label.title}
+        <span class="pane-title" title={ident.tooltip}>
+          <span class="mono">{ident.primary}</span>
+          {ident.secondary && <span class="pane-device"> · {ident.secondary}</span>}
         </span>
-        {label.adapter && label.adapter !== label.title && <span class="pane-sub mono">{label.adapter}</span>}
         {(s?.settings || adapter) && (
           <span class="pane-sub mono" title={s?.settings ? 'Live port settings' : 'Adapter default (live settings unknown)'}>
             {formatSerial(s?.settings ?? adapter!.settings)}
@@ -382,15 +397,19 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
           {ownerLabel && <span class={`owner ${ownerLabel === 'you' ? 'mine' : ''}`}>{ownerLabel}</span>}
           {!writable && s && <span class="badge badge-ro">RO</span>}
           <LockButton s={s} ctl={ctl} lock={lock} />
-          {s?.kind === 'serial' && (
+          {serial && shown('settings') && (
+            <button class="icon-btn" title="Serial settings (requires config lock)" onClick={openSettings}>
+              <Icon name="gear" />
+            </button>
+          )}
+          {serial && shown('break') && (
+            <button class="icon-btn danger" title="Send BREAK…" onClick={() => s && act.sendBreak(s, ctl)}>
+              <Icon name="bolt" />
+              <span class="lbl">BRK</span>
+            </button>
+          )}
+          {serial && shown('lines') && (
             <>
-              <button class="icon-btn" title="Serial settings (requires config lock)" onClick={openSettings}>
-                <Icon name="gear" />
-              </button>
-              <button class="icon-btn danger" title="Send BREAK…" onClick={() => s && act.sendBreak(s, ctl)}>
-                <Icon name="bolt" />
-                <span class="lbl">BRK</span>
-              </button>
               <button
                 class={`toggle ${lines?.dtr ? 'on' : ''}`}
                 title={lock === 'mine' ? 'Toggle DTR' : 'DTR (requires config lock)'}
@@ -412,16 +431,22 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
           <button class={`toggle rec ${s?.logging ? 'on' : ''}`} title={s?.logging ? 'Stop logging' : 'Start logging'} disabled={!s} onClick={() => s && act.setLogging(s, !s.logging, ctl)}>
             <Icon name="rec" size={10} /> LOG
           </button>
-          <button class="icon-btn" title="Bookmark…" disabled={!s} onClick={() => s && act.addBookmark(s, ctl)}>
-            <Icon name="star" />
-          </button>
-          <button class={`icon-btn ${searchOpen ? 'on' : ''}`} title="Search" onClick={() => setSearchOpen(!searchOpen)}>
-            <Icon name="search" />
-          </button>
-          <button class={`icon-btn ${tsOn ? 'on' : ''}`} title="Timestamps" onClick={() => ctl.setTimestampDisplay(!tsOn, tsFormatter())}>
-            <Icon name="clock" />
-          </button>
-          {plus && (
+          {shown('bookmark') && (
+            <button class="icon-btn" title="Bookmark…" disabled={!s} onClick={() => s && act.addBookmark(s, ctl)}>
+              <Icon name="star" />
+            </button>
+          )}
+          {shown('search') && (
+            <button class={`icon-btn ${searchOpen ? 'on' : ''}`} title="Search" onClick={() => setSearchOpen(!searchOpen)}>
+              <Icon name="search" />
+            </button>
+          )}
+          {shown('timestamps') && (
+            <button class={`icon-btn ${tsOn ? 'on' : ''}`} title="Timestamps" onClick={() => ctl.setTimestampDisplay(!tsOn, tsFormatter())}>
+              <Icon name="clock" />
+            </button>
+          )}
+          {plus && shown('cli') && (
             <button
               class="icon-btn"
               title="CLI library (vendor commands)"
@@ -431,13 +456,17 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
               <Icon name="list" />
             </button>
           )}
-          <button class="icon-btn" title="Export / download log" disabled={!s} onClick={doExport}>
-            <Icon name="download" />
-          </button>
-          <button class="icon-btn" title="Fullscreen" onClick={fullscreen}>
-            <Icon name="expand" />
-          </button>
-          {!standalone && (
+          {shown('export') && (
+            <button class="icon-btn" title="Export / download log" disabled={!s} onClick={doExport}>
+              <Icon name="download" />
+            </button>
+          )}
+          {shown('fullscreen') && (
+            <button class="icon-btn" title="Fullscreen" onClick={fullscreen}>
+              <Icon name="expand" />
+            </button>
+          )}
+          {!standalone && shown('popout') && (
             <button
               class="icon-btn"
               title="Pop out into a new window"
@@ -461,6 +490,43 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
                     <hr />
                   </>
                 )}
+                {hid.size > 0 && (
+                  <>
+                    {hid.has('settings') && <button onClick={openSettings}>Serial settings…</button>}
+                    {hid.has('break') && <button onClick={() => s && act.sendBreak(s, ctl)}>Send BREAK…</button>}
+                    {hid.has('lines') && (
+                      <>
+                        <button disabled={lock !== 'mine'} onClick={() => s && act.setLines(s, { dtr: !(lines?.dtr ?? true), rts: lines?.rts ?? true }, ctl)}>
+                          {lines?.dtr ? '✓ ' : ''}DTR{lock !== 'mine' ? ' (needs lock)' : ''}
+                        </button>
+                        <button disabled={lock !== 'mine'} onClick={() => s && act.setLines(s, { dtr: lines?.dtr ?? true, rts: !(lines?.rts ?? true) }, ctl)}>
+                          {lines?.rts ? '✓ ' : ''}RTS{lock !== 'mine' ? ' (needs lock)' : ''}
+                        </button>
+                      </>
+                    )}
+                    {hid.has('bookmark') && <button disabled={!s} onClick={() => s && act.addBookmark(s, ctl)}>Bookmark…</button>}
+                    {hid.has('search') && <button onClick={() => setSearchOpen(true)}>Search</button>}
+                    {hid.has('timestamps') && <button onClick={() => ctl.setTimestampDisplay(!tsOn, tsFormatter())}>{tsOn ? '✓ ' : ''}Timestamps</button>}
+                    {hid.has('cli') && plus && (
+                      <button disabled={!s || !writable} onClick={() => plus.m.openCliLibrary(plus.p, { send: (t) => routeInput(paneId, textToBytes(t)), disabled: !writable })}>
+                        CLI library…
+                      </button>
+                    )}
+                    {hid.has('export') && <button disabled={!s} onClick={doExport}>Export / download log…</button>}
+                    {hid.has('fullscreen') && <button onClick={fullscreen}>Fullscreen</button>}
+                    {hid.has('popout') && (
+                      <button
+                        onClick={() => {
+                          if (!openPopout(sessionId)) toast('Pop-out blocked by the browser — allow pop-ups for this site', 'warning');
+                        }}
+                      >
+                        Pop out into a new window
+                      </button>
+                    )}
+                    <hr />
+                  </>
+                )}
+                {adapter && serial && <button onClick={() => void detectBaudFlow(adapter)}>Auto-detect baud…</button>}
                 <button onClick={setScrollback}>Scrollback: {settings.value.scrollback.toLocaleString()} lines…</button>
                 {plus && s && (
                   <>

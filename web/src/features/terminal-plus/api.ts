@@ -65,6 +65,8 @@ export interface CliCompletion {
 export interface SessionVendor {
   vendor: string;
   platform?: string;
+  /** Fingerprinted device hostname, when known. */
+  hostname?: string;
   confidence?: number;
   source?: 'fingerprint' | 'manual' | (string & {});
 }

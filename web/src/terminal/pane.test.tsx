@@ -100,7 +100,7 @@ describe('live pane', () => {
     expect(screen.getByText('Disconnected')).toBeTruthy();
     hello();
     await tick();
-    expect(screen.getAllByText('FGT-LAB-A').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/FGT-LAB-A/).length).toBeGreaterThan(0);
     expect(screen.getByText('9600 8N1')).toBeTruthy();
     expect(screen.queryByText('Disconnected')).toBeNull();
     streams[0]!.h.onStatus!('reconnecting');

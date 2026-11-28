@@ -4,6 +4,9 @@ import { bytesToB64, textToB64 } from '../util/base64';
 import type {
   Adapter,
   AdapterPatch,
+  AdapterPatchResult,
+  BaudDetectRequest,
+  BaudDetectResult,
   Bookmark,
   WorkspaceRecord,
   CsdEvent,
@@ -234,7 +237,11 @@ export class ApiClient {
     return this.get<Adapter>(`/adapters/${enc(id)}`);
   }
   patchAdapter(id: string, patch: AdapterPatch) {
-    return this.patch<Adapter>(`/adapters/${enc(id)}`, patch);
+    return this.patch<AdapterPatchResult>(`/adapters/${enc(id)}`, patch);
+  }
+  /** Passive by default; allow_probe sends one CR per candidate rate. Can take tens of seconds. */
+  detectBaud(id: string, req: BaudDetectRequest = {}) {
+    return this.post<BaudDetectResult>(`/adapters/${enc(id)}/baud-detect`, req);
   }
   identifyAdapter(id: string, duration: GoDuration = '10s') {
     return this.post<void>(`/adapters/${enc(id)}/identify`, { duration });
