@@ -26,10 +26,12 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/agent/serialport"
 	"github.com/perrosenlind/consoleserver/internal/agent/system"
 	"github.com/perrosenlind/consoleserver/internal/app/brokerclient"
+	"github.com/perrosenlind/consoleserver/internal/broker/backend/agentclient"
 	"github.com/perrosenlind/consoleserver/internal/broker/brokerd"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 	"github.com/perrosenlind/consoleserver/internal/db"
 	"github.com/perrosenlind/consoleserver/internal/pki"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 const ftdiKey = "usb-serial:0403:6001:FT000001"
@@ -92,7 +94,7 @@ func (p *proc) stop(t *testing.T) {
 		if p.err != nil {
 			t.Fatal(p.err)
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("did not stop")
 	}
 }
@@ -107,14 +109,14 @@ func launch(t *testing.T, name string, run func(ctx context.Context, ready func(
 	case p.addr = <-ready:
 	case <-p.done:
 		t.Fatalf("%s: %v", name, p.err)
-	case <-time.After(20 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatalf("%s did not start", name)
 	}
 	t.Cleanup(func() {
 		cancel()
 		select {
 		case <-p.done:
-		case <-time.After(30 * time.Second):
+		case <-time.After(testutil.Timeout(t)):
 		}
 	})
 	return p
@@ -148,22 +150,27 @@ func (e *equipment) got() string {
 	return e.buf.String()
 }
 
+func agentRX(ctx context.Context, ag *agentclient.Client) uint64 {
+	ports, err := ag.ListPorts(ctx)
+	if err != nil {
+		return 0
+	}
+	var n uint64
+	for _, pi := range ports {
+		n += pi.RXBytes
+	}
+	return n
+}
+
 func eventuallyE(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if f() {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("timeout: %s", what)
+	testutil.Eventually(t, what, f)
 }
 
 func collectRX(t *testing.T, sub contracts.Subscription, want string) {
 	t.Helper()
 	var acc strings.Builder
-	timeout := time.After(15 * time.Second)
+	timeout := time.After(testutil.Timeout(t))
 	for !strings.Contains(acc.String(), want) {
 		select {
 		case f, ok := <-sub.Frames():
@@ -250,7 +257,8 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := func(addr string) *brokerclient.Client {
-		c, err := brokerclient.New("https://"+addr, appRot.ClientTLSConfig("broker"), brokerclient.Options{})
+		c, err := brokerclient.New("https://"+addr, appRot.ClientTLSConfig("broker"),
+			brokerclient.Options{RequestTimeout: testutil.Timeout(t), DialTimeout: testutil.Timeout(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -279,11 +287,12 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// RX from the equipment reaches an interactive web attachment.
+	// (An interactive WEB attach at from_seq 0 replays the ring tail, so
+	// output written right after the attach is not missed.)
 	sub, err := bc.Attach(ctx, sess.ID, web, 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
 	if _, err := m.Write([]byte("Router login: ")); err != nil {
 		t.Fatal(err)
 	}
@@ -332,8 +341,17 @@ func TestEndToEnd(t *testing.T) {
 
 	// Broker restart: output produced while it is down is not lost.
 	broker.stop(t)
+	brot, err := pki.NewRotator(pki.RotatorOptions{StateDir: state, Component: "broker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := agentclient.New("https://"+agent.addr, brot.ClientTLSConfig(pki.IdentityAgent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rxBefore := agentRX(ctx, ag)
 	_, _ = m.Write([]byte("while-broker-down"))
-	time.Sleep(300 * time.Millisecond) // let the agent ring take it
+	eventuallyE(t, "agent ring took the output", func() bool { return agentRX(ctx, ag) >= rxBefore+uint64(len("while-broker-down")) })
 	broker = startBroker()
 	bc = client(broker.addr)
 	var after contracts.Session
@@ -341,6 +359,15 @@ func TestEndToEnd(t *testing.T) {
 		after, err = bc.GetSession(ctx, sess.ID)
 		return err == nil && after.State != contracts.SessionClosed
 	})
+	// The cursor persisted at the clean stop carries the real agent's ring
+	// epoch (X-CSD-Ring-Epoch reached the broker's agent client).
+	var cur struct {
+		Epoch string `json:"epoch"`
+		Seq   uint64 `json:"seq"`
+	}
+	if err := d.Settings().Get(ctx, "broker.agent_cursor/"+ftdiKey, &cur); err != nil || cur.Epoch == "" || cur.Seq == 0 {
+		t.Fatalf("persisted cursor %+v %v", cur, err)
+	}
 	if !after.Logging {
 		t.Fatal("background logging must resume after restart")
 	}

@@ -501,7 +501,7 @@ additive.
 | `PUT /broker/v1/policy/redaction` `{version, rules, secret_prompts}` | Redaction snapshot push |
 | `PUT /broker/v1/sessions/{id}/tx-mode` | gains `readonly_allow_sources` |
 | `POST /broker/v1/sessions/{id}/tx-acquire` / `DELETE` | `acquire_tx` for runs (ADR-018) with restore semantics |
-| `GET/PUT /broker/v1/sol/listeners` | Serial-over-IP listener config (§11) |
+| `GET /broker/v1/sol/listeners`, `POST /broker/v1/sol/reload` | Serial-over-IP listener state; reconcile after the app changed the `broker.serial_over_ip` setting (02 §4). The config itself is written by the app, so there is no `PUT` |
 | `POST /broker/v1/sessions/{id}/baud-detect` | Baud detection job (§7) |
 
 ---

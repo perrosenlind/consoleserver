@@ -113,6 +113,8 @@ GET    /broker/v1/policy                           -> policy Summary
 GET    /broker/v1/approvals?state=&session_id=&source=&limit=                 -> Page<Approval>
 GET    /broker/v1/approvals/{approval_id}          -> Approval
 POST   /broker/v1/sessions/{id}/approvals/{approval_id}  {"decision":"approve|deny","decided_by"} -> Approval
+POST   /broker/v1/sol/reload                       -> SOLReload {listeners, started, stopped, unchanged, failed}
+GET    /broker/v1/sol/listeners                    -> {"listeners":[SOLListener]}
 GET    /broker/v1/health
 ```
 
@@ -143,6 +145,17 @@ identity key or adapter name). `Session.head_seq` is the newest ring seq; `Sessi
 owner directory (ADR-015: adapter id, `shell-local`, `<kind>-<profile-id>`,
 `adhoc-<kind>-<sha256(host:port)[:12]>`). After a broker restart, serial sessions that were open are
 restored **with the same id** and a continuing seq, resuming the agent stream from the persisted cursor.
+
+Serial-over-IP listeners come from the config file (`broker.serial_over_ip`) plus the DB setting
+`broker.serial_over_ip` (`[]{adapter, protocol raw|rfc2217, address host:port, max_clients, enabled,
+allow_any}`; a DB entry replaces a config entry with the same address). The app calls
+`POST /broker/v1/sol/reload` after `PUT /api/v1/adapters/{id}/serial-over-ip` (i.e. after writing that
+setting). The broker re-reads both sources and reconciles by address: listeners whose spec is unchanged
+keep running with their connected clients; removed ones are stopped (their clients disconnected);
+changed ones (adapter, protocol, max_clients, allow_any) are stopped and rebound; new ones are bound
+synchronously. Addresses that cannot be bound are reported in `failed` (and as `state: "failed"`,
+`error` in `listeners`) and retried on the next reload and by the broker's periodic reconcile.
+`SOLListener = {adapter, protocol, address, max_clients, state: listening|failed, error, clients}`.
 
 Policy (broker TX filter + log redaction) is loaded from the DB document tables `risk_rules` (body
 `contracts.RiskRule`; a row with a vendor default's id, e.g. `vendor.cisco.reload`, replaces it),

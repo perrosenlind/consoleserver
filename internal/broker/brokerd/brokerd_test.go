@@ -19,6 +19,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 	"github.com/perrosenlind/consoleserver/internal/db"
 	"github.com/perrosenlind/consoleserver/internal/pki"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 const key = "usb-serial:0403:6001:FT000001"
@@ -60,7 +61,7 @@ func (r *running) stop(t *testing.T) {
 		if r.err != nil {
 			t.Fatal(r.err)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("broker did not stop")
 	}
 }
@@ -77,13 +78,16 @@ func start(t *testing.T, s *Settings, hk Hooks) *running {
 	if hk.SyncWait == 0 {
 		hk.SyncWait = 100 * time.Millisecond
 	}
+	if hk.HealthTimeout == 0 {
+		hk.HealthTimeout = testutil.Timeout(t) / 4 // generous under -race ./... load
+	}
 	go func() { r.err = Run(ctx, s, r.log, hk); close(r.done) }()
 	select {
 	case r.addr = <-ready:
 	case <-r.done:
 		cancel()
 		t.Fatalf("run: %v\n%s", r.err, r.log)
-	case <-time.After(15 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		cancel()
 		t.Fatal("broker did not start")
 	}
@@ -91,7 +95,7 @@ func start(t *testing.T, s *Settings, hk Hooks) *running {
 		cancel()
 		select {
 		case <-r.done:
-		case <-time.After(20 * time.Second):
+		case <-time.After(testutil.Timeout(t)):
 		}
 	})
 	return r
@@ -99,14 +103,7 @@ func start(t *testing.T, s *Settings, hk Hooks) *running {
 
 func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if f() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("timeout: %s", what)
+	testutil.Eventually(t, what, f)
 }
 
 func TestParse(t *testing.T) {
@@ -286,10 +283,23 @@ func TestRunDevLifecycle(t *testing.T) {
 	var c net.Conn
 	eventually(t, "sol listening", func() bool { c, err = net.Dial("tcp", solAddr); return err == nil })
 	defer c.Close()
-	time.Sleep(100 * time.Millisecond)
+	// The SoIP client attaches asynchronously: wait for its attachment
+	// instead of sleeping (RX injected before it is attached is not sent).
+	eventually(t, "sol client attached", func() bool {
+		got, err := bc.GetSession(ctx, sess.ID)
+		if err != nil {
+			return false
+		}
+		for _, cl := range got.Clients {
+			if cl.Source == contracts.SourceTCP {
+				return true
+			}
+		}
+		return false
+	})
 	_ = fb.InjectRX(key, []byte("via-sol"))
 	buf := make([]byte, 64)
-	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(testutil.Timeout(t)))
 	n, err := c.Read(buf)
 	if err != nil || !strings.Contains(string(buf[:n]), "via-sol") {
 		t.Fatal(n, err)
@@ -384,11 +394,12 @@ func TestRunMTLS(t *testing.T) {
 	}
 	r := start(t, s, Hooks{})
 	appRot, _ := pki.NewRotator(pki.RotatorOptions{StateDir: state, Component: "app"})
-	bc, err := brokerclient.New("https://"+r.addr, appRot.ClientTLSConfig("broker"), brokerclient.Options{})
+	bc, err := brokerclient.New("https://"+r.addr, appRot.ClientTLSConfig("broker"),
+		brokerclient.Options{RequestTimeout: testutil.Timeout(t), DialTimeout: testutil.Timeout(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := testutil.Context(t)
 	sess, err := bc.OpenSession(ctx, contracts.OpenSessionRequest{Kind: contracts.KindSerial, Target: key,
 		Principal: contracts.Principal{Name: "t", Source: contracts.SourceREST}})
 	if err != nil {
@@ -400,7 +411,8 @@ func TestRunMTLS(t *testing.T) {
 	// The broker's own identity may only read health.
 	brot, _ := pki.NewRotator(pki.RotatorOptions{StateDir: state, Component: "broker"})
 	self := brot.HTTPClient("broker")
-	for path, want := range map[string]int{"/broker/v1/health": 200, "/broker/v1/sessions": 403} {
+	self.Timeout = testutil.Timeout(t)
+	for path, want := range map[string]int{"/broker/v1/health": 200, "/broker/v1/sessions": 403, "/broker/v1/sol/listeners": 403} {
 		resp, err := self.Get("https://" + r.addr + path)
 		if err != nil {
 			t.Fatal(err)
@@ -409,6 +421,16 @@ func TestRunMTLS(t *testing.T) {
 		if resp.StatusCode != want {
 			t.Errorf("%s: %d want %d", path, resp.StatusCode, want)
 		}
+	}
+	app := appRot.HTTPClient("broker")
+	app.Timeout = testutil.Timeout(t)
+	resp, err := app.Post("https://"+r.addr+"/broker/v1/sol/reload", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("app sol reload: %d", resp.StatusCode)
 	}
 	s.Listen = r.addr
 	if code := Healthcheck(ctx, s, io.Discard); code != 0 {
