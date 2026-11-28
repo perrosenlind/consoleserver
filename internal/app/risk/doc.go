@@ -12,20 +12,45 @@
 // source (empty = all), and — if MaintenanceWindow is set — that window is
 // open now.
 //
+// # Unknown vendor
+//
+// A Target with an empty Vendor means the vendor is unknown (no linked
+// device vendor, no persisted identification). Then vendor-scoped rules of
+// ALL vendors apply if their action is approval, confirm or block; vendor
+// allow rules (plain or window-gated) and vendor-scoped pre-authorizations
+// do not. Such rules count as vendor level for precedence, which is
+// otherwise unchanged (a device- or profile-scoped rule still wins).
+// Decision.VendorUnknown marks decisions made this way. With a known
+// vendor only that vendor's rules (plus global, profile and device rules)
+// apply.
+//
+// # Actions
+//
+// Severity (Verdict.Rank): allow < approval < confirm < block.
+//
+//   - allow: send.
+//   - approval: hold the request for a human decision (approval queue).
+//   - confirm: interactive sources (WEB, RFC2217, TCP) hold the line as an
+//     approval with Mode=ModeConfirm that the user who typed it may decide
+//     in the terminal pane (rules marked Critical need ConfirmPhrase typed);
+//     automation sources (MCP, REST, MACRO, WORKFLOW, TRIGGER, SYSTEM) and
+//     ActionGuard get an ordinary approval (Mode=ModeApproval).
+//   - block: never sent.
+//
 // # Precedence
 //
 //  1. Among matching rules, the most specific scope that has any match wins;
 //     less specific scopes are ignored (a device-scoped allow can explicitly
 //     allow automation for a command that is blocked globally).
-//  2. Within that scope: block > approval > allow; ties go to the rule listed
-//     first in the policy.
+//  2. Within that scope: block > confirm > approval > allow; ties go to the
+//     rule listed first in the policy.
 //  3. Window-gated allow rules (Action=allow with MaintenanceWindow set) are
 //     pre-authorizations, not ordinary allows: while their window is open they
-//     turn an *approval* decision into allow when their scope is the same as or
+//     turn an *approval or confirm* decision into allow when their scope is the same as or
 //     more specific than the deciding scope. They never override a block, and
 //     outside the window they have no effect (the decision reverts).
 //  4. PreAuthorization entries (e.g. "workflow nightly-* may run rule
-//     fgt.reboot inside window W") turn approval into allow when all their
+//     fgt.reboot inside window W") turn approval/confirm into allow when all their
 //     conditions hold; with OverrideBlock they also override block.
 //  5. No match: Policy.Default (Allow unless configured).
 //
@@ -54,8 +79,11 @@
 //     terminator (CR, LF, ^Z) is held until a decision: allow → forwarded;
 //     block → nothing of the request is sent, Check returns ErrRiskBlocked
 //     (the typed text stays on the device's line, and the assembler keeps it
-//     too); approval → an Approval is created, Check returns
-//     ErrApprovalRequired with details.approval_id, and the session enters a
+//     too, so every further terminator is blocked — and reported — again until
+//     the user sends ^U or ^C); approval/confirm → an Approval is created
+//     (Context: mode, self_decidable, rule_name, consequence, critical,
+//     confirm_phrase, adapter_id), Check returns ErrApprovalRequired with
+//     details.approval_id and details.mode, and the session enters a
 //     session-wide hold: every TX on the session from any source is refused
 //     (ErrRiskBlocked, details.pending_approval_id) so nothing can be appended
 //     to the held line. The holding client may send ^C or ^U to withdraw the
@@ -83,6 +111,11 @@
 //   - A line longer than FilterConfig.MaxLine (default 4 KiB) cannot be
 //     evaluated reliably and is blocked (rule id "builtin.line-too-long");
 //     ^U clears it.
+//
+// Every block and every created approval emits an event (category risk,
+// type risk.blocked / risk.approval_requested) with session, adapter
+// (serial sessions), device, source, rule id/name and the redacted command;
+// Decision.Audited reports that it was emitted.
 //
 // Grants are bound to (session, source, client, the assembler state before
 // the request, request bytes): an approval for "reboot\r" cannot be reused

@@ -305,10 +305,10 @@ suffix dropped and the value embedded as an object).
 
 | Method & path | Body → Response | Notes |
 |---|---|---|
-| `GET/POST /risk-rules`, `GET/PATCH/DELETE /risk-rules/{id}` | `contracts.RiskRule` + `priority`, `description` | Vendor rules: only `enabled` is patchable. |
+| `GET/POST /risk-rules`, `GET/PATCH/DELETE /risk-rules/{id}` | `contracts.RiskRule` (`action`: `block`\|`confirm`\|`approval`\|`allow`; optional `consequence`, `critical`) + `priority`, `description` | Built-in (vendor/global/plugin) rules: only `enabled` and `action` are patchable; the change is stored as an override (`overridden: true`, `action_override` when the action differs from the default) and `DELETE` reverts both to the default. |
 | `POST /risk-rules/evaluate` | `{text, session_id?, device_id?, source}` → `{action, rule_id, matched_rules:[...]}` | Side-effect-free policy test. |
 | `GET /approvals` | `?state=pending&source=&device_id=` → `Page<contracts.Approval>` | §44. |
-| `GET /approvals/{id}` · `POST /approvals/{id}/approve` `{comment}` · `POST /approvals/{id}/deny` `{comment}` | | Audited; `decided_by` = principal string. |
+| `GET /approvals/{id}` · `POST /approvals/{id}/approve` `{comment, confirm}` · `POST /approvals/{id}/deny` `{comment}` | | Audited; `decided_by` = principal string. Approving an approval whose `context.critical` is true requires `confirm` = `context.confirm_phrase` (case-insensitive), else 400 `invalid` with `details.field = "confirm"`, `details.confirm_phrase`. In-pane confirmations of interactive lines (`context.mode = "confirm"`, `context.self_decidable`) use the same endpoints; Cancel is `^U` sent on the terminal stream. |
 | `GET /approvals/stream` | SSE | |
 | `GET/POST /maintenance-windows`, `GET/PATCH/DELETE /maintenance-windows/{id}` | `{name, starts_at, ends_at \| recurrence + duration, timezone, scope, enabled}` | §45. `GET /maintenance-windows/active` lists active ones. |
 | `GET/POST /redaction-rules`, `GET/PATCH/DELETE /redaction-rules/{id}` | `contracts.RedactionRule` + `kind`, `replacement` | §21. `POST /redaction-rules/test {text}` → redacted text. |

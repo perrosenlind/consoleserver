@@ -37,8 +37,8 @@ type RiskRule struct {
 	// ActionOverride is the user's action for a vendor/plugin rule ("" =
 	// the source default action, which Action then holds).
 	ActionOverride contracts.RiskAction `json:"action_override,omitempty"`
-	CreatedAt  time.Time `json:"created_at,omitzero"`
-	UpdatedAt  time.Time `json:"updated_at,omitzero"`
+	CreatedAt      time.Time            `json:"created_at,omitzero"`
+	UpdatedAt      time.Time            `json:"updated_at,omitzero"`
 }
 
 // Rule converts to the engine type.

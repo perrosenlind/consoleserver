@@ -183,10 +183,10 @@ type RiskDef struct {
 	// Consequence is shown in confirmation prompts ("erases the startup
 	// configuration"); Critical requires the device name (or RUN) to be
 	// typed to confirm.
-	Consequence string `yaml:"consequence,omitempty" json:"consequence,omitempty"`
-	Critical    bool   `yaml:"critical,omitempty" json:"critical,omitempty"`
-	Match     []string `yaml:"match,omitempty" json:"match,omitempty"`
-	NoMatch   []string `yaml:"nomatch,omitempty" json:"nomatch,omitempty"`
+	Consequence string   `yaml:"consequence,omitempty" json:"consequence,omitempty"`
+	Critical    bool     `yaml:"critical,omitempty" json:"critical,omitempty"`
+	Match       []string `yaml:"match,omitempty" json:"match,omitempty"`
+	NoMatch     []string `yaml:"nomatch,omitempty" json:"nomatch,omitempty"`
 }
 
 // RedactionDef is a vendor default redaction rule with self-test examples.

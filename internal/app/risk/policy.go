@@ -14,7 +14,6 @@ import (
 // Verdict is the outcome of a policy check, ordered by severity.
 type Verdict uint8
 
-//
 // The numeric values are stable (they appear in JSON); the severity order is
 // Rank: Allow < NeedsApproval < NeedsConfirm < Block.
 const (

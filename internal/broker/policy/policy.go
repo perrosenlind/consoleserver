@@ -56,7 +56,7 @@ import (
 
 // Limits.
 const (
-	maxRules       = 2000
+	maxRules         = 2000
 	maxTargetCache   = 1024
 	targetTTL        = 30 * time.Second
 	unknownTargetTTL = 5 * time.Second
