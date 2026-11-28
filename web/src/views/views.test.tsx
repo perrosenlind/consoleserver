@@ -10,7 +10,7 @@ import { currentView, workspace } from '../state/workspace';
 import { settingsOpen } from '../state/commands';
 import { adapter, answer, fixtures, resetAll, session, sessionRoutes, tick, type FakeBackend } from '../test/fakes';
 import { DialogHost, dialogs } from '../ui/dialogs';
-import { AdaptersView, editDefaults, identify, renameAdapter, toggleBackgroundLogging, validateAdapterName } from './AdaptersView';
+import { AdaptersView, editDefaults, identifiedLabel, identify, renameAdapter, toggleBackgroundLogging, validateAdapterName } from './AdaptersView';
 import { DevicesView, deleteDevice, deleteGroup, editDevice, editGroup, emptyInventory, formatLabels, inGroup, openGroup, parseLabels } from './DevicesView';
 import { EventsView, filterEvents, mergeEvents, newestId, sevRank } from './EventsView';
 import { HealthView, healthComponents, statusClass, systemUptimeMs } from './HealthView';
@@ -39,6 +39,15 @@ describe('adapters', () => {
     expect(validateAdapterName('bad/name', 'a', [])).toMatch(/Use letters/);
     expect(validateAdapterName('console-07', 'a9', fixtures.adapters)).toMatch(/already/);
     expect(validateAdapterName('CONSOLE-07', 'a1', fixtures.adapters)).toBeNull();
+  });
+
+  it('shows what the console identified itself as', async () => {
+    be.on('GET', '/adapters/a1/identified', () => ({ vendor: 'fortinet', platform: 'fortigate', hostname: 'DC-FW01', confidence: 0.95 }));
+    render(<AdaptersView />);
+    await screen.findByText('fortinet · fortigate · DC-FW01');
+    expect(identifiedLabel(null)).toBe('');
+    expect(identifiedLabel({ confidence: 0 })).toBe('');
+    expect(identifiedLabel({ vendor: 'cisco' })).toBe('cisco');
   });
 
   it('renders configured and new sections and opens terminals', async () => {

@@ -46,7 +46,7 @@ func (s *Service) findSession(ctx context.Context, deviceID, sessionID string) (
 				return nil, contracts.Errf(contracts.ErrInvalid, "session "+sessionID+" has no associated device")
 			}
 		}
-		if w.deviceID != deviceID {
+		if w.devID() != deviceID {
 			return nil, contracts.Errf(contracts.ErrInvalid, "session "+sessionID+" does not belong to device "+deviceID)
 		}
 		return w, nil
@@ -59,7 +59,7 @@ func (s *Service) findSession(ctx context.Context, deviceID, sessionID string) (
 		}
 		for _, sess := range list {
 			if ok, _ := s.Watch(ctx, sess); ok {
-				if w := s.watcher(sess.ID); w != nil && w.deviceID == deviceID {
+				if w := s.watcher(sess.ID); w != nil && w.devID() == deviceID {
 					ws = append(ws, w)
 					break
 				}

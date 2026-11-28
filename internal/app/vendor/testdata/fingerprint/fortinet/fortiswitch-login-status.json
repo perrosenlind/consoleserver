@@ -1,0 +1,2 @@
+{"vendor": "fortinet", "platform": "fortiswitch", "min_confidence": 0.9,
+ "fields": {"hostname": "S124EF0000000001", "model": "FortiSwitch-124F-FPOE", "serial": "S124EF0000000001", "version": "7.2.5"}}

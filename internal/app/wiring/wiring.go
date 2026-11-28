@@ -445,7 +445,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	// ---- inventory fingerprinting runtime ---------------------------------
 	if s.Inventory, err = inventory.New(inventory.Options{Registry: s.Vendors.Registry, Devices: o.DB.Devices(),
 		Sessions: o.Broker, Resolver: inventory.Resolver{Adapters: o.DB.Adapters()}, Events: s.Events,
-		Settings: o.DB.Settings(), Logger: log}); err != nil {
+		Settings: o.DB.Settings(), Catalog: invCatalog{o.DB.Devices()}, Adapters: invAdapters{o.DB.Adapters()}, Logger: log}); err != nil {
 		return nil, fmt.Errorf("inventory: %w", err)
 	}
 	a.onRun(func(ctx context.Context) { _ = s.Inventory.Run(ctx) })

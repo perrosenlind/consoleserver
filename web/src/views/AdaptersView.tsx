@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'preact/hooks';
 import type { Adapter } from '../api/types';
 import { adapters, devices, devicesById, refreshAdapters, upsertAdapter, sessions } from '../state/data';
 import { api } from '../state/services';
@@ -11,6 +12,44 @@ import { Icon } from '../ui/Icon';
 import { formatSerial, relativeTime, usbId } from '../util/format';
 
 export const UNSTABLE_RECONNECTS = 5;
+
+/** Passive identification of the equipment behind an adapter (GET /adapters/{id}/identified). */
+export interface Identified {
+  vendor?: string;
+  platform?: string;
+  hostname?: string;
+  model?: string;
+  serial?: string;
+  confidence?: number;
+}
+
+/** "fortinet · fortigate · DC-FW01", or '' when nothing was identified. */
+export function identifiedLabel(i: Identified | null | undefined): string {
+  if (!i?.vendor) return '';
+  return [i.vendor, i.platform, i.hostname].filter(Boolean).join(' · ');
+}
+
+const IDENTIFIED_POLL_MS = 15000;
+
+/** Loads (and slowly refreshes) the identification of a present adapter; errors are ignored. */
+function useIdentified(a: Adapter): Identified | null {
+  const [id, setId] = useState<Identified | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api()
+        .get<Identified>(`/adapters/${encodeURIComponent(a.id)}/identified`)
+        .then((r) => alive && setId(r ?? null))
+        .catch(() => undefined);
+    void load();
+    const t = a.state === 'present' ? setInterval(load, IDENTIFIED_POLL_MS) : undefined;
+    return () => {
+      alive = false;
+      if (t) clearInterval(t);
+    };
+  }, [a.id, a.state, a.device_id]);
+  return id;
+}
 
 export function validateAdapterName(v: string, self: string, all: Adapter[]): string | null {
   const n = v.trim();
@@ -74,6 +113,7 @@ export async function identify(a: Adapter): Promise<void> {
 
 function AdapterRow({ a }: { a: Adapter }) {
   const dev = a.device_id ? devicesById.value.get(a.device_id) : undefined;
+  const ident = identifiedLabel(useIdentified(a));
   const live = sessions.value.find((x) => x.kind === 'serial' && x.target === a.id && x.state !== 'closed')?.settings;
   const liveDiffers = !!live && formatSerial(live) !== formatSerial(a.settings);
   const unstable = a.reconnect_count > UNSTABLE_RECONNECTS;
@@ -111,6 +151,11 @@ function AdapterRow({ a }: { a: Adapter }) {
           ))}
         </select>
         {dev?.inventory.model.value && <div class="muted small">{dev.inventory.model.value}</div>}
+        {ident && (
+          <div class="small mono" title="Identified from the console output">
+            {ident}
+          </div>
+        )}
       </td>
       <td>
         <button class="link mono" onClick={() => editDefaults(a)} title="Edit serial defaults">

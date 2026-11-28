@@ -16,7 +16,10 @@ import (
 //	GET  /api/v1/devices/{id}/inventory/settings  -> DeviceSettings
 //	PUT  /api/v1/devices/{id}/inventory/settings  DeviceSettings -> DeviceSettings
 //	PUT  /api/v1/devices/{id}/inventory/{field}   {value?, locked?} -> contracts.Device
-//	GET  /api/v1/sessions/{id}/vendor             -> VendorInfo
+//	GET  /api/v1/sessions/{id}/vendor             -> VendorInfo (incl. hostname)
+//	GET  /api/v1/adapters/{id}/identified         -> Identified (persisted passive identification)
+//	GET  /api/v1/inventory/settings               -> {auto_create_devices}
+//	PUT  /api/v1/inventory/settings               {auto_create_devices} -> same
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/devices/{id}/inventory", s.hGet)
 	mux.HandleFunc("POST /api/v1/devices/{id}/inventory/identify", s.hIdentify)
@@ -24,6 +27,37 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/devices/{id}/inventory/settings", s.hPutSettings)
 	mux.HandleFunc("PUT /api/v1/devices/{id}/inventory/{field}", s.hPutField)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/vendor", s.hVendor)
+	mux.HandleFunc("GET /api/v1/adapters/{id}/identified", s.hIdentified)
+	mux.HandleFunc("GET /api/v1/inventory/settings", s.hGetGlobal)
+	mux.HandleFunc("PUT /api/v1/inventory/settings", s.hPutGlobal)
+}
+
+// GlobalSettings are the server-wide inventory settings.
+type GlobalSettings struct {
+	// AutoCreateDevices lets fingerprinting create and link a device for an
+	// adapter that has none (default true).
+	AutoCreateDevices bool `json:"auto_create_devices"`
+}
+
+func (s *Service) hIdentified(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.IdentifiedFor(r.Context(), r.PathValue("id")))
+}
+
+func (s *Service) hGetGlobal(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, GlobalSettings{AutoCreateDevices: s.AutoCreateDevices(r.Context())})
+}
+
+func (s *Service) hPutGlobal(w http.ResponseWriter, r *http.Request) {
+	var g GlobalSettings
+	if err := decode(r, &g, false); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := s.SetAutoCreateDevices(r.Context(), g.AutoCreateDevices); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, g)
 }
 
 const maxBody = 64 << 10

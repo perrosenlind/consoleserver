@@ -18,7 +18,6 @@ func principal(sessionID string) contracts.Principal {
 type watcher struct {
 	s         *Service
 	sessionID string
-	deviceID  string
 	adapterID string
 	stream    *vendor.Stream
 
@@ -27,7 +26,9 @@ type watcher struct {
 	runDone   chan struct{}
 
 	mu        sync.Mutex
+	deviceID  string                    // linked device ("" = none yet); guarded by mu
 	inv       contracts.DeviceInventory // cached device inventory
+	ident     Identified                // persisted per-adapter identification
 	last      vendor.FingerprintResult
 	lastKey   string
 	bytes     int64 // RX bytes fed in the current run
@@ -126,6 +127,19 @@ func (w *watcher) setState(st string) {
 	w.mu.Unlock()
 }
 
+func (w *watcher) devID() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.deviceID
+}
+
+// setDevice changes the linked device without discarding fingerprint evidence.
+func (w *watcher) setDevice(id string, inv contracts.DeviceInventory) {
+	w.mu.Lock()
+	w.deviceID, w.inv = id, inv
+	w.mu.Unlock()
+}
+
 func (w *watcher) setInventory(inv contracts.DeviceInventory) {
 	w.mu.Lock()
 	w.inv = inv
@@ -142,7 +156,7 @@ func (w *watcher) info() VendorInfo {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	vi := VendorInfo{SessionID: w.sessionID, DeviceID: w.deviceID, State: w.state, Bytes: w.bytes}
-	vi.Vendor, vi.Platform, vi.Confidence, vi.Source = selectVendor(w.inv, w.last, w.s.o.MinConfidence)
+	fillInfo(&vi, w.inv, w.last, w.ident, w.s.o.MinConfidence)
 	return vi
 }
 
@@ -247,7 +261,11 @@ func (w *watcher) evaluate(ctx context.Context) bool {
 	stable := res.Vendor != "" && res.Confidence >= minConf && w.bytes-w.changedAt >= w.s.o.StableBytes
 	w.mu.Unlock()
 	if changed && key != "" && res.Confidence >= minConf {
-		if !w.apply(ctx, res) {
+		w.s.persistIdentified(ctx, w, res)
+		if w.devID() == "" {
+			w.s.autoLink(ctx, w, res)
+		}
+		if w.devID() != "" && !w.apply(ctx, res) {
 			w.mu.Lock()
 			w.lastKey = "" // retry on the next evaluation
 			w.mu.Unlock()
@@ -260,9 +278,10 @@ func (w *watcher) evaluate(ctx context.Context) bool {
 // apply merges res into the device inventory. It returns false on store errors.
 func (w *watcher) apply(ctx context.Context, res vendor.FingerprintResult) bool {
 	log := w.s.o.Logger
-	dev, err := w.s.o.Devices.Get(ctx, w.deviceID)
+	devID := w.devID()
+	dev, err := w.s.o.Devices.Get(ctx, devID)
 	if err != nil {
-		log.Warn("inventory: load device", "device", w.deviceID, "err", err)
+		log.Warn("inventory: load device", "device", devID, "err", err)
 		return false
 	}
 	w.setInventory(dev.Inventory)
@@ -285,18 +304,18 @@ func (w *watcher) apply(ctx context.Context, res vendor.FingerprintResult) bool 
 		*dst = *src
 		fields[name] = src.Value
 	}
-	out, err := w.s.o.Devices.ApplyFingerprint(ctx, w.deviceID, fp)
+	out, err := w.s.o.Devices.ApplyFingerprint(ctx, devID, fp)
 	if err != nil {
-		log.Warn("inventory: apply fingerprint", "device", w.deviceID, "err", err)
+		log.Warn("inventory: apply fingerprint", "device", devID, "err", err)
 		return false
 	}
-	for _, o := range w.s.watchersFor(w.deviceID) {
+	for _, o := range w.s.watchersFor(devID) {
 		o.setInventory(out.Inventory)
 	}
 	w.s.publish(ctx, contracts.Event{
 		Severity: "info", Category: EventCategory, Type: EventUpdated,
 		Message:   "inventory of " + out.Name + " updated by fingerprinting (" + strings.Join(changed, ", ") + ")",
-		SessionID: w.sessionID, AdapterID: w.adapterID, DeviceID: w.deviceID, Source: contracts.SourceSystem,
+		SessionID: w.sessionID, AdapterID: w.adapterID, DeviceID: devID, Source: contracts.SourceSystem,
 		Data: map[string]any{
 			"origin": SourceFingerprint, "changed": changed, "fields": fields,
 			"vendor": res.Vendor, "platform": res.Platform, "confidence": res.Confidence,

@@ -1,0 +1,8 @@
+S124EF0000000001 login: admin
+Password: 
+S124EF0000000001 # get system status
+Version: FortiSwitch-124F-FPOE v7.2.5,build0453,230718 (GA)
+Serial-Number: S124EF0000000001
+Hostname: S124EF0000000001
+
+S124EF0000000001 # 
