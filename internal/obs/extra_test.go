@@ -1,9 +1,12 @@
 package obs
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"runtime"
 	"testing"
+	"time"
 )
 
 func TestSetupLogger(t *testing.T) {
@@ -28,6 +31,31 @@ func TestDegradedWrapping(t *testing.T) {
 	if !errors.Is(err, base) || !IsDegraded(err) || IsDegraded(base) {
 		t.Fatal("wrapping")
 	}
+}
+
+func TestHungCheckBoundedGoroutines(t *testing.T) {
+	release := make(chan struct{})
+	h := NewHealth("x", 5*time.Millisecond)
+	_ = h.Register("hung", func(context.Context) error { <-release; return nil }) // ignores ctx
+	_ = h.Report(context.Background())
+	before := runtime.NumGoroutine()
+	for range 50 {
+		if rep := h.Report(context.Background()); rep.Checks["hung"] != "failing: check timed out" {
+			t.Fatalf("%+v", rep)
+		}
+	}
+	if after := runtime.NumGoroutine(); after > before+2 {
+		t.Fatalf("goroutines grew from %d to %d", before, after)
+	}
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if h.Report(context.Background()).Status == StatusOK {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("check did not recover after it returned")
 }
 
 func TestSemaphoreMinimum(t *testing.T) {

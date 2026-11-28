@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
@@ -51,7 +52,14 @@ type Health struct {
 	timeout   time.Duration
 
 	mu     sync.RWMutex
-	checks map[string]CheckFunc
+	checks map[string]*check
+}
+
+// check is a registered check; running guards against piling up goroutines
+// behind a check that ignores its context.
+type check struct {
+	fn      CheckFunc
+	running atomic.Bool
 }
 
 // NewHealth creates a registry. Each check run is bounded by timeout
@@ -60,7 +68,7 @@ func NewHealth(component string, timeout time.Duration) *Health {
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
-	return &Health{component: component, timeout: timeout, checks: map[string]CheckFunc{}}
+	return &Health{component: component, timeout: timeout, checks: map[string]*check{}}
 }
 
 // Register adds or replaces a named check. It returns a resource_limit error
@@ -71,7 +79,7 @@ func (h *Health) Register(name string, fn CheckFunc) error {
 	if _, ok := h.checks[name]; !ok && len(h.checks) >= MaxHealthChecks {
 		return contracts.Errf(contracts.ErrResourceLimit, "too many health checks")
 	}
-	h.checks[name] = fn
+	h.checks[name] = &check{fn: fn}
 	return nil
 }
 
@@ -91,7 +99,7 @@ func (h *Health) Report(ctx context.Context) contracts.Health {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	fns := make([]CheckFunc, len(names))
+	fns := make([]*check, len(names))
 	for i, n := range names {
 		fns[i] = h.checks[n]
 	}
@@ -136,17 +144,23 @@ func (h *Health) Report(ctx context.Context) contracts.Health {
 	return out
 }
 
-// runCheck runs fn, converting panics and timeouts into errors. A check that
-// ignores ctx keeps running in its goroutine but no longer delays the report.
-func runCheck(ctx context.Context, fn CheckFunc) error {
+// runCheck runs c, converting panics and timeouts into errors. A check that
+// ignores ctx keeps running in its goroutine but no longer delays the report;
+// while it is still running, further runs report a timeout without starting
+// another goroutine, so at most one goroutine per check exists.
+func runCheck(ctx context.Context, c *check) error {
+	if !c.running.CompareAndSwap(false, true) {
+		return errors.New("check timed out")
+	}
 	done := make(chan error, 1)
 	go func() {
+		defer c.running.Store(false)
 		defer func() {
 			if r := recover(); r != nil {
 				done <- errors.New("check panicked")
 			}
 		}()
-		done <- fn(ctx)
+		done <- c.fn(ctx)
 	}()
 	select {
 	case err := <-done:

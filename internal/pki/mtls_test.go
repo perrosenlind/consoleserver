@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +40,8 @@ type testEnv struct {
 	agent *Rotator
 	srv   *httptest.Server
 	url   string
+
+	lastSerial atomic.Value // serial of the most recent client cert seen
 }
 
 func rotator(t *testing.T, dir, comp string, opts IssueOptions, ca *CA) *Rotator {
@@ -70,7 +73,13 @@ func newEnv(t *testing.T, allowed ...string) *testEnv {
 	mux.HandleFunc("/agent/v1/", echo)
 	mux.Handle(RenewPath, RenewHandler(ca, IssueOptions{}))
 	mux.Handle(CRLURLPath, CRLHandler(ca))
-	srv := httptest.NewUnstartedServer(Authorize(AgentMatrix(), mux))
+	authz := Authorize(AgentMatrix(), mux)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+			e.lastSerial.Store(SerialString(r.TLS.PeerCertificates[0].SerialNumber))
+		}
+		authz.ServeHTTP(w, r)
+	}))
 	srv.Listener = tls.NewListener(srv.Listener, e.agent.ServerTLSConfig(allowed...))
 	srv.Start()
 	t.Cleanup(srv.Close)
@@ -272,6 +281,41 @@ func TestRemoteRenewal(t *testing.T) {
 	_, body, err := get(t, client(r, IdentityAgent), e.url+"/agent/v1/health")
 	if err != nil || body != "broker "+SerialString(nl.SerialNumber) {
 		t.Fatalf("%q %v", body, err)
+	}
+}
+
+// TestSelfRenewalOverOwnClient: one rotator renews (twice) and fetches the CRL
+// using its own mTLS client, as a component does in production.
+func TestSelfRenewalOverOwnClient(t *testing.T) {
+	e := newEnv(t)
+	_, _ = e.ca.IssueToDisk(IdentityBroker, IssueOptions{})
+	app, _ := e.ca.Issue(IdentityApp, IssueOptions{})
+	_ = e.ca.Revoke(app.Serial)
+	_ = os.Remove(CRLPath(e.dir)) // the CRL must come over the network
+	r, err := NewRotator(RotatorOptions{StateDir: e.dir, Component: IdentityBroker, Logger: quiet, AgentURL: e.url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appSerial, _ := ParseSerial(app.Serial)
+	if !r.IsRevoked(appSerial) {
+		t.Fatal("CRL not fetched over own client at construction")
+	}
+	if err := r.Renew(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first := SerialString(r.Leaf().SerialNumber)
+	if err := r.Renew(context.Background()); err != nil {
+		t.Fatal("second renewal:", err)
+	}
+	if got := e.lastSerial.Load(); got != first {
+		t.Fatalf("second renewal authenticated with %v, want first renewed serial %s", got, first)
+	}
+	if SerialString(r.Leaf().SerialNumber) == first {
+		t.Fatal("second renewal did not change the certificate")
+	}
+	// An unreachable agent does not prevent construction (CRL fails open).
+	if _, err := NewRotator(RotatorOptions{StateDir: e.dir, Component: IdentityBroker, Logger: quiet, AgentURL: "https://127.0.0.1:1"}); err != nil {
+		t.Fatal(err)
 	}
 }
 

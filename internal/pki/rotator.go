@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"math/big"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -40,6 +41,10 @@ type RotatorOptions struct {
 	// FetchCRL fetches the CRL remotely (container profile). When nil the
 	// CRL is read from <stateDir>/pki/crl.pem.
 	FetchCRL CRLFetchFunc
+	// AgentURL (e.g. "https://127.0.0.1:7443"), when set, wires Renew and
+	// FetchCRL (if nil) to the agent's /agent/v1/pki endpoints over this
+	// rotator's own mTLS client.
+	AgentURL string
 	Interval time.Duration // reload/renew check period; default 1m
 	Logger   *slog.Logger
 	Now      func() time.Time // for renewal decisions; default time.Now
@@ -67,6 +72,10 @@ type Rotator struct {
 	log  *slog.Logger
 	st   atomic.Pointer[tlsState]
 	mu   sync.Mutex // serialises Reload/Renew
+
+	// agentClient is the client built for AgentURL; its idle connections
+	// are dropped after renewal so new requests handshake with the new cert.
+	agentClient *http.Client
 }
 
 // NewRotator loads the component's certificate and returns a Rotator. It
@@ -86,10 +95,46 @@ func NewRotator(opts RotatorOptions) (*Rotator, error) {
 		r.log = slog.Default()
 	}
 	r.log = r.log.With(slog.String("pki_component", opts.Component))
-	if err := r.Reload(context.Background()); err != nil {
+	// The initial load uses only local files: a remote CRL fetch needs this
+	// rotator's own client, which needs loaded state first.
+	r.mu.Lock()
+	err := r.reloadLocked(context.Background(), false)
+	r.mu.Unlock()
+	if err != nil {
 		return nil, err
 	}
+	if opts.AgentURL != "" {
+		c := r.HTTPClient(IdentityAgent)
+		r.agentClient = c
+		if r.opts.Renew == nil {
+			r.opts.Renew = RemoteRenewer(c, opts.AgentURL)
+		}
+		if r.opts.FetchCRL == nil {
+			r.opts.FetchCRL = RemoteCRL(c, opts.AgentURL)
+		}
+	}
+	if r.opts.FetchCRL != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := r.Reload(ctx); err != nil {
+			r.log.Warn("pki: initial remote CRL load failed", slog.Any("err", err))
+		}
+		cancel()
+	}
 	return r, nil
+}
+
+// HTTPClient returns an HTTP client that authenticates with this rotator's
+// current certificate and requires the server identity serverID.
+func (r *Rotator) HTTPClient(serverID string) *http.Client {
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig:     r.ClientTLSConfig(serverID),
+			ForceAttemptHTTP2:   true,
+			MaxIdleConnsPerHost: 4,
+			IdleConnTimeout:     90 * time.Second,
+		},
+	}
 }
 
 // Component returns the rotator's own identity.
@@ -150,10 +195,10 @@ func (r *Rotator) loadPair() (*tls.Certificate, *x509.Certificate, *x509.Certifi
 func (r *Rotator) Reload(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.reloadLocked(ctx)
+	return r.reloadLocked(ctx, true)
 }
 
-func (r *Rotator) reloadLocked(ctx context.Context) error {
+func (r *Rotator) reloadLocked(ctx context.Context, remote bool) error {
 	pair, leaf, ca, err := r.loadPair()
 	if err != nil {
 		return err
@@ -164,7 +209,7 @@ func (r *Rotator) reloadLocked(ctx context.Context) error {
 	if old != nil && old.ca.Equal(ca) {
 		ns.revoked = old.revoked
 	}
-	if rev, err := r.loadCRL(ctx, ca); err != nil {
+	if rev, err := r.loadCRL(ctx, ca, remote); err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			r.log.Warn("pki: CRL not loaded; keeping previous revocations", slog.Any("err", err))
 		}
@@ -178,10 +223,10 @@ func (r *Rotator) reloadLocked(ctx context.Context) error {
 	return nil
 }
 
-func (r *Rotator) loadCRL(ctx context.Context, ca *x509.Certificate) (map[string]struct{}, error) {
+func (r *Rotator) loadCRL(ctx context.Context, ca *x509.Certificate, remote bool) (map[string]struct{}, error) {
 	var data []byte
 	var err error
-	if r.opts.FetchCRL != nil {
+	if remote && r.opts.FetchCRL != nil {
 		data, err = r.opts.FetchCRL(ctx)
 	} else {
 		data, err = os.ReadFile(CRLPath(r.opts.StateDir))
@@ -261,7 +306,11 @@ func (r *Rotator) Renew(ctx context.Context) error {
 	if err := WriteComponent(r.opts.StateDir, &Issued{Component: r.opts.Component, CertPEM: certPEM, KeyPEM: keyPEM, CAPEM: caPEM}); err != nil {
 		return err
 	}
-	return r.reloadLocked(ctx)
+	err = r.reloadLocked(ctx, true)
+	if r.agentClient != nil {
+		r.agentClient.CloseIdleConnections()
+	}
+	return err
 }
 
 // Run reloads and renews every Interval until ctx is done.
