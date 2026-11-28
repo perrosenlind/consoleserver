@@ -7,7 +7,7 @@ import { ApiError } from '../../api/client';
 import { toast, toastError } from '../../state/toasts';
 import { net } from './api';
 import type { ChangeResult, NetInterface, Transaction } from './types';
-import { inSubnet, isIPv4 } from './util';
+import { durationMs, inSubnet, isIPv4 } from './util';
 
 export const interfaces = signal<NetInterface[]>([]);
 export const interfacesLoaded = signal(false);
@@ -19,7 +19,14 @@ export interface TxView {
   localDeadline: number;
   /** Set once the UI stopped hearing from the server while pending. */
   unreachable?: boolean;
+  /**
+   * The change request itself got no answer (the change probably cut us off), so
+   * the real transaction is not known yet. Deadline = send time + revert_after.
+   */
+  provisional?: boolean;
 }
+
+export const PROVISIONAL_ID = '(unknown)';
 
 export const pendingTx = signal<TxView | null>(null);
 /** The last finished transaction (confirmed/reverted), shown until dismissed. */
@@ -69,17 +76,24 @@ export function trackTx(tx: Transaction, now = Date.now()): void {
   }
 }
 
-/** Re-reads the transaction list; resolves a vanished pending tx to its final state. */
-export async function refreshTx(): Promise<void> {
+/**
+ * Re-reads the transaction list; resolves a vanished pending tx to its final state.
+ * Returns false when the server could not be reached.
+ */
+export async function refreshTx(): Promise<boolean> {
   const prev = pendingTx.value;
   try {
     const list = await net().transactions();
     const p = list.find((t) => t.state === 'pending');
     if (p) {
       trackTx(p);
-      return;
+      return true;
     }
-    if (prev) {
+    if (prev?.provisional) {
+      pendingTx.value = null;
+      txOutcome.value = { ...prev.tx, state: 'reverted', description: `${prev.tx.description} — connection was lost; the server holds no pending change (it was reverted or never applied)` };
+      void refreshInterfaces();
+    } else if (prev) {
       try {
         trackTx(await net().transaction(prev.tx.id));
       } catch {
@@ -87,10 +101,17 @@ export async function refreshTx(): Promise<void> {
       }
       void refreshInterfaces();
     }
+    return true;
   } catch {
     // The change may have cut us off: keep the countdown, flag it.
     if (pendingTx.value) pendingTx.value = { ...pendingTx.value, unreachable: true };
+    return false;
   }
+}
+
+/** True for failures where the request may have been applied but the answer was lost. */
+export function answerLost(e: unknown): boolean {
+  return e instanceof ApiError && (e.status === 0 || e.status >= 500 || e.code === 'unavailable');
 }
 
 export async function confirmPending(): Promise<void> {
@@ -125,7 +146,8 @@ export async function revertPending(): Promise<void> {
  * Runs an interface change and handles the transaction it may open. Returns the
  * result, or undefined on failure (already toasted).
  */
-export async function applyChange(label: string, fn: () => Promise<ChangeResult>): Promise<ChangeResult | undefined> {
+export async function applyChange(label: string, fn: () => Promise<ChangeResult>, opts: { revertAfter?: string; link?: string } = {}): Promise<ChangeResult | undefined> {
+  const sentAt = Date.now();
   try {
     const r = await fn();
     if (r?.interface) upsertInterface(r.interface);
@@ -142,6 +164,24 @@ export async function applyChange(label: string, fn: () => Promise<ChangeResult>
       toast(`${label}: another management change is pending — confirm or revert it first`, 'error');
       await refreshTx();
       return undefined;
+    }
+    if (opts.revertAfter && answerLost(e)) {
+      // A guarded management change whose answer never came back: it may well be
+      // active. Show the revert countdown anyway until the server answers again.
+      const reachable = await refreshTx();
+      if (!pendingTx.value && !reachable) {
+        const ms = durationMs(opts.revertAfter);
+        const deadline = sentAt + (Number.isNaN(ms) ? 60_000 : ms);
+        pendingTx.value = {
+          tx: { id: PROVISIONAL_ID, link: opts.link ?? '', description: label, state: 'pending', created_at: new Date(sentAt).toISOString(), deadline: new Date(deadline).toISOString(), before: { link: opts.link ?? '', exists: true, admin_up: true, dhcp: false } },
+          localDeadline: deadline,
+          unreachable: true,
+          provisional: true,
+        };
+        txOutcome.value = null;
+        toast(`${label}: no answer from the server — the change may be active and reverts automatically unless confirmed`, 'warning', 10_000);
+        return undefined;
+      }
     }
     toastError(e, label);
     return undefined;

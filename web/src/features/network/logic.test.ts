@@ -149,6 +149,8 @@ describe('api', () => {
     h.raw.set('POST /network/tools/tcp-test', () => new Response('{"error":{"code":"invalid_argument","message":"port"}}', { status: 400 }));
     await expect(h.net.runTool('tcp-test', {}, () => {})).rejects.toMatchObject({ code: 'invalid_argument' });
     h.raw.set('POST /network/tools/traceroute', () => ({ ok: true, status: 200, body: null, text: async () => JSON.stringify({ events: [{ type: 'hop', ttl: 1 }], summary: { type: 'summary', hops: 1 } }) }) as unknown as Response);
+    h.raw.set('POST /network/tools/ping', () => ndjson([{ type: 'reply', seq: 1 }, { summary: { type: 'summary', sent: 9 } }]));
+    expect((await h.net.runTool('ping', {}, () => {})).summary).toMatchObject({ type: 'summary', sent: 9 });
     const tr = await h.net.runTool('traceroute', {}, () => {});
     expect(tr.events).toHaveLength(1);
     expect(tr.summary).toMatchObject({ hops: 1 });
@@ -306,6 +308,48 @@ describe('state', () => {
     expect(pendingTx.value!.tx.id).toBe('other');
     await applyChange('Y', () => Promise.reject(new ApiError(400, { code: 'invalid_argument', message: 'bad addr' })));
     expect(toasts.value.some((t) => /bad addr/.test(t.text))).toBe(true);
+  });
+
+  it('a guarded change whose answer is lost shows a provisional countdown until the server reports', async () => {
+    const h = harness();
+    h.be.on('GET', '/network/transactions', () => ({ status: 0 }));
+    const offline = () => Promise.reject(new ApiError(0, { code: 'unavailable', message: 'network error: Failed to fetch' }));
+    // the transactions poll also fails → provisional banner
+    h.be.api.request = (async () => {
+      throw new ApiError(0, { code: 'unavailable', message: 'offline' });
+    }) as typeof h.be.api.request;
+    const t0 = Date.now();
+    await applyChange('Static eth0', offline, { revertAfter: '30s', link: 'eth0' });
+    const p = pendingTx.value!;
+    expect(p.provisional).toBe(true);
+    expect(p.unreachable).toBe(true);
+    expect(p.tx.link).toBe('eth0');
+    expect(p.localDeadline - t0).toBeGreaterThanOrEqual(29_000);
+    expect(p.localDeadline - t0).toBeLessThanOrEqual(31_000);
+    expect(toasts.value.some((x) => /no answer from the server/.test(x.text))).toBe(true);
+    // server comes back with the real transaction → it replaces the provisional one
+    const h2 = harness();
+    pendingTx.value = p;
+    h2.be.on('GET', '/network/transactions', () => ({ items: [tx({ id: 'real' })] }));
+    await refreshTx();
+    expect(pendingTx.value!.tx.id).toBe('real');
+    expect(pendingTx.value!.provisional).toBeUndefined();
+    // or with nothing pending → outcome explains it
+    pendingTx.value = p;
+    h2.be.on('GET', '/network/transactions', () => ({ items: [] }));
+    await refreshTx();
+    expect(pendingTx.value).toBeNull();
+    expect(txOutcome.value!.description).toMatch(/reverted or never applied/);
+  });
+
+  it('lost answers without a guard, or with the server reachable, just toast', async () => {
+    const h = harness();
+    await applyChange('Link eth1', () => Promise.reject(new ApiError(0, { code: 'unavailable', message: 'offline' })));
+    expect(pendingTx.value).toBeNull();
+    h.be.on('GET', '/network/transactions', () => ({ items: [] }));
+    await applyChange('Static eth0', () => Promise.reject(new ApiError(502, { code: 'internal', message: 'bad gateway' })), { revertAfter: 'bogus' });
+    expect(pendingTx.value).toBeNull();
+    expect(toasts.value.some((x) => /bad gateway/.test(x.text))).toBe(true);
   });
 
   it('refreshInterfaces records errors; upsert adds', async () => {

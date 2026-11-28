@@ -276,6 +276,15 @@ describe('management safety', () => {
     expect(lastCall(h.be, 'PUT', '/network/interfaces/eth1/static')!.body).toEqual({ addrs: ['192.0.2.99/24'], revert_after: '60s' });
   });
 
+  it('provisional banner disables Confirm until the transaction is known', () => {
+    pendingTx.value = { tx: tx({ id: '(unknown)' }), localDeadline: Date.now() + 30_000, unreachable: true, provisional: true };
+    h.be.on('GET', '/network/transactions', () => ({ status: 503, body: { error: { code: 'unavailable', message: 'x' } } }));
+    render(<TxBanner />);
+    expect(screen.getByText(/Waiting for the server to report the transaction/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Confirm (keep)' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Revert now' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('banner shows expiry, unreachable state and revert', async () => {
     let live = true;
     h.be.on('GET', '/network/transactions', () => ({ items: live ? [tx()] : [] }));

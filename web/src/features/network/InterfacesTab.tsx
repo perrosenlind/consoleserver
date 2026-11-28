@@ -122,12 +122,14 @@ export async function applyPlan(i: NetInterface, plan: ConfigPlan): Promise<void
     revert = r;
   }
   const n = net();
-  if (plan.kind === 'static') await applyChange(`Static ${i.name}`, () => n.setStatic(i.name, revert ? { ...plan.req, revert_after: revert } : plan.req));
+  const o = { revertAfter: revert, link: i.name };
+  if (plan.kind === 'static') await applyChange(`Static ${i.name}`, () => n.setStatic(i.name, revert ? { ...plan.req, revert_after: revert } : plan.req), o);
   else if (plan.kind === 'dhcp')
     await applyChange(`DHCP client ${i.name}`, () =>
       n.startDhcp(i.name, { ...(plan.takeover ? { takeover: true } : {}), ...(plan.persistent ? { persistent: true } : {}), ...(revert ? { revert_after: revert } : {}) }),
+      o,
     );
-  else await applyChange(`Stop DHCP ${i.name}`, () => n.stopDhcp(i.name, revert));
+  else await applyChange(`Stop DHCP ${i.name}`, () => n.stopDhcp(i.name, revert), o);
 }
 
 export async function configureIface(i: NetInterface): Promise<void> {
@@ -154,7 +156,7 @@ export async function toggleLink(i: NetInterface): Promise<void> {
     const ok = await confirmDialog({ title: `Bring ${i.name} down?`, body: 'Traffic and services bound to this interface stop until it is brought up again.', confirmLabel: 'Link down', danger: true });
     if (!ok) return;
   }
-  await applyChange(`Link ${i.name} ${up ? 'up' : 'down'}`, () => net().setLink(i.name, up, revert));
+  await applyChange(`Link ${i.name} ${up ? 'up' : 'down'}`, () => net().setLink(i.name, up, revert), { revertAfter: revert, link: i.name });
 }
 
 export interface VlanPlan {
@@ -235,7 +237,7 @@ export async function deleteVlan(i: NetInterface): Promise<void> {
     const ok = await confirmDialog({ title: `Delete VLAN ${i.name}?`, body: 'Addresses and services on this VLAN go away with it.', confirmLabel: 'Delete', danger: true });
     if (!ok) return;
   }
-  const r = await applyChange(`Delete VLAN ${i.name}`, () => net().deleteVlan(i.name, revert));
+  const r = await applyChange(`Delete VLAN ${i.name}`, () => net().deleteVlan(i.name, revert), { revertAfter: revert, link: i.name });
   if (r && !r.pending) interfaces.value = interfaces.value.filter((x) => x.name !== i.name);
 }
 

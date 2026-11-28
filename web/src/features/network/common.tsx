@@ -260,15 +260,16 @@ export function TxBanner() {
           <div class="small">
             {expired ? 'Deadline passed — the agent is reverting this change…' : 'Reverts automatically unless confirmed.'}
             {p.unreachable && ' Connection to the server lost; if it does not come back, the change reverts on its own.'}
+            {p.provisional && ' Waiting for the server to report the transaction. If the address changed, open this UI at the new address and confirm there.'}
           </div>
         </div>
         <div class="net-tx-count mono" aria-label="Time left before automatic revert" title={`Deadline ${p.tx.deadline}`}>
           {countdown(left)}
         </div>
-        <button class="btn btn-primary net-tx-keep" disabled={expired} onClick={() => void confirmPending()}>
+        <button class="btn btn-primary net-tx-keep" disabled={expired || p.provisional} onClick={() => void confirmPending()}>
           Confirm (keep)
         </button>
-        <button class="btn" onClick={() => void revertPending()}>
+        <button class="btn" disabled={p.provisional} onClick={() => void revertPending()}>
           Revert now
         </button>
       </div>

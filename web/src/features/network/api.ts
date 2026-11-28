@@ -230,7 +230,9 @@ export class NetApi {
         failure = new ApiError(res.status, v.error);
         return;
       }
-      const e = v as ToolEvent;
+      let e = v as ToolEvent;
+      // Tolerate a {"summary":{...}} wrapper (the aggregated form's shape).
+      if (e && e.type === undefined && typeof e.summary === 'object' && e.summary !== null) e = { type: 'summary', ...(e.summary as object) };
       if (e && e.type === 'summary') out.summary = e;
       else out.events.push(e);
       onEvent(e);
