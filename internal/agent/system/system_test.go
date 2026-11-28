@@ -22,16 +22,16 @@ func TestNewDefaultsAndValidation(t *testing.T) {
 	}
 	c := s.cfg
 	if c.StateDir != "/var/lib/csd" || c.LibDir != "/usr/lib/csd" || c.Installer != "/usr/local/sbin/csd-install" ||
-		c.CredDir != "/run/csd/agent/mnt" || len(c.StageSourceRoots) != 2 || c.JobPoll == 0 || c.ConfirmTTL == 0 {
+		c.CredDir != "/run/csd/agent/mnt" || c.UploadDir != "/var/lib/csd/updates/uploads" || c.TrustDir != "/etc/csd/trusted-keys" || c.Arch == "" || c.JobPoll == 0 || c.ConfirmTTL == 0 {
 		t.Fatalf("%+v", c)
 	}
 	if _, ok := s.deps.Runner.(sys.ExecRunner); !ok {
 		t.Fatal("default runner")
 	}
-	if s.mntRoot() != "/var/lib/csd/mnt" || s.stagedDir() != "/var/lib/csd/updates/staged" || s.watchdogDir() != "/var/lib/csd/watchdog" {
+	if s.mntRoot() != "/var/lib/csd/mnt" || s.stagedDir() != "/var/lib/csd/system/staged" || s.bundlesDir() != "/var/lib/csd/system/bundles" || s.watchdogDir() != "/var/lib/csd/watchdog" {
 		t.Fatal("paths")
 	}
-	for _, cfg := range []Config{{StateDir: "rel"}, {LibDir: "/a/../b"}, {CredDir: "/"}, {StageSourceRoots: []string{"x"}}, {Owner: "Bad User"}} {
+	for _, cfg := range []Config{{StateDir: "rel"}, {LibDir: "/a/../b"}, {CredDir: "/"}, {UploadDir: "x"}, {TrustDir: "/t/../x"}, {Owner: "Bad User"}} {
 		if _, err := New(cfg, Deps{FS: systest.NewFS()}); err == nil {
 			t.Errorf("%+v: want error", cfg)
 		}
@@ -102,6 +102,8 @@ func TestRoutesGuarded(t *testing.T) {
 		"GET /agent/v1/system/update/jobs/x":                     ActionSystemRead,
 		"GET /agent/v1/system/update/state":                      ActionSystemRead,
 		"POST /agent/v1/system/update/commit":                    ActionUpdate,
+		"POST /agent/v1/system/update/trust":                     ActionUpdate,
+		"POST /agent/v1/system/images/load":                      ActionUpdate,
 		"GET /agent/v1/system/packages/updates":                  ActionSystemRead,
 		"GET /agent/v1/system/jobs":                              ActionSystemRead,
 		"GET /agent/v1/system/jobs/x":                            ActionSystemRead,
@@ -133,7 +135,7 @@ func TestStartRestoresAndResumes(t *testing.T) {
 	ch.on("findmnt", systest.Fail(1, ""))
 	_ = e.svc.mounts.store.Put(mountKind, "nas", true, MountSpec{ID: "nas", Kind: MountNFS, Source: "198.51.100.30:/export/csd", Persist: true})
 	_ = e.svc.mounts.store.Put(mountKind, "tmp", false, MountSpec{ID: "tmp", Kind: MountNFS, Source: "198.51.100.30:/x"})
-	if err := os.MkdirAll(filepath.Join(e.root, "/var/lib/csd/updates/staged/.tmp-1.0-x"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(e.root, "/var/lib/csd/system/staged/.tmp-1.0-x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// A slow NAS must not block Start: systemd-mount blocks until released.
@@ -162,7 +164,7 @@ func TestStartRestoresAndResumes(t *testing.T) {
 	if _, ok := e.svc.mounts.store.Get(mountKind, "tmp"); ok {
 		t.Fatal("temporary spec kept")
 	}
-	if _, err := os.Stat(filepath.Join(e.root, "/var/lib/csd/updates/staged/.tmp-1.0-x")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(e.root, "/var/lib/csd/system/staged/.tmp-1.0-x")); !os.IsNotExist(err) {
 		t.Fatal("stale staging dir not removed")
 	}
 	// Second Start is a no-op.

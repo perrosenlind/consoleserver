@@ -2,8 +2,6 @@ package system
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,19 +19,20 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
-// Installer layout (installer/install.sh resolve_source): a core bundle
-// directory must contain these files.
+// Installer layout (installer/install.sh resolve_source): a core release
+// tree must contain these files.
 var (
 	bundleBinaries = []string{"csd-agent", "csd-broker", "csd-app", "csd-recovery", "csdctl"}
 	bundleUnits    = []string{"csd.target", "csd-agent.service", "csd-broker.service", "csd-app.service", "csd-recovery.service", "csd-escalate@.service"}
 )
 
-// Staging bounds.
+// Staging bounds (of the extracted core release tree).
 const (
 	MaxStageFiles = 512
 	MaxStageBytes = 1 << 30 // 1 GiB
 	maxStageDepth = 8
 	stagedMeta    = "STAGED.json"
+	maxStagedMeta = 1 << 20
 )
 
 // Health timeout bounds of activate (seconds passed to --health-timeout).
@@ -46,7 +45,6 @@ const (
 var (
 	versionRE  = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
 	nameRE     = regexp.MustCompile(`^[A-Za-z0-9@._+-]{1,128}$`)
-	sha256RE   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	reserved   = []string{"current", "previous", "recovery"}
 	errStopped = errors.New("staging canceled")
 )
@@ -57,25 +55,37 @@ func ValidVersion(v string) bool {
 	return versionRE.MatchString(v) && !strings.HasPrefix(v, ".") && !slices.Contains(reserved, v)
 }
 
-// StageRequest stages a verified, extracted core bundle.
+// StageRequest stages the core target of a signed update bundle. The agent
+// copies the bundle into a root-only directory, verifies it against its own
+// trust store (Config.TrustDir), checks anti-rollback (release_seq) and
+// min_from_version, and extracts the core release tarball. Nothing the
+// caller sends besides the bundle file is trusted.
 type StageRequest struct {
-	// Path is the extracted bundle directory (layout of a release tarball:
-	// bin/, deploy/systemd/, scripts/, optional installer/, VERSION, ARCH).
-	Path    string `json:"path"`
-	Version string `json:"version"`
-	// Files optionally maps every bundle-relative file path to its expected
-	// SHA-256 (hex). When given, the staged copy must match it exactly.
-	Files map[string]string `json:"files,omitempty"`
+	// BundlePath is the uploaded bundle: a regular file directly inside
+	// Config.UploadDir (default /var/lib/csd/updates/uploads).
+	BundlePath string `json:"bundle_path"`
+	// TargetID selects the core target by its manifest member path
+	// ("payload/core/..."). Empty: the only core target for this host's arch.
+	TargetID string `json:"target_id,omitempty"`
+	// Version and BundleID, when given, must match the verified manifest.
+	Version  string `json:"version,omitempty"`
+	BundleID string `json:"bundle_id,omitempty"`
 }
 
-// StageResult is the result of a stage job.
+// StageResult is the result of a stage job (also persisted as STAGED.json).
 type StageResult struct {
-	Version  string            `json:"version"`
-	Path     string            `json:"path"`
-	Files    map[string]string `json:"files"` // relative path -> sha256
-	Bytes    int64             `json:"bytes"`
-	StagedAt time.Time         `json:"staged_at"`
-	Source   string            `json:"source"`
+	Version      string            `json:"version"`
+	Path         string            `json:"path"`
+	Files        map[string]string `json:"files"` // relative path -> sha256
+	Bytes        int64             `json:"bytes"`
+	StagedAt     time.Time         `json:"staged_at"`
+	Source       string            `json:"source"` // bundle_path as given
+	BundleID     string            `json:"bundle_id,omitempty"`
+	KeyID        string            `json:"key_id"`
+	Channel      string            `json:"channel,omitempty"`
+	ReleaseSeq   uint64            `json:"release_seq"`
+	Target       string            `json:"target"`
+	TargetSHA256 string            `json:"target_sha256"`
 }
 
 // ActivateRequest activates a staged version through the installer.
@@ -116,40 +126,19 @@ type UpdateResult struct {
 	Previous string `json:"previous,omitempty"`
 }
 
-// inRoots reports whether p is strictly inside one of roots.
-func inRoots(p string, roots []string) bool {
-	for _, r := range roots {
-		if strings.HasPrefix(p, r+"/") {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Service) stagedPath(v string) string { return path.Join(s.stagedDir(), v) }
 
 func (s *Service) validateStage(req StageRequest) error {
-	if !ValidVersion(req.Version) {
+	if req.TargetID != "" && (len(req.TargetID) > 512 || !strings.HasPrefix(req.TargetID, "payload/")) {
+		return invalid("target_id must be a manifest member path (payload/...)")
+	}
+	if req.Version != "" && !ValidVersion(req.Version) {
 		return invalid("invalid version (1-64 of [A-Za-z0-9._+-], not current/previous/recovery)")
 	}
-	if req.Path == "" || !path.IsAbs(req.Path) || path.Clean(req.Path) != req.Path {
-		return invalid("path must be a clean absolute path")
+	if len(req.BundleID) > 128 {
+		return invalid("bundle_id is too long")
 	}
-	if !inRoots(req.Path, s.cfg.StageSourceRoots) {
-		return invalid("path must be inside " + strings.Join(s.cfg.StageSourceRoots, " or "))
-	}
-	if inRoots(req.Path, []string{s.stagedDir()}) || req.Path == s.stagedDir() {
-		return invalid("path must not be inside the staged directory")
-	}
-	if len(req.Files) > MaxStageFiles {
-		return invalid("too many files")
-	}
-	for p, h := range req.Files {
-		if !validRel(p) || !sha256RE.MatchString(h) {
-			return invalid("files: invalid entry " + strconv.Quote(p))
-		}
-	}
-	return nil
+	return s.validateBundlePath(req.BundlePath)
 }
 
 func validRel(p string) bool {
@@ -169,32 +158,16 @@ func (s *Service) Stage(req StageRequest) (*Job, error) {
 	if err := s.validateStage(req); err != nil {
 		return nil, err
 	}
-	if err := s.realDir(req.Path); err != nil {
-		return nil, err
+	params := map[string]string{"bundle_path": req.BundlePath}
+	if req.TargetID != "" {
+		params["target_id"] = req.TargetID
 	}
-	return s.jobs.startFunc(KindStage, map[string]string{"version": req.Version, "path": req.Path}, func(ctx context.Context, progress func(string)) (any, error) {
+	if req.Version != "" {
+		params["version"] = req.Version
+	}
+	return s.jobs.startFunc(KindStage, params, func(ctx context.Context, progress func(string)) (any, error) {
 		return s.stage(ctx, req, progress)
 	})
-}
-
-// realDir checks that every component of p below its source root is a real
-// directory (no symlinks): the staging roots are writable by the csd user.
-func (s *Service) realDir(p string) error {
-	for _, r := range s.cfg.StageSourceRoots {
-		if !strings.HasPrefix(p, r+"/") {
-			continue
-		}
-		cur := r
-		for _, c := range strings.Split(strings.TrimPrefix(p, r+"/"), "/") {
-			cur = path.Join(cur, c)
-			fi, err := s.deps.Tree.Lstat(cur)
-			if err != nil || !fi.IsDir || fi.Mode&os.ModeSymlink != 0 {
-				return invalid("path is not a directory (symlinks are not followed): " + cur)
-			}
-		}
-		return nil
-	}
-	return invalid("path must be inside a staging root")
 }
 
 type stageEntry struct {
@@ -204,7 +177,7 @@ type stageEntry struct {
 	size int64
 }
 
-// walk lists the bundle (regular files and directories only).
+// walk lists a staged tree (regular files and directories only).
 func (s *Service) walk(root string) ([]stageEntry, error) {
 	var out []stageEntry
 	var total int64
@@ -281,27 +254,6 @@ func checkLayout(entries []stageEntry) error {
 	return nil
 }
 
-func (s *Service) copyFile(ctx context.Context, src, dst string, perm os.FileMode) (string, int64, error) {
-	in, err := s.deps.Tree.Open(src)
-	if err != nil {
-		return "", 0, err
-	}
-	defer in.Close()
-	out, err := s.deps.Tree.Create(dst, perm)
-	if err != nil {
-		return "", 0, err
-	}
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, h), &ctxReader{ctx: ctx, r: io.LimitReader(in, MaxStageBytes+1)})
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return "", n, err
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
-}
-
 type ctxReader struct {
 	ctx context.Context
 	r   io.Reader
@@ -324,20 +276,25 @@ func (s *Service) readSmall(p string) (string, error) {
 	return string(b), err
 }
 
+// stage runs the stage job: import + verify the bundle, check the release
+// policy, extract the core target and move it to staged/<version>.
 func (s *Service) stage(ctx context.Context, req StageRequest, progress func(string)) (any, error) {
-	progress("scanning bundle")
-	entries, err := s.walk(req.Path)
+	imp, err := s.importBundle(ctx, req.BundlePath, progress)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkLayout(entries); err != nil {
+	defer imp.remove()
+	m := imp.v.Manifest
+	t, ver, err := s.selectCore(imp, req)
+	if err != nil {
 		return nil, err
 	}
+	if err := s.checkRelease(m.ReleaseSeq, m.MinFromVersion, ver); err != nil {
+		return nil, err
+	}
+	s.checkFree(s.systemDir(), m.MinFreeBytes+3*t.Size)
 	tree := s.deps.Tree
-	if err := tree.MkdirAll(s.stagedDir(), 0o700); err != nil {
-		return nil, err
-	}
-	tmp := path.Join(s.stagedDir(), ".tmp-"+req.Version+"-"+s.newID(4))
+	tmp := path.Join(s.stagedDir(), ".tmp-"+ver+"-"+s.newID(4))
 	ok := false
 	defer func() {
 		if !ok {
@@ -347,54 +304,37 @@ func (s *Service) stage(ctx context.Context, req StageRequest, progress func(str
 	if err := tree.MkdirAll(tmp, 0o700); err != nil {
 		return nil, err
 	}
-	res := StageResult{Version: req.Version, Files: map[string]string{}, Source: req.Path}
-	for i, e := range entries {
-		dst := path.Join(tmp, e.rel)
-		if e.dir {
-			if err := tree.MkdirAll(dst, 0o755); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		progress("copying " + strconv.Itoa(i+1) + "/" + strconv.Itoa(len(entries)) + ": " + e.rel)
-		perm := os.FileMode(0o644)
-		if e.mode&0o111 != 0 || strings.HasPrefix(e.rel, "bin/") {
-			perm = 0o755
-		}
-		sum, n, err := s.copyFile(ctx, path.Join(req.Path, e.rel), dst, perm)
+	progress("extracting " + t.Path)
+	tarball := path.Join(tmp, "core.tar.gz")
+	if err := s.extractTarget(ctx, imp, t, tarball); err != nil {
+		return nil, err
+	}
+	root, files, n, err := s.untarCore(ctx, tarball, path.Join(tmp, "tree"))
+	if err != nil {
+		return nil, err
+	}
+	_ = tree.RemoveAll(tarball)
+	entries, err := s.walk(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkLayout(entries); err != nil {
+		return nil, err
+	}
+	if _, ok := files["VERSION"]; ok {
+		v, err := s.readSmall(path.Join(root, "VERSION"))
 		if err != nil {
 			return nil, err
 		}
-		res.Files[e.rel] = sum
-		res.Bytes += n
-	}
-	if req.Files != nil {
-		for p, want := range req.Files {
-			if got, ok := res.Files[p]; !ok {
-				return nil, invalid("files: " + p + " is not in the bundle")
-			} else if got != want {
-				return nil, invalid("sha256 mismatch for " + p)
-			}
-		}
-		for p := range res.Files {
-			if _, ok := req.Files[p]; !ok {
-				return nil, invalid("bundle contains unlisted file " + p)
-			}
+		if first, _, _ := strings.Cut(v, "\n"); strings.TrimSpace(first) != ver {
+			return nil, invalid("bundle VERSION " + strconv.Quote(strings.TrimSpace(first)) + " does not match " + ver)
 		}
 	}
-	if _, ok := res.Files["VERSION"]; ok {
-		v, err := s.readSmall(path.Join(tmp, "VERSION"))
-		if err != nil {
-			return nil, err
-		}
-		if first, _, _ := strings.Cut(v, "\n"); strings.TrimSpace(first) != req.Version {
-			return nil, invalid("bundle VERSION " + strconv.Quote(strings.TrimSpace(first)) + " does not match " + req.Version)
-		}
-	}
-	res.StagedAt = s.deps.Clock.Now()
-	res.Path = s.stagedPath(req.Version)
+	res := StageResult{Version: ver, Path: s.stagedPath(ver), Files: files, Bytes: n, StagedAt: s.deps.Clock.Now(),
+		Source: req.BundlePath, BundleID: m.BundleID, KeyID: imp.v.KeyID.String(), Channel: m.Channel,
+		ReleaseSeq: m.ReleaseSeq, Target: t.Path, TargetSHA256: t.SHA256}
 	meta, _ := json.MarshalIndent(res, "", "  ")
-	w, err := tree.Create(path.Join(tmp, stagedMeta), 0o600)
+	w, err := tree.Create(path.Join(root, stagedMeta), 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -403,6 +343,9 @@ func (s *Service) stage(ctx context.Context, req StageRequest, progress func(str
 		err = cerr
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := s.saveHeader(ver, imp.v); err != nil {
 		return nil, err
 	}
 	progress("activating staged copy")
@@ -415,22 +358,26 @@ func (s *Service) stage(ctx context.Context, req StageRequest, progress func(str
 			}
 		}
 	}
-	if err := tree.Rename(tmp, res.Path); err != nil {
+	if err := tree.Rename(root, res.Path); err != nil {
 		return nil, err
 	}
 	ok = true
+	_ = tree.RemoveAll(tmp)
 	return res, nil
 }
 
-// cleanStagingTmp removes partial staging directories left by a crash.
+// cleanStagingTmp removes partial staging directories and bundle copies
+// left by a crash.
 func (s *Service) cleanStagingTmp() {
-	names, err := s.deps.Tree.ReadDir(s.stagedDir())
-	if err != nil {
-		return
-	}
-	for _, n := range names {
-		if strings.HasPrefix(n, ".tmp-") {
-			_ = s.deps.Tree.RemoveAll(path.Join(s.stagedDir(), n))
+	for _, d := range []string{s.stagedDir(), s.bundlesDir()} {
+		names, err := s.deps.Tree.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		for _, n := range names {
+			if strings.HasPrefix(n, ".") {
+				_ = s.deps.Tree.RemoveAll(path.Join(d, n))
+			}
 		}
 	}
 }
@@ -451,6 +398,21 @@ func (s *Service) staged() []string {
 		}
 	}
 	return out
+}
+
+// stagedInfo reads staged/<v>/STAGED.json.
+func (s *Service) stagedInfo(v string) (StageResult, error) {
+	var res StageResult
+	f, err := s.deps.Tree.Open(path.Join(s.stagedPath(v), stagedMeta))
+	if err != nil {
+		return res, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxStagedMeta))
+	if err != nil {
+		return res, err
+	}
+	return res, json.Unmarshal(b, &res)
 }
 
 func (s *Service) linkTarget(name string) string {
@@ -550,6 +512,10 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) (*Job, erro
 	if !slices.Contains(s.staged(), req.Version) {
 		return nil, notFound("version " + req.Version + " is not staged")
 	}
+	info, err := s.stagedInfo(req.Version)
+	if err != nil {
+		return nil, contracts.Errf(contracts.ErrInternal, "staged "+req.Version+": unreadable "+stagedMeta+": "+err.Error())
+	}
 	commit, err := commitSeconds(req.CommitTimeout)
 	if err != nil {
 		return nil, err
@@ -560,7 +526,12 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) (*Job, erro
 	if err := s.checkMaintenance(req.Force); err != nil {
 		return nil, err
 	}
-	params := map[string]string{"version": req.Version}
+	// The release policy may have moved on since staging (another release
+	// was activated in between).
+	if err := s.checkReleaseSeq(info.ReleaseSeq); err != nil {
+		return nil, err
+	}
+	params := map[string]string{"version": req.Version, "release_seq": strconv.FormatUint(info.ReleaseSeq, 10)}
 	if commit > 0 {
 		params["commit_timeout"] = strconv.Itoa(commit)
 	}
@@ -584,7 +555,8 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) (*Job, erro
 }
 
 // Rollback starts `csd-install --rollback` as a transient unit. An explicit
-// rollback supersedes a pending commit.
+// rollback supersedes a pending commit. It is the only way back to an older
+// release: staging never accepts one (anti-rollback, release_seq).
 func (s *Service) Rollback(ctx context.Context, req RollbackRequest) (*Job, error) {
 	j, err := s.startRollback(ctx, req, req.Force)
 	if err == nil {
@@ -629,7 +601,8 @@ func (s *Service) startRollback(ctx context.Context, req RollbackRequest, force 
 }
 
 // updateDone reports the versions after an installer run, removes the staged
-// copy once it is current and opens the commit window if one was requested.
+// copy once it is current, raises the anti-rollback floor and opens the
+// commit window if one was requested.
 func (s *Service) updateDone(_ context.Context, j *Job, ok bool) (any, error) {
 	v, _ := s.GetVersions()
 	if ok && j.Kind == KindActivate {
@@ -639,6 +612,9 @@ func (s *Service) updateDone(_ context.Context, j *Job, ok bool) (any, error) {
 		}
 		if want != "" {
 			_ = s.deps.Tree.RemoveAll(s.stagedPath(want))
+			if seq, err := strconv.ParseUint(j.Params["release_seq"], 10, 64); err == nil {
+				s.raiseFloor(seq, want)
+			}
 			if d := commitTimeoutParam(j); d > 0 {
 				s.expectCommit(v.Current, d)
 			}
@@ -675,16 +651,35 @@ func (s *Service) registerUpdate(mux *http.ServeMux, az httpx.Authorizer) {
 		j, err := s.Rollback(r.Context(), req)
 		replyJob(w, j, err)
 	}))
+	mux.HandleFunc("POST /agent/v1/system/update/trust", httpx.Guard(az, ActionUpdate, func(w http.ResponseWriter, r *http.Request) {
+		var req TrustRequest
+		if err := httpx.Decode(r, &req); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		res, err := s.UpdateTrust(req)
+		httpx.Reply(w, res, err)
+	}))
+	mux.HandleFunc("POST /agent/v1/system/images/load", httpx.Guard(az, ActionUpdate, func(w http.ResponseWriter, r *http.Request) {
+		var req ImageLoadRequest
+		if err := httpx.Decode(r, &req); err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		j, err := s.LoadImage(req)
+		if errors.Is(err, errNoRuntime) {
+			httpx.WriteJSON(w, http.StatusNotImplemented, map[string]any{"error": contracts.Errf(contracts.ErrUnavailable, err.Error())})
+			return
+		}
+		replyJob(w, j, err)
+	}))
 	s.registerCommit(mux, az)
 	versions := httpx.Guard(az, ActionSystemRead, func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.GetVersions()
 		httpx.Reply(w, v, err)
 	})
 	mux.HandleFunc("GET /agent/v1/system/update/versions", versions) // alias
-	mux.HandleFunc("GET /agent/v1/system/versions", httpx.Guard(az, ActionSystemRead, func(w http.ResponseWriter, r *http.Request) {
-		v, err := s.GetVersions()
-		httpx.Reply(w, v, err)
-	}))
+	mux.HandleFunc("GET /agent/v1/system/versions", versions)
 }
 
 // replyJob writes 202 {operation_id, job} or the error.

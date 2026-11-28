@@ -21,6 +21,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os/exec"
 	"path"
 	"slices"
 	"sync"
@@ -29,6 +30,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/httpx"
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/persist"
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/sys"
+	"github.com/perrosenlind/consoleserver/internal/bundle"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
@@ -90,9 +92,17 @@ type Config struct {
 	// /run/csd/agent/mnt: the agent's RuntimeDirectory is the only writable
 	// part of /run inside its sandbox).
 	CredDir string
-	// StageSourceRoots are the directories a staged core bundle may be copied
-	// from (default <StateDir>/updates/staging and <StateDir>/updates/incoming).
-	StageSourceRoots []string
+	// UploadDir is the only directory a signed bundle may be staged from
+	// (default <StateDir>/updates/uploads, written by the app's update
+	// service). The bundle is copied into a root-only directory before it is
+	// verified, so later changes to the upload cannot affect what is installed.
+	UploadDir string
+	// TrustDir holds the minisign public keys trusted to sign bundles and
+	// the revocation list (default /etc/csd/trusted-keys, root-owned).
+	TrustDir string
+	// Arch is the host platform matched against bundle targets (default
+	// bundle.HostArch(), e.g. "linux/arm64").
+	Arch string
 	// Owner ("user:group") gets the root directory of a freshly mounted POSIX
 	// filesystem (chown + chmod 0750). Empty disables.
 	Owner string
@@ -118,6 +128,12 @@ type Deps struct {
 	LockHeld func(path string) (bool, error)
 	// Rand supplies job ids and confirm tokens (default crypto/rand).
 	Rand io.Reader
+	// FreeBytes reports the free space of the filesystem holding a host
+	// path (default statfs). An error skips the free-space check.
+	FreeBytes func(path string) (int64, error)
+	// LookPath finds a container runtime for images/load (default
+	// exec.LookPath).
+	LookPath func(name string) (string, error)
 }
 
 // Service owns the system endpoints.
@@ -126,10 +142,11 @@ type Service struct {
 	deps Deps
 	log  *slog.Logger
 
-	jobs   *jobManager
-	mounts *mountManager
-	power  *powerManager
-	update *updateState
+	jobs    *jobManager
+	mounts  *mountManager
+	power   *powerManager
+	update  *updateState
+	trustMu sync.Mutex // serialises trust-store rotations
 
 	ctx       context.Context // canceled by Close
 	cancel    context.CancelFunc
@@ -139,8 +156,15 @@ type Service struct {
 
 // paths derived from Config.
 func (s *Service) watchdogDir() string { return path.Join(s.cfg.StateDir, "watchdog") }
-func (s *Service) stagedDir() string   { return path.Join(s.cfg.StateDir, "updates", "staged") }
 func (s *Service) mntRoot() string     { return path.Join(s.cfg.StateDir, "mnt") }
+
+// Root-only update directories. They live below <state>/system (created by
+// the agent and the installer as root:root 0700), never below
+// <state>/updates, which the csd user owns and could rearrange.
+func (s *Service) systemDir() string  { return path.Join(s.cfg.StateDir, "system") }
+func (s *Service) stagedDir() string  { return path.Join(s.systemDir(), "staged") }
+func (s *Service) bundlesDir() string { return path.Join(s.systemDir(), "bundles") }
+func (s *Service) headersDir() string { return path.Join(s.systemDir(), "releases") }
 
 // New builds the service. It does not change the system; call Start.
 func New(cfg Config, d Deps) (*Service, error) {
@@ -156,8 +180,14 @@ func New(cfg Config, d Deps) (*Service, error) {
 	if cfg.CredDir == "" {
 		cfg.CredDir = "/run/csd/agent/mnt"
 	}
-	if len(cfg.StageSourceRoots) == 0 {
-		cfg.StageSourceRoots = []string{path.Join(cfg.StateDir, "updates", "staging"), path.Join(cfg.StateDir, "updates", "incoming")}
+	if cfg.UploadDir == "" {
+		cfg.UploadDir = path.Join(cfg.StateDir, "updates", "uploads")
+	}
+	if cfg.TrustDir == "" {
+		cfg.TrustDir = bundle.DefaultTrustDir
+	}
+	if cfg.Arch == "" {
+		cfg.Arch = bundle.HostArch()
 	}
 	if cfg.JobPoll <= 0 {
 		cfg.JobPoll = 2 * time.Second
@@ -168,7 +198,7 @@ func New(cfg Config, d Deps) (*Service, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	for _, p := range append([]string{cfg.StateDir, cfg.LibDir, cfg.Installer, cfg.CredDir}, cfg.StageSourceRoots...) {
+	for _, p := range []string{cfg.StateDir, cfg.LibDir, cfg.Installer, cfg.CredDir, cfg.UploadDir, cfg.TrustDir} {
 		if !path.IsAbs(p) || path.Clean(p) != p || p == "/" {
 			return nil, errors.New("system: config path must be clean, absolute and not /: " + p)
 		}
@@ -193,6 +223,12 @@ func New(cfg Config, d Deps) (*Service, error) {
 	}
 	if d.Rand == nil {
 		d.Rand = rand.Reader
+	}
+	if d.FreeBytes == nil {
+		d.FreeBytes = freeBytes
+	}
+	if d.LookPath == nil {
+		d.LookPath = exec.LookPath
 	}
 	s := &Service{cfg: cfg, deps: d, log: cfg.Log.With("component", "system")}
 	s.jobs = newJobManager(s, path.Join(cfg.StateDir, "system", "jobs.json"))

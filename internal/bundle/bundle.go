@@ -34,6 +34,9 @@ type Verified struct {
 	ManifestBytes  []byte
 	KeyID          KeyID
 	TrustedComment string
+	// Signature is the parsed manifest signature; Signature.MarshalText re-creates the .minisig
+	// member, so the header can be stored and re-verified later with VerifyHeader.
+	Signature *Signature
 }
 
 // Target returns the manifest target with the given member path.
@@ -220,20 +223,52 @@ func ReadHeader(r io.Reader, ts *TrustStore) (*Verified, *tar.Reader, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if ts == nil {
-		return nil, nil, ErrUntrustedKey
-	}
-	pk, err := ts.Lookup(sig.KeyID)
+	v, err := authenticate(mb, sig, m, ts)
 	if err != nil {
 		return nil, nil, err
 	}
+	return v, tr, nil
+}
+
+// VerifyHeader authenticates a manifest and its .minisig file (the first two members of a bundle,
+// stored separately, e.g. by the host agent to re-derive a key rotation later) against ts and
+// validates the manifest. It reads no payload.
+func VerifyHeader(manifest, signature []byte, ts *TrustStore) (*Verified, error) {
+	if int64(len(manifest)) > MaxManifestSize {
+		return nil, badf("%s larger than %d bytes", ManifestName, MaxManifestSize)
+	}
+	if len(signature) > maxSigFileLen {
+		return nil, badf("%s larger than %d bytes", SignatureName, maxSigFileLen)
+	}
+	sig, err := ParseSignature(signature)
+	if err != nil {
+		return nil, err
+	}
+	m := new(Manifest)
+	dec := json.NewDecoder(bytes.NewReader(manifest))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(m); err != nil {
+		return nil, invalidf("%v", err)
+	}
+	return authenticate(manifest, sig, m, ts)
+}
+
+// authenticate checks sig over mb with the trusted key it names and validates m.
+func authenticate(mb []byte, sig *Signature, m *Manifest, ts *TrustStore) (*Verified, error) {
+	if ts == nil {
+		return nil, ErrUntrustedKey
+	}
+	pk, err := ts.Lookup(sig.KeyID)
+	if err != nil {
+		return nil, err
+	}
 	if err := sig.Verify(pk, mb); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := m.Validate(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return &Verified{Manifest: m, ManifestBytes: mb, KeyID: sig.KeyID, TrustedComment: sig.TrustedComment}, tr, nil
+	return &Verified{Manifest: m, ManifestBytes: mb, KeyID: sig.KeyID, TrustedComment: sig.TrustedComment, Signature: sig}, nil
 }
 
 // Progress is called after each verified chunk with bytes done and the total payload size.

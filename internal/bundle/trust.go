@@ -195,7 +195,12 @@ func (t *TrustStore) Rotation(v *Verified) (Rotation, error) {
 // <id>.pub files, revocations appended to the revoked file.
 func (t *TrustStore) Apply(dir string, r Rotation) error {
 	if dir != "" {
+		// Explicit modes: the trust dir must stay readable by the unprivileged services that verify
+		// bundles whatever the caller's umask (the host agent runs with UMask=0027).
 		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
 			return err
 		}
 		for _, pk := range r.Add {
@@ -206,6 +211,10 @@ func (t *TrustStore) Apply(dir string, r Rotation) error {
 		if len(r.Revoke) > 0 {
 			f, err := os.OpenFile(filepath.Join(dir, RevokedFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 			if err != nil {
+				return err
+			}
+			if err := f.Chmod(0o644); err != nil {
+				f.Close()
 				return err
 			}
 			for _, id := range r.Revoke {
