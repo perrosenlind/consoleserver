@@ -1,10 +1,10 @@
 // Responsive pane toolbar: the identity (title) always wins; lower-priority
 // controls move into the "⋯" overflow menu as the header gets narrower.
 
-export type HeaderControl = 'timestamps' | 'search' | 'export' | 'cli' | 'bookmark' | 'popout' | 'fullscreen' | 'lines' | 'break' | 'settings';
+export type HeaderControl = 'timestamps' | 'search' | 'export' | 'cli' | 'bookmark' | 'popout' | 'fullscreen' | 'copy' | 'clear' | 'lines' | 'break' | 'settings';
 
 /** Order in which controls are hidden (first goes first). LOCK, LOG, TX and ⋯ are never hidden. */
-export const HIDE_ORDER: HeaderControl[] = ['timestamps', 'search', 'export', 'cli', 'bookmark', 'popout', 'fullscreen', 'lines', 'break', 'settings'];
+export const HIDE_ORDER: HeaderControl[] = ['timestamps', 'search', 'export', 'cli', 'bookmark', 'popout', 'fullscreen', 'clear', 'copy', 'lines', 'break', 'settings'];
 
 /** Approximate rendered widths in px. */
 const COST: Record<HeaderControl, number> = {
@@ -15,6 +15,8 @@ const COST: Record<HeaderControl, number> = {
   bookmark: 28,
   popout: 28,
   fullscreen: 28,
+  copy: 28,
+  clear: 28,
   lines: 76,
   break: 54,
   settings: 28,

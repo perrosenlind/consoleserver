@@ -21,6 +21,7 @@ import { useWidth } from '../ui/useWidth';
 import { detectBaudFlow } from './adapterSettings';
 import { hiddenControls, type HeaderControl } from './headerLayout';
 import { identityOf } from './identity';
+import { formatCombo } from '../shortcuts/shortcuts';
 
 /** terminal-plus glue (highlighter, CLI assist/library, replay, log search, export), loaded on first pane. */
 type PlusModule = typeof import('./plus');
@@ -330,7 +331,7 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
   const vendorInfo = plus?.p.vendor.value;
   const ident = identityOf(s, adaptersById.value, devicesById.value, vendorInfo);
   const serial = s?.kind === 'serial';
-  const present: HeaderControl[] = ['timestamps', 'search', 'export', 'bookmark', 'fullscreen'];
+  const present: HeaderControl[] = ['timestamps', 'search', 'export', 'bookmark', 'fullscreen', 'copy', 'clear'];
   if (plus) present.push('cli');
   if (!standalone) present.push('popout');
   if (serial) present.push('lines', 'break', 'settings');
@@ -338,6 +339,10 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
   const shown = (c: HeaderControl) => !hid.has(c);
   const ownerLabel = act.txOwnerLabel(s);
   const tsOn = ctl.showTimestamps.value;
+  const clearKey = settings.value.bindings.clearTerminal;
+  const clearTip = `Clear console view (screen + scrollback in this browser${clearKey ? `, ${formatCombo(clearKey)}` : ''}). Sends nothing to the device and does not delete the server log.`;
+  const copyTip = 'Copy content: the selection, or the whole terminal buffer as plain text when nothing is selected (Ctrl/⌘+Shift+C copies a selection)';
+  const doCopy = () => void act.copyPaneContent(ctl);
 
   return (
     <div
@@ -431,6 +436,16 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
           <button class={`toggle rec ${s?.logging ? 'on' : ''}`} title={s?.logging ? 'Stop logging' : 'Start logging'} disabled={!s} onClick={() => s && act.setLogging(s, !s.logging, ctl)}>
             <Icon name="rec" size={10} /> LOG
           </button>
+          {shown('copy') && (
+            <button class="icon-btn" title={copyTip} aria-label="Copy content" onClick={doCopy}>
+              <Icon name="copy" />
+            </button>
+          )}
+          {shown('clear') && (
+            <button class="icon-btn" title={clearTip} aria-label="Clear console view" onClick={() => ctl.clear()}>
+              <Icon name="eraser" />
+            </button>
+          )}
           {shown('bookmark') && (
             <button class="icon-btn" title="Bookmark…" disabled={!s} onClick={() => s && act.addBookmark(s, ctl)}>
               <Icon name="star" />
@@ -504,6 +519,16 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
                         </button>
                       </>
                     )}
+                    {hid.has('copy') && (
+                      <button title={copyTip} onClick={doCopy}>
+                        Copy content
+                      </button>
+                    )}
+                    {hid.has('clear') && (
+                      <button title={clearTip} onClick={() => ctl.clear()}>
+                        Clear console (local view)
+                      </button>
+                    )}
                     {hid.has('bookmark') && <button disabled={!s} onClick={() => s && act.addBookmark(s, ctl)}>Bookmark…</button>}
                     {hid.has('search') && <button onClick={() => setSearchOpen(true)}>Search</button>}
                     {hid.has('timestamps') && <button onClick={() => ctl.setTimestampDisplay(!tsOn, tsFormatter())}>{tsOn ? '✓ ' : ''}Timestamps</button>}
@@ -538,7 +563,11 @@ function LivePane({ paneId, sessionId, standalone }: { paneId: string; sessionId
                     <hr />
                   </>
                 )}
-                <button onClick={() => ctl.clear()}>Clear screen (local)</button>
+                {!hid.has('clear') && (
+                  <button title={clearTip} onClick={() => ctl.clear()}>
+                    Clear screen (local)
+                  </button>
+                )}
                 <button onClick={() => ctl.reconnect()}>Reconnect stream</button>
                 {lock === 'mine' && s && <button onClick={() => act.releaseLock(s, ctl)}>Release config lock</button>}
                 {!standalone && (

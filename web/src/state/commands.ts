@@ -177,6 +177,10 @@ export function runShortcut(a: ShortcutAction): boolean {
     case 'newTab':
       applyLayout({ kind: 'tabs' });
       return true;
+    case 'clearTerminal':
+      if (c) c.clear();
+      else toast('No active terminal', 'info');
+      return true;
     case 'closePane':
       if (workspace.value.activePane) {
         const pid = workspace.value.activePane;

@@ -98,6 +98,13 @@ export function defaultCreateTerminal(opts: ITerminalOptions): { term: TermLike;
 /** Bounded per-pane event log for the info popover. */
 export const MAX_PANE_EVENTS = 50;
 
+const ANSI_RE = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()*+][0-~]|\x1b[@-~]/g;
+
+/** Removes ANSI/VT escape sequences (CSI, OSC, 2-char ESC) from text. */
+export function stripAnsi(s: string): string {
+  return s.replace(ANSI_RE, '');
+}
+
 export class TermController {
   readonly el: HTMLDivElement;
   readonly termHost: HTMLDivElement;
@@ -309,7 +316,7 @@ export class TermController {
   private onKey(e: KeyboardEvent): boolean {
     if (e.type !== 'keydown') return true;
     const k = e.key.toLowerCase();
-    if (e.ctrlKey && e.shiftKey && !e.altKey && k === 'c') {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && k === 'c') {
       if (this.term.hasSelection()) void this.deps.copy?.(this.term.getSelection());
       e.preventDefault();
       return false;
@@ -520,6 +527,23 @@ export class TermController {
     for (let i = 0; i < b.length; i++) out.push(b.getLine(i)?.translateToString(true) ?? '');
     while (out.length && out[out.length - 1] === '') out.pop();
     return out.join('\n') + '\n';
+  }
+
+  /**
+   * Text for the pane's Copy button: the selection if there is one,
+   * otherwise the whole buffer (scrollback + screen) as plain text with
+   * trailing whitespace trimmed. null when there is nothing to copy.
+   */
+  copyContent(): { text: string; lines: number; selection: boolean } | null {
+    const selection = this.term.hasSelection();
+    const raw = selection ? this.term.getSelection() : this.bufferContents('text');
+    const text = stripAnsi(raw)
+      .split('\n')
+      .map((l) => l.replace(/[ \t\r]+$/, ''))
+      .join('\n')
+      .replace(/\n+$/, '');
+    if (!text.trim()) return null;
+    return { text, lines: text.split('\n').length, selection };
   }
 
   clear(): void {

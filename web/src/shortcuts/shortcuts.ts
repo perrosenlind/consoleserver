@@ -18,7 +18,8 @@ export type ShortcutAction =
   | 'splitRow'
   | 'splitColumn'
   | 'newTab'
-  | 'closePane';
+  | 'closePane'
+  | 'clearTerminal';
 
 export type Bindings = Record<ShortcutAction, string | null>;
 
@@ -36,6 +37,7 @@ export const ACTION_LABELS: Record<ShortcutAction, string> = {
   splitColumn: 'Split stacked',
   newTab: 'New tab',
   closePane: 'Close pane',
+  clearTerminal: 'Clear terminal view (local only)',
 };
 
 export const DEFAULT_BINDINGS: Bindings = {
@@ -52,6 +54,7 @@ export const DEFAULT_BINDINGS: Bindings = {
   splitColumn: 'Ctrl+Alt+-',
   newTab: 'Ctrl+Alt+T',
   closePane: null,
+  clearTerminal: null, // unbound by default
 };
 
 export interface KeyLike {
