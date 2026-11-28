@@ -142,7 +142,10 @@ type ExportRequest struct {
 
 // LogExporter is implemented by the broker log service: it reads the on-disk
 // .csl segments for the range and writes an export file, returning its ref
-// (e.g. a path below files/exports/).
+// (e.g. a path below files/exports/). Background logging is off by default
+// (§16), so implementers must fill the part of [From,To) not covered by log
+// segments from the broker session ring (architecture §11: pre-trigger =
+// segments + ring); otherwise the pre-trigger window is empty.
 type LogExporter interface {
 	ExportLog(ctx context.Context, req ExportRequest) (ref string, err error)
 }

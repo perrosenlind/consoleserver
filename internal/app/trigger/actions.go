@@ -522,7 +522,7 @@ func (a *IncidentAction) Execute(ctx context.Context, f *Fire, p map[string]any)
 	if err != nil {
 		return err
 	}
-	if a.Exporter == nil || paramString(p, "export") == "false" {
+	if a.Exporter == nil || p["export"] == false || paramString(p, "export") == "false" {
 		return nil
 	}
 	a.mu.Lock()

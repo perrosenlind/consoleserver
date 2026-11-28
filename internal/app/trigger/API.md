@@ -61,7 +61,7 @@ expand in string params.
 | `start_pcap` | `interface`, `filter?`, `pre` (60s), `post` (5m), `max_bytes?` | `PcapStarter` |
 | `run_macro` | `macro_id`, `session_id?`, `vars?` | `MacroRunner` |
 | `run_workflow` | `workflow_id`, `inputs?` (fire context passed as `Trigger`) | `WorkflowRunner` |
-| `capture_incident` | `pre` (60s), `post` (5m), `format` text\|raw\|csl, `export` ("false" disables) | Logging + Bookmarker + `LogExporter` + Publisher |
+| `capture_incident` | `pre` (60s), `post` (5m), `format` text\|raw\|csl, `export` (`false` or `"false"` disables) | Logging + Bookmarker + `LogExporter` + Publisher |
 
 `capture_incident` keeps no console data in RAM: it enables logging until match+post, bookmarks the
 match, publishes `trigger.incident` (`data.from/to/log_ref/pre_logged`), and after the post window

@@ -294,10 +294,14 @@ type EventSource struct {
 
 func (EventSource) Kind() Kind { return KindEvent }
 
+// Fetch reads the whole window (bounded to 20 store pages) before sorting by
+// TS: event IDs follow publish order, which can differ from TS order (e.g.
+// trigger fires published after an action-queue backlog), so stopping at
+// q.Limit in ID order could skip events behind the cursor.
 func (s EventSource) Fetch(ctx context.Context, q Query) ([]Item, error) {
 	var out []Item
 	eq := events.Query{From: q.From, To: q.To, Limit: 1000, Desc: q.Desc}
-	for pages := 0; pages < 20 && len(out) < q.Limit; pages++ {
+	for pages := 0; pages < 20; pages++ {
 		page, err := s.Store.Query(ctx, eq)
 		if err != nil {
 			return nil, err
@@ -323,6 +327,15 @@ func (s EventSource) Fetch(ctx context.Context, q Query) ([]Item, error) {
 			break
 		}
 		eq.Cursor = page.NextCursor
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if q.Desc {
+			return less(out[j], out[i])
+		}
+		return less(out[i], out[j])
+	})
+	if q.Limit > 0 && len(out) > q.Limit {
+		out = out[:q.Limit]
 	}
 	return out, nil
 }

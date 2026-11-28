@@ -426,6 +426,9 @@ func TestIncidentAction(t *testing.T) {
 	if err := a.Execute(context.Background(), f, map[string]any{"export": "false"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.Execute(context.Background(), f, map[string]any{"export": false}); err != nil {
+		t.Fatal(err)
+	}
 	clk.Advance(time.Hour)
 	if len(exp.req) != n {
 		t.Fatal("export=false must not export")
