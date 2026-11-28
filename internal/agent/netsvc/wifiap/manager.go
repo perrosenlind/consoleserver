@@ -39,6 +39,9 @@ type Config struct {
 
 	Binary string // default "hostapd"
 	RunDir string // default /run/csd/hostapd (must be tmpfs)
+	// ProfilesPath stores named AP profiles (see profiles.go); "" disables
+	// the profile endpoints.
+	ProfilesPath string
 	MaxAPs int    // default 2
 
 	MinBackoff, MaxBackoff time.Duration
@@ -73,8 +76,9 @@ type Manager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu  sync.Mutex
-	aps map[string]*ap
+	mu       sync.Mutex
+	aps      map[string]*ap
+	profiles map[string]Spec
 }
 
 // New returns a Manager.
@@ -98,7 +102,9 @@ func New(cfg Config) *Manager {
 		cfg.Log = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, aps: map[string]*ap{}}
+	m := &Manager{cfg: cfg, ctx: ctx, cancel: cancel, aps: map[string]*ap{}, profiles: map[string]Spec{}}
+	m.loadProfiles()
+	return m
 }
 
 // ConfigPath returns the hostapd config path of id.

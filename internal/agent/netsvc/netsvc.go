@@ -28,6 +28,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/syslogd"
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/tools"
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/wifiap"
+	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/wificlient"
 )
 
 // Authorizer is the authorization hook used by Register (re-exported from
@@ -88,9 +89,11 @@ type Service struct {
 	NAT       *nat.Manager
 	WiFi      *wifiap.Manager
 	ServiceAP *wifiap.ServiceAPs
-	NTP       *ntp.Manager
-	Syslog    *syslogd.Manager
-	PCAP      *pcap.Manager
+	// WiFiClient manages Wi-Fi client (station) profiles via NetworkManager.
+	WiFiClient *wificlient.Manager
+	NTP        *ntp.Manager
+	Syslog     *syslogd.Manager
+	PCAP       *pcap.Manager
 }
 
 // New builds all managers. It does not change the system; call Start.
@@ -152,10 +155,22 @@ func New(cfg Config, d Deps) (*Service, error) {
 	s.WiFi = wifiap.New(wifiap.Config{
 		Runner: d.Runner, FS: d.FS, Mgmt: s.Mgmt, Clock: d.Clock, Store: store, Log: log("wifiap"),
 		SecretSource: cfg.SecretSource, RunDir: filepath.Join(cfg.RunDir, "hostapd"),
+		ProfilesPath: filepath.Join(netDir, "wifiap-profiles.json"),
 	})
 	s.ServiceAP = wifiap.NewServiceAPs(wifiap.ServiceAPConfig{
 		AP: s.WiFi, DNSMasq: s.DNSMasq, NAT: s.NAT, Netlink: d.Netlink, Store: store,
 		SecretSource: cfg.SecretSource, Log: log("serviceap"),
+	})
+	apf := wificlient.NewWifiAPFallback(s.WiFi, s.ServiceAP)
+	s.WiFiClient = wificlient.New(wificlient.Config{
+		Runner: d.Runner, FS: d.FS, Clock: d.Clock, Mgmt: s.Mgmt, Log: log("wificlient"), StateDir: netDir,
+		IfacePending: func() string {
+			if t := s.Iface.Pending(); t != nil {
+				return t.ID
+			}
+			return ""
+		},
+		APs: apf, Fallback: apf, SecretSource: cfg.SecretSource,
 	})
 	s.NTP = ntp.NewManager(d.FS, d.Runner, d.Netlink, store, log("ntp"))
 	s.Syslog = syslogd.NewManager(syslogd.Options{Netlink: d.Netlink, Store: store, Clock: d.Clock,
@@ -202,9 +217,11 @@ func (s *Service) Restorers() map[string]persist.Restorer {
 
 // StartReport summarizes Start.
 type StartReport struct {
-	Management []string       `json:"management"`
-	Reverted   string         `json:"reverted_transaction,omitempty"`
-	Reconcile  persist.Result `json:"reconcile"`
+	Management []string `json:"management"`
+	Reverted   string   `json:"reverted_transaction,omitempty"`
+	// RevertedWiFi is a Wi-Fi client transaction reverted at start.
+	RevertedWiFi string         `json:"reverted_wifi_transaction,omitempty"`
+	Reconcile    persist.Result `json:"reconcile"`
 }
 
 // Start runs the crash-safety and restore sequence: revert any management
@@ -223,6 +240,13 @@ func (s *Service) Start(ctx context.Context) (StartReport, error) {
 	if tx != nil {
 		rep.Reverted = tx.ID
 	}
+	wtx, err := s.WiFiClient.RecoverPending(ctx)
+	if err != nil {
+		s.log.Error("reverting pending wifi transaction failed", "err", err)
+	}
+	if wtx != nil {
+		rep.RevertedWiFi = wtx.ID
+	}
 	mg, err := s.RefreshManagement()
 	if err != nil {
 		s.log.Warn("cannot resolve management interfaces; using configured names only", "err", err)
@@ -238,6 +262,7 @@ func (s *Service) Start(ctx context.Context) (StartReport, error) {
 	if err := s.NAT.Settle(ctx); err != nil {
 		s.log.Error("nat settle failed", "err", err)
 	}
+	s.WiFiClient.Start(ctx)
 	return rep, nil
 }
 
@@ -250,6 +275,7 @@ func (s *Service) Register(mux *http.ServeMux, az Authorizer) {
 	s.NAT.Register(mux, az)
 	s.WiFi.Register(mux, az)
 	s.ServiceAP.Register(mux, az)
+	s.WiFiClient.Register(mux, az)
 	s.NTP.Register(mux, az)
 	s.Syslog.Register(mux, az)
 	s.PCAP.Register(mux, az)
@@ -264,6 +290,7 @@ func (s *Service) Register(mux *http.ServeMux, az Authorizer) {
 func (s *Service) Close(ctx context.Context) {
 	s.PCAP.Close()
 	s.Syslog.Close()
+	s.WiFiClient.Close(ctx)
 	s.ServiceAP.Close(ctx)
 	s.WiFi.Close()
 	s.DNSMasq.Close()
