@@ -112,11 +112,11 @@ func (f *fakeNM) get(uuid string) *fakeConn {
 func (f *fakeNM) handle(c sys.Cmd) (sys.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(c.Args) < 2 || c.Args[0] != "LC_ALL=C" || c.Args[1] != "nmcli" {
+	if len(c.Args) < 3 || c.Args[0] != "LC_ALL=C.UTF-8" || c.Args[1] != "LANGUAGE=C" || c.Args[2] != "nmcli" {
 		f.t.Errorf("unexpected env invocation %v", c.Args)
 		return sys.Result{}, errors.New("bad invocation")
 	}
-	a := c.Args[2:]
+	a := c.Args[3:]
 	line := strings.Join(a, " ")
 	if err := f.failFor(line); err != nil {
 		return sys.Result{}, err

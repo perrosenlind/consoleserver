@@ -4,7 +4,7 @@
 // (§46, §47, §88). It also implements the optional offline fallback: when no
 // known network connects, a configured service AP is started on the radio.
 //
-// Backend: nmcli through sys.Runner (`env LC_ALL=C nmcli -t -e yes ...`),
+// Backend: nmcli through sys.Runner (`env LC_ALL=C.UTF-8 LANGUAGE=C nmcli -t -e yes ...`),
 // no D-Bus dependency.
 //
 // Ownership: csd-managed profiles are NM keyfiles authored by csd at
@@ -258,6 +258,9 @@ func (m *Manager) view(ctx context.Context) (snapshotView, error) {
 			p.Name = strings.TrimPrefix(p.ConnectionID, csdIDPrefix)
 			if k, err := m.readKeyfile(row.UUID); err == nil {
 				p.HasPassphrase = k.PSK != ""
+				if k.SSID != "" {
+					p.SSID, p.SSIDHex = displaySSID(k.SSID) // exact bytes, not nmcli's rendering
+				}
 			}
 		}
 		p.IsManagement = p.Active && m.cfg.Mgmt != nil && m.cfg.Mgmt.IsManagement(p.ActiveDevice)
@@ -481,7 +484,7 @@ func (m *Manager) createLocked(ctx context.Context, req ProfileRequest, v *snaps
 		return "", unavailable("persist wificlient state: %v", err)
 	}
 	m.log.Info("wifi client profile created", "id", uuid, "ssid", req.SSID, "priority", prio)
-	v.profiles = append(v.profiles, Profile{ID: uuid, Name: req.Name, Managed: true, SSID: req.SSID, AutoconnectPriority: prio})
+	v.profiles = append(v.profiles, Profile{ID: uuid, Name: req.Name, Managed: true, AutoconnectPriority: prio})
 	return uuid, nil
 }
 
@@ -985,7 +988,7 @@ func (m *Manager) Adopt(ctx context.Context, id string, req AdoptRequest) (Chang
 		return ChangeResult{}, conflict("profile %s is already managed by csd", id)
 	}
 	r := ProfileRequest{
-		Name: req.Name, SSID: p.SSID, Hidden: p.Hidden, Security: p.Security, Interface: p.Interface,
+		Name: req.Name, SSID: p.SSID, SSIDHex: p.SSIDHex, Hidden: p.Hidden, Security: p.Security, Interface: p.Interface,
 		IPv4: p.IPv4, IPv6: p.IPv6, Metered: p.Metered, MACRandomization: p.MACRandomization, Priority: req.Priority,
 	}
 	if r.Name == "" {
@@ -1051,10 +1054,10 @@ func (m *Manager) Scan(ctx context.Context, dev, rescan string) ([]ScanResult, e
 	if err == nil {
 		known := map[string]string{}
 		for i := len(v.profiles) - 1; i >= 0; i-- { // highest priority wins
-			known[v.profiles[i].SSID] = v.profiles[i].ID
+			known[v.profiles[i].rawSSID()] = v.profiles[i].ID
 		}
 		for i := range res {
-			res[i].Known = known[res[i].SSID]
+			res[i].Known = known[res[i].rawSSID()]
 		}
 		m.recordSeenLocked(v, res)
 	}

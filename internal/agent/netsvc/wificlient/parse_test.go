@@ -63,7 +63,7 @@ func TestParseScanFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := parseScan(string(b), "wlan0")
-	if len(res) != 5 {
+	if len(res) != 7 {
 		t.Fatalf("%d results: %+v", len(res), res)
 	}
 	want := ScanResult{InUse: true, SSID: "LabNet", BSSID: "02:00:00:00:00:01", Channel: 6, FreqMHz: 2437, RateMbps: 130, Signal: 82, Security: "WPA2", Interface: "wlan0"}
@@ -78,6 +78,50 @@ func TestParseScanFixture(t *testing.T) {
 	}
 	if res[3].SSID != "" || res[4].SSID != `Back\Slash` {
 		t.Fatalf("%+v %+v", res[3], res[4])
+	}
+	if res[5].SSID != "Linn o Eriks Nätverk" || res[5].SSIDHex != "" {
+		t.Fatalf("UTF-8 SSID must round-trip: %+v", res[5])
+	}
+	// Invalid UTF-8: escaped for display, exact bytes preserved in ssid_hex.
+	if res[6].SSID != `Caf\xe9 Wi\xfei` || res[6].SSIDHex != "436166e9205769fe69" || res[6].rawSSID() != "Caf\xe9 Wi\xfei" {
+		t.Fatalf("%+v", res[6])
+	}
+}
+
+func TestParseScanPlainTextFallback(t *testing.T) {
+	// An nmcli without SSID-HEX would answer with the text; keep it usable.
+	res := parseScan(" :02\\:00\\:00\\:00\\:00\\:09:Plain Net:1:2412 MHz:54 Mbit/s:50:WPA2\n", "wlan0")
+	if len(res) != 1 || res[0].SSID != "Plain Net" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestDisplaySSID(t *testing.T) {
+	cases := []struct{ raw, disp, hex string }{
+		{"Linn o Eriks Nätverk", "Linn o Eriks Nätverk", ""},
+		{"a b:c", "a b:c", ""},
+		{"", "", ""},
+		{"\xff\xfe", `\xff\xfe`, "fffe"},
+		{"tab\there", `tab\x09here`, "7461620968657265"},
+		{"ok\xc3", `ok\xc3`, "6f6bc3"},
+	}
+	for _, c := range cases {
+		d, h := displaySSID(c.raw)
+		if d != c.disp || h != c.hex {
+			t.Errorf("displaySSID(%q) = %q, %q; want %q, %q", c.raw, d, h, c.disp, c.hex)
+		}
+		if got := rawSSID(d, h); got != c.raw {
+			t.Errorf("rawSSID round trip %q -> %q", c.raw, got)
+		}
+	}
+	if rawSSID("x", "zz") != "x" {
+		t.Error("bad hex must fall back to the display form")
+	}
+	if _, err := decodeSSIDHex(strings.Repeat("aa", 33)); err == nil {
+		t.Error("33 bytes accepted")
+	}
+	if _, err := decodeSSIDHex("zz"); err == nil {
+		t.Error("non-hex accepted")
 	}
 }
 

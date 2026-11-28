@@ -72,6 +72,8 @@ export function IfaceSelect(p: {
   onChange: (v: string) => void;
   label?: string;
   anyLabel?: string;
+  /** Value of the "any" option (default ""). Tools use "auto" (route lookup). */
+  anyValue?: string;
   filter?: (i: NetInterface) => boolean;
   required?: boolean;
   id?: string;
@@ -81,7 +83,7 @@ export function IfaceSelect(p: {
     <label class="field">
       <span>{p.label ?? 'Interface'}</span>
       <select id={p.id} value={p.value} onChange={(e) => p.onChange(e.currentTarget.value)} aria-label={p.label ?? 'Interface'} required={p.required}>
-        {p.anyLabel !== undefined && <option value="">{p.anyLabel}</option>}
+        {p.anyLabel !== undefined && <option value={p.anyValue ?? ''}>{p.anyLabel}</option>}
         {p.anyLabel === undefined && !p.value && <option value="">Select…</option>}
         {list.map((i) => (
           <option value={i.name}>{ifaceLabel(i)}</option>

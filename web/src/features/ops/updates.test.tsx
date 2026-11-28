@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toasts } from '../../state/toasts';
 import { DialogHost } from '../../ui/dialogs';
-import { setOpsFetch, type UpdateJob } from './api';
+import { normalizeUpdateStatus, setOpsFetch, type UpdateJob } from './api';
 import { InspectView, JobView, UpdatesTab, applyBlockers, bundleVersion, compareVersions, isActive } from './UpdatesTab';
 import { file, inspectResult, opsBackend, type OpsBackend } from './testkit';
 
@@ -39,6 +39,11 @@ describe('update helpers', () => {
     expect(compareVersions('v1.2', '1.2.0')).toBe(0);
     expect(compareVersions('1.2.0-rc1', '1.3')).toBe(-1);
   });
+  it('fills current/previous from the install state or running version', () => {
+    expect(normalizeUpdateStatus({ current_version: '', version: 'v1', install: { current: 'bbf06e3', previous: '3b07264' } } as never)).toMatchObject({ current_version: 'bbf06e3', previous_version: '3b07264', rollback_available: true });
+    expect(normalizeUpdateStatus({ current_version: '', version: 'v1' } as never)).toMatchObject({ current_version: 'v1', previous_version: undefined, rollback_available: false });
+    expect(normalizeUpdateStatus({ current_version: '1.0', rollback_available: false, previous_version: '0.9' })).toMatchObject({ current_version: '1.0', rollback_available: false });
+  });
   it('derives blockers and version', () => {
     expect(applyBlockers(inspectResult())).toEqual([]);
     expect(applyBlockers(inspectResult({ signature: { status: 'untrusted', message: 'key X' } }))[0]).toMatch(/untrusted: key X/);
@@ -71,7 +76,8 @@ describe('UpdatesTab', () => {
       return { id: 'j1', state: step === 'committed' ? 'succeeded' : 'running', step, progress: 0.5, backup_id: 'pre-1', health: [{ check: 'broker', status: 'ok' }] };
     });
     render(<Host />);
-    await screen.findByText('1.4.2');
+    await screen.findByText('Previous (rollback target)');
+    expect(screen.getAllByText('1.4.2').length).toBeGreaterThan(0);
     expect(screen.getByText('openssl')).toBeTruthy();
     expect(screen.queryByText('tcpdump')).toBeNull();
     fireEvent.change(screen.getByLabelText('Update bundle'), { target: { files: [file('csd-bundle-1.tar')] } });
@@ -212,5 +218,14 @@ describe('UpdatesTab', () => {
     cleanup();
     render(<InspectView r={inspectResult({ manifest: { bundle_id: 'm', targets: [{ type: 'plugin', id: 'p', version: '1' }] } })} onApply={() => {}} onDiscard={() => {}} />);
     expect(screen.getByText('any')).toBeTruthy();
+  });
+});
+
+describe('installed release card', () => {
+  it('renders current and previous from the nested install state', async () => {
+    be.on('GET', '/system/updates/status', () => ({ version: 'dev', install: { current: '3b07264', previous: 'bbf06e3' }, job: null }));
+    render(<Host />);
+    await screen.findByText('3b07264');
+    expect(screen.getAllByText('bbf06e3').length).toBeGreaterThan(0);
   });
 });

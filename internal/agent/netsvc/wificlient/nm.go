@@ -2,6 +2,7 @@ package wificlient
 
 import (
 	"context"
+	"encoding/hex"
 	"net/netip"
 	"path"
 	"strconv"
@@ -18,14 +19,16 @@ const (
 )
 
 // nm runs nmcli through the Runner. Every invocation is
-// `env LC_ALL=C nmcli ...` so that state words are untranslated, and uses
-// terse output with escaping (`-t -e yes`) where output is parsed.
+// `env LC_ALL=C.UTF-8 LANGUAGE=C nmcli ...`: untranslated words, and UTF-8 so
+// that non-ASCII SSIDs and names are not mangled to '?' (plain LC_ALL=C does).
+// Parsed output never depends on words (state is read from numeric codes) and
+// uses terse output with escaping (`-t -e yes`).
 type nm struct {
 	r sys.Runner
 }
 
 func (n nm) run(ctx context.Context, args ...string) (string, error) {
-	res, err := n.r.Run(ctx, sys.Cmd{Name: "env", Args: append([]string{"LC_ALL=C", "nmcli"}, args...)})
+	res, err := n.r.Run(ctx, sys.Cmd{Name: "env", Args: append([]string{"LC_ALL=C.UTF-8", "LANGUAGE=C", "nmcli"}, args...)})
 	if err != nil {
 		return "", err
 	}
@@ -134,7 +137,8 @@ const (
 	nmStateActivated    = 100
 )
 
-const scanFields = "IN-USE,BSSID,SSID,CHAN,FREQ,RATE,SIGNAL,SECURITY"
+// SSID-HEX (not SSID) so the exact bytes survive any locale or escaping.
+const scanFields = "IN-USE,BSSID,SSID-HEX,CHAN,FREQ,RATE,SIGNAL,SECURITY"
 
 func (n nm) scan(ctx context.Context, dev, rescan string) ([]ScanResult, error) {
 	args := []string{"-t", "-e", "yes", "-f", scanFields, "device", "wifi", "list"}
@@ -170,8 +174,13 @@ func parseScan(out, dev string) []ScanResult {
 		if nmEmpty(sec) {
 			sec = "none"
 		}
+		raw := f[2]
+		if b, err := hex.DecodeString(strings.TrimSpace(f[2])); err == nil {
+			raw = string(b)
+		} // else: an nmcli without SSID-HEX support answered with plain text
+		disp, hx := displaySSID(raw)
 		res = append(res, ScanResult{
-			InUse: strings.TrimSpace(f[0]) == "*", BSSID: f[1], SSID: f[2], Channel: leadingInt(f[3]),
+			InUse: strings.TrimSpace(f[0]) == "*", BSSID: f[1], SSID: disp, SSIDHex: hx, Channel: leadingInt(f[3]),
 			FreqMHz: leadingInt(f[4]), RateMbps: leadingInt(f[5]), Signal: leadingInt(f[6]), Security: sec, Interface: dev,
 		})
 	}
@@ -246,7 +255,6 @@ func profileFromShow(row connRow, m map[string][]string) (Profile, bool) {
 	}
 	p := Profile{
 		ID: row.UUID, Name: row.Name, ConnectionID: row.Name, Filename: row.Filename,
-		SSID:                first(m, "802-11-wireless.ssid"),
 		Hidden:              first(m, "802-11-wireless.hidden") == "yes",
 		Autoconnect:         first(m, "connection.autoconnect") != "no",
 		Interface:           first(m, "connection.interface-name"),
@@ -256,6 +264,7 @@ func profileFromShow(row connRow, m map[string][]string) (Profile, bool) {
 		MACRandomization:    first(m, "802-11-wireless.cloned-mac-address"),
 		AutoconnectPriority: row.Priority,
 	}
+	p.SSID, p.SSIDHex = displaySSID(first(m, "802-11-wireless.ssid"))
 	if nmEmpty(p.Interface) {
 		p.Interface = ""
 	}

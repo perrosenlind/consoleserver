@@ -108,6 +108,8 @@ export function normalizeDashboard(v: unknown): HealthDashboard & DashboardExtra
     power: Object.keys(th).length
       ? {
           available: true,
+          source: str(th.source),
+          partial: th.partial === true,
           undervoltage: th.under_voltage === true,
           throttled: th.throttled === true,
           freq_capped: th.freq_capped === true,

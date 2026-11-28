@@ -462,14 +462,20 @@ func (s *Service) DeleteUpload(id string) error {
 
 // Status is the service overview.
 type Status struct {
-	Version           string        `json:"version"`
-	Arch              string        `json:"arch"`
-	Busy              bool          `json:"busy"`
-	Job               *Job          `json:"job,omitempty"`
-	Install           *InstallState `json:"install,omitempty"`
-	InstallError      string        `json:"install_error,omitempty"`
-	ChannelConfigured bool          `json:"channel_configured"`
-	OSPackages        bool          `json:"os_packages"`
+	Version      string        `json:"version"`
+	Arch         string        `json:"arch"`
+	Busy         bool          `json:"busy"`
+	Job          *Job          `json:"job,omitempty"`
+	Install      *InstallState `json:"install,omitempty"`
+	InstallError string        `json:"install_error,omitempty"`
+	// CurrentVersion / PreviousVersion / RollbackAvailable are the flat form the web UI renders:
+	// the agent's installed releases (current/previous symlinks), with the running binary's
+	// version as the fallback for current when the agent cannot be asked.
+	CurrentVersion    string `json:"current_version"`
+	PreviousVersion   string `json:"previous_version,omitempty"`
+	RollbackAvailable bool   `json:"rollback_available"`
+	ChannelConfigured bool   `json:"channel_configured"`
+	OSPackages        bool   `json:"os_packages"`
 }
 
 // Status reports the running version, the current/last job and (if available) the agent state.
@@ -488,6 +494,14 @@ func (s *Service) Status(ctx context.Context) Status {
 		} else {
 			st.InstallError = err.Error()
 		}
+	}
+	st.CurrentVersion = st.Version
+	if st.Install != nil {
+		if st.Install.Current != "" {
+			st.CurrentVersion = st.Install.Current
+		}
+		st.PreviousVersion = st.Install.Previous
+		st.RollbackAvailable = st.Install.Previous != ""
 	}
 	return st
 }

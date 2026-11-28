@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // keyfile is the content of a csd-authored NetworkManager keyfile
@@ -93,7 +94,7 @@ func kfUnescape(s string) string {
 // unambiguous; otherwise the byte-list form ("76;97;98;") that NM's
 // keyfile reader also accepts.
 func ssidValue(s string) string {
-	plain := s != "" && s[len(s)-1] != ' ' && s[0] != ' '
+	plain := s != "" && s[len(s)-1] != ' ' && s[0] != ' ' && utf8.ValidString(s)
 	digitsOnly := true
 	for i := 0; i < len(s); i++ {
 		c := s[i]

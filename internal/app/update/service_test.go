@@ -203,6 +203,9 @@ func TestApplyCoreHappyPath(t *testing.T) {
 	if st.Version != "1.5.0" || st.Busy || st.Install == nil || st.Job == nil {
 		t.Fatalf("status = %+v", st)
 	}
+	if st.CurrentVersion != "1.0.0" || st.PreviousVersion != "0.9.0" || !st.RollbackAvailable {
+		t.Fatalf("flat versions from the agent = %+v", st)
+	}
 	// Re-applying: core already installed -> nothing to do.
 	if _, err := s.Apply(ctx, u.ID, ApplyOptions{Confirm: true}); code(err) != contracts.ErrConflict {
 		t.Fatalf("reapply err = %v", err)
@@ -286,6 +289,8 @@ func TestApplyNoInstallerSkipsCore(t *testing.T) {
 	}
 	if st := s.Status(context.Background()); st.Install != nil {
 		t.Fatal("install state without installer")
+	} else if st.CurrentVersion != st.Version || st.PreviousVersion != "" || st.RollbackAvailable {
+		t.Fatalf("fallback versions = %+v", st)
 	}
 }
 
@@ -545,6 +550,8 @@ func TestRollback(t *testing.T) {
 	}
 	if st := s2.Status(ctx); st.InstallError == "" {
 		t.Fatal("install error not reported")
+	} else if st.CurrentVersion != st.Version || st.RollbackAvailable {
+		t.Fatalf("agent unreachable must fall back to the running version: %+v", st)
 	}
 	s2.Wait()
 	// No installer.

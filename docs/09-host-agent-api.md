@@ -499,7 +499,8 @@ Rules:
   default 10 s): `{ts, cpu_percent, mem_total_bytes, mem_available_bytes, temps[], storage[{path, total_bytes,
   free_bytes, used_pct}], throttle{raw, under_voltage, freq_capped, throttled, soft_temp_limit, *_occurred},
   net[], conditions{}, collect_errors[]}`. Throttle flags come from the firmware (`get_throttled` via sysfs, else
-  `vcgencmd`) and are omitted on other platforms. Storage paths default to `/` and the state dir
+  `vcgencmd`, else the `rpi_volt` hwmon driver: under-voltage only, `partial: true`, "occurred" tracked since agent start);
+  `throttle.source` is `sysfs`, `vcgencmd` or `hwmon`. They are omitted on other platforms. Storage paths default to `/` and the state dir
   (`agent.storage_paths`).
 - Conditions and thresholds: `undervoltage`, `freq_capped`, `throttled`, `soft_temp_limit`, `temperature_high`
   (≥ 80 °C), `memory_low` (available < 5 %), `storage_low` (used ≥ 90 %). Each transition emits a `HostEvent`

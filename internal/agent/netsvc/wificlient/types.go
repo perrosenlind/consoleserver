@@ -55,7 +55,8 @@ type Profile struct {
 	Managed             bool     `json:"managed"` // csd-managed (editable)
 	Storage             Storage  `json:"storage"`
 	Filename            string   `json:"filename,omitempty"`
-	SSID                string   `json:"ssid"`
+	SSID                string   `json:"ssid"`               // display form (escaped when not valid UTF-8)
+	SSIDHex             string   `json:"ssid_hex,omitempty"` // exact bytes, only when SSID is escaped
 	Hidden              bool     `json:"hidden"`
 	Security            Security `json:"security"`
 	HasPassphrase       bool     `json:"has_passphrase"`
@@ -77,6 +78,7 @@ type Profile struct {
 type ProfileRequest struct {
 	Name             string   `json:"name"`
 	SSID             string   `json:"ssid"`
+	SSIDHex          string   `json:"ssid_hex,omitempty"` // exact SSID bytes (hex); overrides ssid, for non-UTF-8 SSIDs from a scan
 	Hidden           bool     `json:"hidden,omitempty"`
 	Security         Security `json:"security"`
 	Passphrase       Secret   `json:"passphrase,omitempty"`
@@ -176,13 +178,25 @@ func validName(s string) error {
 
 // normalize validates r (except the passphrase) and fills defaults.
 func (r *ProfileRequest) normalize() error {
+	if r.SSIDHex != "" {
+		raw, err := decodeSSIDHex(r.SSIDHex)
+		if err != nil {
+			return err
+		}
+		if raw == "" {
+			return invalid("ssid must be 1..32 bytes")
+		}
+		r.SSID = raw
+		if r.Name == "" {
+			r.Name, _ = displaySSID(raw)
+		}
+	} else if err := ValidSSID(r.SSID); err != nil {
+		return err
+	}
 	if r.Name == "" {
 		r.Name = r.SSID
 	}
 	if err := validName(r.Name); err != nil {
-		return err
-	}
-	if err := ValidSSID(r.SSID); err != nil {
 		return err
 	}
 	if r.Security == "" {
@@ -258,7 +272,8 @@ func (r ProfileRequest) autoconnect() bool { return r.Autoconnect == nil || *r.A
 // ScanResult is one BSS seen by a scan.
 type ScanResult struct {
 	InUse     bool   `json:"in_use"`
-	SSID      string `json:"ssid"` // empty for hidden networks
+	SSID      string `json:"ssid"`               // empty for hidden networks; escaped when not valid UTF-8
+	SSIDHex   string `json:"ssid_hex,omitempty"` // exact bytes, only when SSID is escaped
 	BSSID     string `json:"bssid"`
 	Channel   int    `json:"channel"`
 	FreqMHz   int    `json:"freq_mhz"`

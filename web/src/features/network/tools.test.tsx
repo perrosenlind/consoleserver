@@ -61,6 +61,23 @@ describe('tools', () => {
     expect(within(t).getByText('0.52 ms')).toBeTruthy();
   });
 
+  it.each([
+    ['ping', 'Ping', <PingTool />, 'Host', '192.0.2.1'],
+    ['traceroute', 'Trace', <TracerouteTool />, 'Host', '192.0.2.1'],
+    ['dns', 'Lookup', <DnsTool />, 'Name', 'host.example'],
+    ['tcp-test', 'Test', <TcpTool />, 'Host', '192.0.2.1'],
+  ] as const)('%s sends iface "auto" for the default interface', async (tool, label, el, field, val) => {
+    h.raw.set(`POST /network/tools/${tool}`, () => ndjson([]));
+    render(el);
+    const sel = screen.getByLabelText('Interface') as HTMLSelectElement;
+    expect(sel.value).toBe('auto');
+    expect([...sel.options].map((o) => o.value)).not.toContain('');
+    fireEvent.input(screen.getByLabelText(field), { target: { value: val } });
+    fireEvent.click(screen.getByText(label).closest('button') as HTMLButtonElement);
+    await waitFor(() => expect(h.rawCalls.length).toBeGreaterThan(0));
+    expect(body().iface).toBe('auto');
+  });
+
   it('stop aborts a running stream', async () => {
     h.raw.set('POST /network/tools/ping', (init) => ndjson([{ type: 'reply', seq: 1, from: '192.0.2.1', bytes: 64, rtt_ms: 1 }], { hang: true, signal: init?.signal }));
     render(<PingTool />);

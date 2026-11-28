@@ -176,7 +176,7 @@ function Dashboard({ dash, th }: { dash: HealthDashboard & DashboardExtra; th: T
           ) : (
             <table class="table compact">
               <tbody>
-                {POWER_FLAGS.map((f) => {
+                {POWER_FLAGS.filter((f) => !s.power!.partial || f.key === 'undervoltage').map((f) => {
                   const st = powerState(s.power!, f.key);
                   return (
                     <tr key={f.key}>
@@ -189,6 +189,11 @@ function Dashboard({ dash, th }: { dash: HealthDashboard & DashboardExtra; th: T
                 })}
               </tbody>
             </table>
+          )}
+          {s.power && s.power.available !== false && s.power.partial && (
+            <p class="muted small" data-testid="power-partial">
+              Only under-voltage is available{s.power.source ? ` (source: ${s.power.source})` : ''}; throttling and frequency flags need firmware access.
+            </p>
           )}
         </section>
       </div>

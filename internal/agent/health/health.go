@@ -35,6 +35,12 @@ type Throttle struct {
 	FreqCappedOccurred    bool   `json:"freq_capped_occurred"`
 	ThrottledOccurred     bool   `json:"throttled_occurred"`
 	SoftTempLimitOccurred bool   `json:"soft_temp_limit_occurred"`
+	// Source says where the flags came from: "sysfs" (firmware get_throttled
+	// file), "vcgencmd" or "hwmon" (rpi_volt driver).
+	Source string `json:"source,omitempty"`
+	// Partial is true when the source reports only under-voltage; the other
+	// flags are then unknown (false), not "clear".
+	Partial bool `json:"partial,omitempty"`
 }
 
 // DecodeThrottled decodes the firmware bitmask: bits 0-3 are current
@@ -129,6 +135,7 @@ type Collector struct {
 
 	mu      sync.Mutex
 	prevCPU []uint64
+	uvSeen  bool // under-voltage observed via hwmon since the agent started
 	latest  Snapshot
 	conds   map[string]bool
 }
@@ -259,14 +266,16 @@ func (c *Collector) temps() []Temp {
 
 func (c *Collector) throttle() (*Throttle, error) {
 	b, err := os.ReadFile(c.sys("devices", "platform", "soc", "soc:firmware", "get_throttled"))
+	source := "sysfs"
 	var raw string
 	if err == nil {
 		raw = string(b)
 	} else {
+		source = "vcgencmd"
 		run := c.Vcgencmd
 		if run == nil {
 			if _, lerr := exec.LookPath("vcgencmd"); lerr != nil {
-				return nil, nil // not a Pi (or no firmware interface): not an error
+				return c.hwmonThrottle() // no vcgencmd: try the rpi_volt hwmon driver
 			}
 			run = func() (string, error) {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -277,6 +286,10 @@ func (c *Collector) throttle() (*Throttle, error) {
 		}
 		raw, err = run()
 		if err != nil {
+			// vcgencmd often cannot open /dev/vcio in a sandboxed unit.
+			if t, _ := c.hwmonThrottle(); t != nil {
+				return t, nil
+			}
 			return nil, fmt.Errorf("health: vcgencmd: %w", err)
 		}
 	}
@@ -285,7 +298,44 @@ func (c *Collector) throttle() (*Throttle, error) {
 		return nil, err
 	}
 	t := DecodeThrottled(v)
+	t.Source = source
 	return &t, nil
+}
+
+// hwmonThrottle reads the rpi_volt hwmon driver (kernel 6.x, no firmware
+// sysfs file): in0_lcrit_alarm is 1 while under-voltage is active. The
+// "occurred since boot" flag is tracked in-process (it starts at agent start).
+// Returns nil, nil when there is no rpi_volt device.
+func (c *Collector) hwmonThrottle() (*Throttle, error) {
+	dirs, _ := filepath.Glob(c.sys("class", "hwmon", "hwmon*"))
+	sort.Strings(dirs)
+	for _, d := range dirs {
+		name, err := os.ReadFile(filepath.Join(d, "name"))
+		if err != nil || strings.TrimSpace(string(name)) != "rpi_volt" {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(d, "in0_lcrit_alarm"))
+		if err != nil {
+			return nil, fmt.Errorf("health: rpi_volt: %w", err)
+		}
+		a, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil {
+			return nil, fmt.Errorf("health: rpi_volt alarm %q: %w", strings.TrimSpace(string(b)), err)
+		}
+		now := a != 0
+		if now {
+			c.uvSeen = true
+		}
+		t := Throttle{UnderVoltage: now, UnderVoltageOccurred: c.uvSeen, Source: "hwmon", Partial: true}
+		if t.UnderVoltage {
+			t.Raw |= 1 << 0
+		}
+		if t.UnderVoltageOccurred {
+			t.Raw |= 1 << 16
+		}
+		return &t, nil
+	}
+	return nil, nil
 }
 
 func (c *Collector) netIfs() ([]NetIf, error) {

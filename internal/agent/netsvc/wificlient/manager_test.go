@@ -149,7 +149,7 @@ func TestCreateWritesKeyfileWithoutDisturbing(t *testing.T) {
 	if !strings.Contains(body, "psk="+testPSK) || !strings.Contains(body, "autoconnect-retries=0") || !strings.Contains(body, "hidden=true") {
 		t.Fatal(body)
 	}
-	if !e.ran("env LC_ALL=C nmcli connection load " + path) {
+	if !e.ran("env LC_ALL=C.UTF-8 LANGUAGE=C nmcli connection load " + path) {
 		t.Fatal(e.cmdLines())
 	}
 	if e.ran("connection up") || e.nm.active("wlan0") != netplanUUID {
@@ -893,7 +893,7 @@ func TestScanStatusRadios(t *testing.T) {
 	e.nm.scan = readFixture(t, "scan.txt")
 	q := e.create("Field", "Field-AP: 5G", nil)
 	res, err := e.m.Scan(ctx, "wlan0", "yes")
-	if err != nil || len(res) != 5 || res[0].Known != netplanUUID || res[1].Known != q.ID || res[2].Known != "" {
+	if err != nil || len(res) != 7 || res[0].Known != netplanUUID || res[1].Known != q.ID || res[2].Known != "" {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if !e.ran("device wifi list ifname wlan0 --rescan yes") {
@@ -1000,5 +1000,68 @@ func TestHelpers(t *testing.T) {
 	fs := systest.NewFS()
 	if wipe(fs, "/nope") != nil {
 		t.Fatal("wipe missing")
+	}
+}
+
+func TestNonUTF8SSIDRoundTrip(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.nm.scan = readFixture(t, "scan.txt")
+	// Connect to the scan result with the invalid-UTF-8 SSID using its ssid_hex.
+	res, err := e.m.Scan(ctx, "wlan0", "no")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bad ScanResult
+	for _, r := range res {
+		if r.SSIDHex != "" {
+			bad = r
+		}
+	}
+	if bad.SSID != `Caf\xe9 Wi\xfei` {
+		t.Fatalf("%+v", bad)
+	}
+	p := e.create("", "ignored", func(r *ProfileRequest) { r.SSID, r.SSIDHex = bad.SSID, bad.SSIDHex })
+	if p.Name != bad.SSID {
+		t.Fatalf("name %q", p.Name)
+	}
+	// The keyfile holds the exact bytes (byte-list form), not the escaped text.
+	b, err := e.fs.ReadFile(e.m.keyfilePath(p.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := parseKeyfile(string(b))
+	if err != nil || k.SSID != "Caf\xe9 Wi\xfei" {
+		t.Fatalf("%q %v", k.SSID, err)
+	}
+	if !strings.Contains(string(b), "ssid=67;97;102;233;32;87;105;254;105;") {
+		t.Fatalf("keyfile:\n%s", b)
+	}
+	// Listed escaped with the exact bytes alongside, and matched as known.
+	profs, err := e.m.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Profile
+	for _, q := range profs {
+		if q.ID == p.ID {
+			got = q
+		}
+	}
+	if got.SSID != bad.SSID || got.SSIDHex != bad.SSIDHex {
+		t.Fatalf("%+v", got)
+	}
+	res, _ = e.m.Scan(ctx, "wlan0", "no")
+	for _, r := range res {
+		if r.SSIDHex == bad.SSIDHex && r.Known != p.ID {
+			t.Fatalf("not matched as known: %+v", r)
+		}
+	}
+	// Invalid ssid_hex values are rejected.
+	for _, h := range []string{"zz", strings.Repeat("aa", 33)} {
+		_, err := e.m.Create(ctx, ProfileRequest{SSIDHex: h, Security: SecWPA2, Passphrase: testPSK})
+		if code(err) != contracts.ErrInvalid {
+			t.Fatalf("%q: %v", h, err)
+		}
 	}
 }
