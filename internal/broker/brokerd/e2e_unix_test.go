@@ -21,8 +21,10 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/perrosenlind/consoleserver/internal/agent/agentd"
+	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/sys/systest"
 	"github.com/perrosenlind/consoleserver/internal/agent/portmgr"
 	"github.com/perrosenlind/consoleserver/internal/agent/serialport"
+	"github.com/perrosenlind/consoleserver/internal/agent/system"
 	"github.com/perrosenlind/consoleserver/internal/app/brokerclient"
 	"github.com/perrosenlind/consoleserver/internal/broker/brokerd"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
@@ -215,6 +217,7 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	as.RunDir = t.TempDir() // never /run/csd on the host
 	agent := launch(t, "agent", func(ctx context.Context, ready func(string)) error {
 		return agentd.Run(ctx, as, logs, agentd.Hooks{
 			Opener: func(dev string, s contracts.SerialSettings) (portmgr.Conn, error) {
@@ -224,7 +227,10 @@ func TestEndToEnd(t *testing.T) {
 				return serialport.Open(slavePath, s)
 			},
 			Uevents: func(ctx context.Context) (<-chan struct{}, error) { return make(chan struct{}), nil },
-			Ready:   ready,
+			// No real commands or host files from the system service.
+			SystemDeps: system.Deps{Runner: systest.NewRunner(), FS: systest.NewFS(), Clock: systest.NewClock(),
+				LockHeld: func(string) (bool, error) { return false, nil }},
+			Ready: ready,
 		})
 	})
 

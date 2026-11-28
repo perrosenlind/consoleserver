@@ -17,21 +17,22 @@ import (
 
 // Session is one broker session. Exported methods are safe for concurrent use.
 type Session struct {
-	m         *Manager
-	id        string
-	kind      contracts.SessionKind
-	target    string
-	adapter   AdapterInfo
-	logKey    string
-	created   time.Time
-	ring      *ring.Ring
-	lock      *lock.Lock
-	ep        backend.Endpoint
-	portEP    *backend.PortEndpoint // serial/shell only
-	cursorKey string                // serial only: agent key for cursor persistence
-	persisted atomic.Uint64
-	creds     *contracts.SessionCredentials // ssh/telnet: in memory only, zeroed on close
-	suspended bool                          // set by a broker shutdown that keeps the port open
+	m           *Manager
+	id          string
+	kind        contracts.SessionKind
+	target      string
+	adapter     AdapterInfo
+	logKey      string
+	created     time.Time
+	ring        *ring.Ring
+	lock        *lock.Lock
+	ep          backend.Endpoint
+	portEP      *backend.PortEndpoint // serial/shell only
+	cursorKey   string                // serial only: agent key for cursor persistence
+	persisted   atomic.Uint64
+	persistedAt atomic.Int64                  // unix ns of the last cursor write
+	creds       *contracts.SessionCredentials // ssh/telnet: in memory only, zeroed on close
+	suspended   bool                          // set by a broker shutdown that keeps the port open
 
 	txq    chan *txItem
 	stop   chan struct{} // closed on session close
@@ -223,6 +224,15 @@ func (s *Session) record(closedAt *time.Time) store.SessionRecord {
 		State: state, TXMode: s.mode, HeadSeq: s.ring.HeadSeq(), CreatedAt: s.created, ClosedAt: closedAt}
 }
 
+// persistCursorEvery persists the cursor if at least d passed since the
+// last write.
+func (s *Session) persistCursorEvery(d time.Duration) {
+	if last := s.persistedAt.Load(); last != 0 && time.Since(time.Unix(0, last)) < d {
+		return
+	}
+	s.persistCursor()
+}
+
 func (s *Session) persistCursor() {
 	if s.portEP == nil || s.cursorKey == "" {
 		return
@@ -235,6 +245,7 @@ func (s *Session) persistCursor() {
 	defer cancel()
 	if err := s.m.cfg.Store.SetAgentCursor(ctx, s.cursorKey, seq); err == nil {
 		s.persisted.Store(seq)
+		s.persistedAt.Store(time.Now().UnixNano())
 	}
 }
 

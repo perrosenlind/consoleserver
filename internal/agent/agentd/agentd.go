@@ -255,15 +255,17 @@ func hostCheck(hc *health.Collector) obs.CheckFunc {
 	}
 }
 
-// certCheck reports an expired certificate as failing and one past 2/3 of
-// its lifetime (renewal overdue) as degraded.
+// certCheck reports an expired certificate, or one past 2/3 of its
+// lifetime (renewal overdue), as degraded. It never reports failing: the
+// watchdog must not restart the agent (dropping every console) over a
+// certificate or clock problem a restart cannot fix (ADR-017).
 func certCheck(rot *pki.Rotator) obs.CheckFunc {
 	return func(context.Context) error {
 		leaf := rot.Leaf()
 		now := time.Now()
 		switch {
 		case now.After(leaf.NotAfter):
-			return fmt.Errorf("certificate expired at %s", leaf.NotAfter.Format(time.RFC3339))
+			return obs.Degraded(fmt.Errorf("certificate expired at %s", leaf.NotAfter.Format(time.RFC3339))) // never fail liveness: a restart cannot fix a clock or expiry problem (ADR-017)
 		case rot.NeedsRenewal():
 			return obs.Degraded(fmt.Errorf("certificate renewal due (expires %s)", leaf.NotAfter.Format(time.RFC3339)))
 		}

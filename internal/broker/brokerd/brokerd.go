@@ -320,7 +320,7 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 		_ = health.Register("certificate", func(context.Context) error {
 			leaf := tm.rot.Leaf()
 			if time.Now().After(leaf.NotAfter) {
-				return fmt.Errorf("certificate expired at %s", leaf.NotAfter.Format(time.RFC3339))
+				return obs.Degraded(fmt.Errorf("certificate expired at %s", leaf.NotAfter.Format(time.RFC3339))) // never fail liveness: a restart cannot fix a clock or expiry problem (ADR-017)
 			}
 			if tm.rot.NeedsRenewal() {
 				return obs.Degraded(errors.New("certificate renewal due"))

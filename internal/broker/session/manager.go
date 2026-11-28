@@ -130,12 +130,17 @@ func (m *Manager) sweeper() {
 	}
 }
 
+// cursorPersistEvery bounds periodic cursor writes (SD-card wear); cursors
+// are always written on close/shutdown. A stale cursor only re-delivers
+// output after a crash, it never loses any.
+var cursorPersistEvery = 10 * time.Second
+
 // Sweep expires config locks and persists agent cursors. It runs
 // periodically; tests may call it directly.
 func (m *Manager) Sweep() {
 	for _, s := range m.list() {
 		s.lock.Sweep()
-		s.persistCursor()
+		s.persistCursorEvery(cursorPersistEvery)
 	}
 }
 
