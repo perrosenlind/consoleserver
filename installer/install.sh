@@ -79,6 +79,8 @@ VERSION=""
 ARCH=""
 DIST_NAME=""
 SRC_MANIFEST=""
+INSTALLER_SRC=""         # installer copied into the version dir (the bundle's, not necessarily $0)
+MAINT_FLAG=""
 UNITS_CHANGED=0
 FILE_CHANGED=0
 HEALTH_OK=0
@@ -298,6 +300,24 @@ cleanup() {
 	if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
 		rm -rf "$TMP_DIR"
 	fi
+	if [ -n "$MAINT_FLAG" ]; then
+		rm -f "$MAINT_FLAG"
+	fi
+}
+
+# Maintenance flag: while the installer stops/restarts services, csd-escalate.sh must not escalate
+# (it would reboot the host before the installer's own health check and auto-rollback run).
+# Contents "<pid> <boot_id>"; escalation treats it as active only while that pid is alive in the
+# same boot, so a crashed installer cannot suppress escalation permanently. Lives under
+# /var/lib/csd because csd-recovery (ProtectSystem=strict) may run the installer for rollbacks.
+set_maintenance() {
+	local dir bid
+	if [ "$DRY_RUN" = 1 ]; then return 0; fi
+	dir="$(p "$STATE_DIR")/watchdog"
+	mkdir -p "$dir"
+	bid="$(tr -d '\n' <"${CSD_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" 2>/dev/null || echo unknown)"
+	MAINT_FLAG="$dir/maintenance"
+	printf '%s %s\n' "$$" "$bid" >"$MAINT_FLAG"
 }
 trap cleanup EXIT
 
@@ -537,6 +557,12 @@ resolve_source() {
 		die "cannot find deploy/systemd next to the source or the installer"
 	fi
 	[ -f "$BUNDLE_DIR/scripts/csd-escalate.sh" ] || die "missing $BUNDLE_DIR/scripts/csd-escalate.sh"
+	# `csd-install --upgrade --from <new bundle>` runs the OLD installer; ship the bundle's own.
+	if [ -f "$BUNDLE_DIR/installer/install.sh" ]; then
+		INSTALLER_SRC="$BUNDLE_DIR/installer/install.sh"
+	else
+		INSTALLER_SRC="$SCRIPT_PATH"
+	fi
 	local u
 	for u in $UNITS; do
 		[ -f "$BUNDLE_DIR/deploy/systemd/$u" ] || die "missing unit $BUNDLE_DIR/deploy/systemd/$u"
@@ -574,11 +600,15 @@ compute_manifest() {
 		for b in $BINARIES; do printf '%s  bin/%s\n' "$(sha256_file "$SRC_BIN/$b")" "$b"; done
 		for u in $UNITS; do printf '%s  systemd/%s\n' "$(sha256_file "$BUNDLE_DIR/deploy/systemd/$u")" "$u"; done
 		printf '%s  libexec/csd-escalate.sh\n' "$(sha256_file "$BUNDLE_DIR/scripts/csd-escalate.sh")"
-		printf '%s  libexec/install.sh\n' "$(sha256_file "$SCRIPT_PATH")"
+		printf '%s  libexec/install.sh\n' "$(sha256_file "$INSTALLER_SRC")"
 	}
 }
 
-sanitize_version() { printf '%s' "$1" | tr -c 'A-Za-z0-9._+-' '_' | cut -c1-64; }
+sanitize_version() {
+	local v
+	v="$(printf '%s' "$1" | tr -c 'A-Za-z0-9._+-' '_')"
+	printf '%s' "${v:0:64}"
+}
 
 determine_version() {
 	SRC_MANIFEST="$(compute_manifest)"
@@ -876,7 +906,7 @@ install_version_dir() {
 		run chmod 0644 "$tmp/systemd/$u"
 	done
 	run cp "$BUNDLE_DIR/scripts/csd-escalate.sh" "$tmp/libexec/csd-escalate.sh"
-	run cp "$SCRIPT_PATH" "$tmp/libexec/install.sh"
+	run cp "$INSTALLER_SRC" "$tmp/libexec/install.sh"
 	run chmod 0755 "$tmp/libexec/csd-escalate.sh" "$tmp/libexec/install.sh"
 	if [ "$DRY_RUN" = 0 ]; then
 		printf '%s\n' "$VERSION" >"$tmp/VERSION"
@@ -1510,6 +1540,7 @@ main() {
 	detect_tools
 	if staging && [ "$DRY_RUN" = 0 ]; then mkdir -p "$ROOT"; fi
 	setup_logging
+	set_maintenance
 	if [ "$DRY_RUN" = 1 ]; then info "DRY RUN: no changes will be made"; fi
 	case "$MODE" in
 	install) do_install ;;

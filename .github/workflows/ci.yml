@@ -96,6 +96,8 @@ jobs:
     needs: [go]
     steps:
       - uses: actions/checkout@v4
+      # the agent image runs apt-get in arm stages: needs binfmt/QEMU
+      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: build images (no push)
         run: |

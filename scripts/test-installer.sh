@@ -155,6 +155,7 @@ is-system-running) cat "$st/system-state" 2>/dev/null || echo running ;;
 mask) touch "$st/masked/$1" ;;
 unmask) rm -f "$st/masked/$1" ;;
 restart | start)
+	if [ -n "${FAKE_ROOT:-}" ] && [ -f "$FAKE_ROOT/var/lib/csd/watchdog/maintenance" ]; then echo "maintenance=on during $cmd $*" >>"$FAKE_LOG"; fi
 	if [ -e "$st/fail-restart" ]; then exit 1; fi
 	# simulate a schema migration by the bad version
 	if [ "$bad" = 1 ] && [ -d "$FAKE_ROOT/var/lib/csd/db" ]; then echo migrated >"$FAKE_ROOT/var/lib/csd/db/csd.db"; fi ;;
@@ -692,6 +693,9 @@ file_has "pki ca chowned to root" "$FAKE_LOG" "chown -R root:root .*/pki/ca"
 file_has "watchdog conf" "$R/etc/systemd/system.conf.d/csd-watchdog.conf" "RuntimeWatchdogSec=14s"
 file_has "health checked over https" "$FAKE_LOG" "curl -fsk --max-time 5 https://192.0.2.10:443/api/v1/health"
 eq "installed version" "$(cat "$R/usr/lib/csd/current/VERSION")" "1.0.0"
+covers set_maintenance
+file_has "maintenance flag present while services start" "$FAKE_LOG" "maintenance=on during start csd.target"
+absent "maintenance flag removed on exit" "$R/var/lib/csd/watchdog/maintenance"
 CERT1="$(cat "$R/var/lib/csd/pki/app/cert.pem")"
 echo "# user edit" >>"$R/etc/csd/csd.yaml"
 SNAP1="$(snapshot "$R")"
@@ -736,6 +740,7 @@ eq "current -> 2.0.0" "$(readlink "$R/usr/lib/csd/current")" "2.0.0"
 eq "previous -> 1.0.0" "$(readlink "$R/usr/lib/csd/previous")" "1.0.0"
 file_has "upgrade stops db writers before backup" "$FAKE_LOG" "systemctl stop csd-app.service csd-broker.service"
 file_has "upgrade restarts stack" "$FAKE_LOG" "systemctl restart csd.target"
+file_has "maintenance flag during upgrade restart" "$FAKE_LOG" "maintenance=on during restart csd.target"
 BK="$(find "$R/var/lib/csd/backups" -name 'pre-upgrade-*.tar.gz' | head -n1)"
 exists "pre-upgrade backup" "$BK"
 if tar -tzf "$BK" | grep -q 'var/lib/csd/db/csd.db'; then pass "backup contains db"; else fail "backup contains db"; fi
@@ -930,6 +935,24 @@ if python3 -c 1 >/dev/null 2>&1; then
 fi
 ESC_HMAX=3 esc csd-app
 eq "history trimmed to max" "$(wc -l <"$E/history.jsonl" | tr -d ' ')" 3
+
+covers maintenance_active
+reset_fakes
+rm -rf "$E"
+esc_env 100 boot-m
+printf '%s boot-m\n' "$$" >"$E/maintenance"
+esc csd-app
+eq "maintenance: exits 0" "$RC" 0
+file_lacks "maintenance: no restart" "$FAKE_LOG" "systemctl restart"
+file_has "maintenance: history suppressed" "$E/history.jsonl" "installer running"
+printf '%s other-boot\n' "$$" >"$E/maintenance"
+esc csd-app
+file_has "stale maintenance flag (other boot) ignored" "$FAKE_LOG" "systemctl restart csd-app.service"
+printf '999999 boot-m\n' >"$E/maintenance"
+: >"$FAKE_LOG"
+esc csd-app
+file_has "maintenance flag of dead pid ignored" "$FAKE_LOG" "systemctl restart"
+rm -f "$E/maintenance"
 
 covers reboot_allowed recent_reboots reboot_streak do_reboot enter_recovery_mode
 reset_fakes

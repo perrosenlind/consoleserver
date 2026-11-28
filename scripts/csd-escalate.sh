@@ -44,6 +44,7 @@ REBOOTS="$STATE_DIR/reboots"
 STREAK="$STATE_DIR/reboot-streak"
 RECOVERY_FLAG="$STATE_DIR/recovery-mode"
 RECOVERY_ENV="$STATE_DIR/recovery.env"
+MAINT_FLAG="$STATE_DIR/maintenance"
 
 log() { printf 'csd-escalate: %s\n' "$*" >&2; }
 
@@ -207,9 +208,24 @@ do_reboot() {
 	$SYSTEMCTL reboot
 }
 
+# The installer writes "<pid> <boot_id>" while it restarts services (upgrade, rollback, health
+# wait with auto-rollback). Only honoured while that process is alive in this boot.
+maintenance_active() {
+	local pid bid
+	[ -f "$MAINT_FLAG" ] || return 1
+	read -r pid bid <"$MAINT_FLAG" || true
+	case "${pid:-}" in '' | *[!0-9]*) return 1 ;; esac
+	[ "${bid:-}" = "$(boot_id)" ] || return 1
+	kill -0 "$pid" 2>/dev/null
+}
+
 escalate() {
 	local unit level reason deps
 	unit="$(normalize_unit "$1")"
+	if maintenance_active; then
+		history "$unit" 0 escalation suppressed "installer running (pid $(cut -d' ' -f1 "$MAINT_FLAG"))"
+		return 0
+	fi
 	case "$($SYSTEMCTL is-system-running 2>/dev/null || true)" in
 	stopping)
 		log "system is shutting down, ignoring failure of $unit"

@@ -236,7 +236,13 @@ service crashes / misses WATCHDOG=1
 * **Hardware watchdog**: if `/dev/watchdog` exists, systemd pets it (`RuntimeWatchdogSec=14s`,
   below the bcm2835 limit of ~15 s; `RebootWatchdogSec=2min`). A hung kernel or PID 1 resets the
   board. Those resets are not counted by the escalation script.
-* Escalation is skipped while the system is shutting down.
+* Escalation is skipped while the system is shutting down, and while the installer runs. The
+  installer writes `watchdog/maintenance` (`<pid> <boot_id>`) and removes it on exit, so a
+  crash-looping new version is handled by the installer's health check and auto-rollback rather
+  than by a reboot. The flag only counts while that pid is alive in the same boot.
+* During development, while the binaries are stubs that exit immediately, put
+  `CSD_ESCALATE_REBOOT_MAX=0` in `/etc/csd/escalate.env`. A crash-looping stack then goes to
+  recovery mode instead of rebooting the device.
 
 ## 5. Container deployment
 
