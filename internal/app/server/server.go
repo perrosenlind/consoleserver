@@ -110,6 +110,13 @@ type Config struct {
 	// OnStarted is called by Run once every listener is bound (systemd
 	// READY=1).
 	OnStarted func()
+	// AddrCheckInterval is how often the server re-checks that specific
+	// listener addresses are still assigned to a local interface and that
+	// the self-signed certificate covers the current addresses. Default 30s.
+	AddrCheckInterval time.Duration
+	// InterfaceAddrs lists the local interface addresses (default
+	// net.InterfaceAddrs); overridden by tests.
+	InterfaceAddrs func() ([]net.Addr, error)
 }
 
 // Server serves one handler on all configured listeners.
@@ -125,6 +132,12 @@ type Server struct {
 	cancel  context.CancelFunc
 	base    context.Context
 	dyn     map[string]*dynListener // runtime listeners (AddListener)
+
+	selfSigned *SelfSigned
+	active     []Listener // listeners actually bound (redundant wildcards skipped)
+
+	missMu  sync.Mutex
+	missing map[string]bool // configured addresses not on any interface
 
 	connMu   sync.Mutex
 	newConns map[net.Conn]struct{} // accepted, no request read yet
@@ -170,6 +183,12 @@ func New(cfg Config, handler http.Handler) (*Server, error) {
 	if cfg.BindRetry == 0 {
 		cfg.BindRetry = 30 * time.Second
 	}
+	if cfg.AddrCheckInterval <= 0 {
+		cfg.AddrCheckInterval = 30 * time.Second
+	}
+	if cfg.InterfaceAddrs == nil {
+		cfg.InterfaceAddrs = net.InterfaceAddrs
+	}
 	s := &Server{cfg: cfg, handler: handler, log: cfg.Logger.With("component", "server"), newConns: map[net.Conn]struct{}{}}
 	var selfSigned *SelfSigned
 	for _, l := range cfg.Listeners {
@@ -198,6 +217,7 @@ func New(cfg Config, handler http.Handler) (*Server, error) {
 				}
 			}
 			cfg.Providers[l.Address] = selfSigned
+			s.selfSigned = selfSigned
 		case TLSUploaded:
 			u := &Uploaded{CertFile: l.CertFile, KeyFile: l.KeyFile}
 			if err := u.Load(); err != nil {
@@ -219,7 +239,13 @@ func (s *Server) Start(ctx context.Context) error {
 		return errors.New("server already started")
 	}
 	var lns []net.Listener
+	var active []Listener
 	for _, l := range s.cfg.Listeners {
+		if cover, ok := coveredByWildcard(l, s.cfg.Listeners); ok {
+			s.log.Warn("skipping redundant IPv4 wildcard listener: the dual-stack [::] listener on the same port already serves IPv4",
+				"address", l.Address, "covered_by", cover.Address)
+			continue
+		}
 		ln, err := s.bind(ctx, l.Address)
 		if err != nil {
 			for _, o := range lns {
@@ -228,13 +254,15 @@ func (s *Server) Start(ctx context.Context) error {
 			return fmt.Errorf("bind %s: %w", l.Address, err)
 		}
 		lns = append(lns, ln)
+		active = append(active, l)
 	}
+	s.active = active
 	base, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.cancel = cancel
 	s.base = base
 	s.errs = make(chan error, len(lns))
 	for i, ln := range lns {
-		l := s.cfg.Listeners[i]
+		l := active[i]
 		srv := &http.Server{
 			Handler:           serviceFilter(l.Service, s.handler),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -260,6 +288,8 @@ func (s *Server) Start(ctx context.Context) error {
 			}
 		}()
 	}
+	s.checkListeners(active)
+	go s.monitor(base)
 	return nil
 }
 

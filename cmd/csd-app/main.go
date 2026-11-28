@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -243,7 +244,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	wo := wiring.Options{Config: c, DB: d, Logger: log, Version: obs.Version, Broker: bc, Agent: ac}
+	var srvAtomic atomic.Pointer[server.Server] // read by the health monitor
+	wo := wiring.Options{Config: c, DB: d, Logger: log, Version: obs.Version, Broker: bc, Agent: ac,
+		ListenerIssues: func() []string {
+			if sv := srvAtomic.Load(); sv != nil {
+				return sv.ListenerIssues()
+			}
+			return nil
+		}}
 	if ac != nil {
 		wo.AgentURL, wo.AgentHTTP = c.App.AgentURL, agentHTTP
 		if agentHTTP == nil { // insecure dev: plain HTTP
@@ -270,6 +278,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 
 	srvRef = srv
+	srvAtomic.Store(srv)
 	bg, cancelBG := context.WithCancel(ctx)
 	defer cancelBG()
 	app.Start(bg)

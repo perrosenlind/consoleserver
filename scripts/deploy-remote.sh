@@ -9,6 +9,9 @@
 #   --ssh-opt OPT       extra ssh/scp option (repeatable), e.g. --ssh-opt -p --ssh-opt 2222
 #
 # Everything after `--` is passed to installer/install.sh (e.g. --mgmt-iface eth0, --upgrade).
+# For a host that roams between networks use `-- --listen-any` (alias --mgmt-any): the GUI then
+# listens on [::]:443 (all interfaces, IPv4+IPv6) so it answers on whatever address the host
+# has. v1 has no login: anyone who can reach the host gets full access.
 # The remote user needs passwordless sudo (`sudo -n`); the script refuses and prints the fix
 # otherwise. No hosts are hard-coded.
 #
@@ -34,7 +37,7 @@ die() {
 	exit 1
 }
 
-usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 parse_args() {
 	while [ "$#" -gt 0 ]; do

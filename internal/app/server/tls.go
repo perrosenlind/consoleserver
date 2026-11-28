@@ -86,6 +86,20 @@ func (s *SelfSigned) Load() (generated bool, err error) {
 	return true, nil
 }
 
+// SetHosts replaces the required SAN set and regenerates the certificate
+// when the current one does not cover it. It reports whether a new
+// certificate was generated.
+func (s *SelfSigned) SetHosts(hosts []string) (bool, error) {
+	s.mu.Lock()
+	s.Hosts = hosts
+	ok := s.cert != nil && s.usable(*s.cert)
+	s.mu.Unlock()
+	if ok {
+		return false, nil
+	}
+	return s.Load()
+}
+
 func (s *SelfSigned) usable(c tls.Certificate) bool {
 	if len(c.Certificate) == 0 {
 		return false
@@ -210,7 +224,9 @@ func (s *SelfSigned) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, err
 // SANHosts returns the SAN set for self-signed certificates covering the
 // given listeners: each explicit host, plus every interface address for
 // wildcard listeners, plus the system hostname and localhost.
-func SANHosts(ls []Listener) []string {
+func SANHosts(ls []Listener) []string { return sanHosts(ls, net.InterfaceAddrs) }
+
+func sanHosts(ls []Listener, ifaceAddrs func() ([]net.Addr, error)) []string {
 	set := map[string]bool{"localhost": true}
 	if h, err := os.Hostname(); err == nil && h != "" {
 		set[h] = true
@@ -218,7 +234,7 @@ func SANHosts(ls []Listener) []string {
 	for _, l := range ls {
 		host := l.Host()
 		if IsWildcard(host) {
-			if addrs, err := net.InterfaceAddrs(); err == nil {
+			if addrs, err := ifaceAddrs(); err == nil {
 				for _, a := range addrs {
 					if n, ok := a.(*net.IPNet); ok && !n.IP.IsLinkLocalUnicast() {
 						set[n.IP.String()] = true

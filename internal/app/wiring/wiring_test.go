@@ -561,3 +561,26 @@ func TestWorkflowGlueErrors(t *testing.T) {
 		t.Fatal("no reader")
 	}
 }
+
+func TestAppHealthListenerAddressMissing(t *testing.T) {
+	ok := serviceHealth{}.appHealth()
+	if ok.Status != "ok" || ok.Checks != nil {
+		t.Fatalf("no issues source: %+v", ok)
+	}
+	none := serviceHealth{issues: func() []string { return nil }}.appHealth()
+	if none.Status != "ok" {
+		t.Fatalf("no issues: %+v", none)
+	}
+	h := serviceHealth{issues: func() []string {
+		return []string{"listener_address_missing: 192.0.2.73:443", "listener_address_missing: 198.51.100.7:443"}
+	}}.appHealth()
+	if h.Component != "app" || h.Status != "degraded" ||
+		h.Checks["listener_address_missing"] != "192.0.2.73:443, 198.51.100.7:443" {
+		t.Fatalf("degraded health: %+v", h)
+	}
+	fb := &fakeBroker{FakeBroker: apitest.NewFakeBroker()}
+	hs := serviceHealth{b: fb, issues: func() []string { return []string{"listener_address_missing: 192.0.2.73:443"} }}.ServiceHealth(context.Background())
+	if hs[0].Status != "degraded" {
+		t.Fatalf("ServiceHealth app: %+v", hs[0])
+	}
+}
