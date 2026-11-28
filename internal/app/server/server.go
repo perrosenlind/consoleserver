@@ -58,7 +58,7 @@ func NewHandler(h Handlers, log *slog.Logger) http.Handler {
 	if h.WebUI != nil {
 		mux.Handle("/", h.WebUI)
 	}
-	return recoverer(log, securityHeaders(authz.Middleware(mux)))
+	return recoverer(log, securityHeaders(crossOrigin(authz.Middleware(mux))))
 }
 
 func securityHeaders(next http.Handler) http.Handler {
