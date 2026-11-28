@@ -182,10 +182,10 @@ func packed(ptr, n int) int64 { return int64(ptr)<<32 | int64(n) }
 // first, then alloc, free, call.
 func abiModule(imports []wImport, callBody []byte, data []wData) []byte {
 	types := []wFuncType{
-		{params: []byte{tI32}, results: []byte{tI32}},                 // 0 alloc
-		{params: []byte{tI32, tI32}},                                  // 1 free
+		{params: []byte{tI32}, results: []byte{tI32}},                   // 0 alloc
+		{params: []byte{tI32, tI32}},                                    // 1 free
 		{params: []byte{tI32, tI32, tI32, tI32}, results: []byte{tI64}}, // 2 call
-		{params: []byte{tI32, tI32}, results: []byte{tI64}},           // 3 host fn
+		{params: []byte{tI32, tI32}, results: []byte{tI64}},             // 3 host fn
 	}
 	for i := range imports {
 		imports[i].typ = 3

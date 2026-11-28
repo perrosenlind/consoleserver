@@ -30,17 +30,17 @@ const APIVersion = 1
 type ExtensionPoint string
 
 const (
-	EPFingerprinter  ExtensionPoint = "fingerprinter"
-	EPHighlighter    ExtensionPoint = "highlighter"
-	EPCLILibrary     ExtensionPoint = "cli_library"
-	EPConfigCapture  ExtensionPoint = "config_capture"
-	EPConfigDeploy   ExtensionPoint = "config_deploy"
-	EPConsoleToPCAP  ExtensionPoint = "console_to_pcap"
-	EPEventParser    ExtensionPoint = "event_parser"
-	EPMacroStep      ExtensionPoint = "macro_step"
-	EPWorkflowStep   ExtensionPoint = "workflow_step"
-	EPRiskRules      ExtensionPoint = "risk_rules"
-	EPMCPTools       ExtensionPoint = "mcp_tools"
+	EPFingerprinter ExtensionPoint = "fingerprinter"
+	EPHighlighter   ExtensionPoint = "highlighter"
+	EPCLILibrary    ExtensionPoint = "cli_library"
+	EPConfigCapture ExtensionPoint = "config_capture"
+	EPConfigDeploy  ExtensionPoint = "config_deploy"
+	EPConsoleToPCAP ExtensionPoint = "console_to_pcap"
+	EPEventParser   ExtensionPoint = "event_parser"
+	EPMacroStep     ExtensionPoint = "macro_step"
+	EPWorkflowStep  ExtensionPoint = "workflow_step"
+	EPRiskRules     ExtensionPoint = "risk_rules"
+	EPMCPTools      ExtensionPoint = "mcp_tools"
 )
 
 var knownExtensionPoints = map[ExtensionPoint]bool{
@@ -92,11 +92,11 @@ type Capabilities struct {
 
 // Limits are the resource limits of a plugin (§75). Zero values take defaults.
 type Limits struct {
-	MemoryPages    uint32        `yaml:"memory_pages,omitempty" json:"memory_pages"` // 64 KiB pages
+	MemoryPages    uint32             `yaml:"memory_pages,omitempty" json:"memory_pages"` // 64 KiB pages
 	CallTimeout    contracts.Duration `yaml:"call_timeout,omitempty" json:"call_timeout"`
-	MaxInstances   int           `yaml:"max_instances,omitempty" json:"max_instances"`
-	HostCallBudget int           `yaml:"host_call_budget,omitempty" json:"host_call_budget"` // csd.* calls per invocation
-	KVQuotaBytes   int           `yaml:"kv_quota_bytes,omitempty" json:"kv_quota_bytes"`
+	MaxInstances   int                `yaml:"max_instances,omitempty" json:"max_instances"`
+	HostCallBudget int                `yaml:"host_call_budget,omitempty" json:"host_call_budget"` // csd.* calls per invocation
+	KVQuotaBytes   int                `yaml:"kv_quota_bytes,omitempty" json:"kv_quota_bytes"`
 }
 
 // Defaults and hard ceilings for Limits. Ceilings protect the Pi 3 budget.

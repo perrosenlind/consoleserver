@@ -274,7 +274,10 @@ func TestLifecycleApproveEnableDisableRemove(t *testing.T) {
 		func() error { _, err := env.m.Disable(ctx, "nope"); return err },
 		func() error { _, err := env.m.Approve(ctx, "nope", ""); return err },
 		func() error { _, err := env.m.Rollback(ctx, "nope"); return err },
-		func() error { _, err := env.m.Update(ctx, "nope", bytes.NewReader(pkgSpec{id: "nope"}.tgz(t))); return err },
+		func() error {
+			_, err := env.m.Update(ctx, "nope", bytes.NewReader(pkgSpec{id: "nope"}.tgz(t)))
+			return err
+		},
 		func() error { return env.m.Remove(ctx, "nope") },
 		func() error { _, err := env.m.DataFile("nope", "x"); return err },
 	} {

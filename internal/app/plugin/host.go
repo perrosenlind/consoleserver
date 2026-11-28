@@ -291,7 +291,9 @@ func truncate(s string, n int) string {
 
 // ---- serial --------------------------------------------------------------------
 
-func (cs *callState) sessionAllowed(id string) bool { return id != "" && slices.Contains(cs.sessions, id) }
+func (cs *callState) sessionAllowed(id string) bool {
+	return id != "" && slices.Contains(cs.sessions, id)
+}
 
 func (l *Loaded) principal() contracts.Principal {
 	return contracts.Principal{Name: "plugin:" + l.Manifest.ID, Source: contracts.SourcePlugin, ClientID: "plugin:" + l.Manifest.ID}
