@@ -512,6 +512,11 @@ func (m *Manager) load(ctx context.Context, rec *record) error {
 	}
 	id := rec.st.ID
 	l, err := m.engine.Load(ctx, rec.manifest, m.versionDir(id, rec.st.Current), m.pluginDir(id), *rec.st.Granted)
+	if err == nil {
+		if err = l.Warm(ctx); err != nil {
+			_ = l.Close(ctx)
+		}
+	}
 	if err != nil {
 		m.setErr(rec, err.Error())
 		return err

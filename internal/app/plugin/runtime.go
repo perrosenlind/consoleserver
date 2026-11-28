@@ -459,6 +459,17 @@ type Stats struct {
 	IdleInstances  int           `json:"idle_instances"`
 }
 
+// Warm instantiates one instance (running the guest's _initialize) and
+// parks it in the pool, so start-up failures surface at enable time.
+func (l *Loaded) Warm(ctx context.Context) error {
+	inst, err := l.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	l.release(ctx, inst, true)
+	return nil
+}
+
 // Stats returns counters.
 func (l *Loaded) Stats() Stats {
 	return Stats{Instantiations: l.instantiations.Load(), Calls: l.calls.Load(), Failures: l.failures.Load(),

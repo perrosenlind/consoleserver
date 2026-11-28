@@ -210,3 +210,31 @@ func okEnvelopeModule(result string) []byte {
 	js := []byte(`{"result":` + result + `}`)
 	return abiModule(nil, i64c(packed(256, len(js))), []wData{{256, js}})
 }
+
+// initModule is an ABI module with an _initialize export that traps when
+// trap is set (fails at instantiation, not at compile).
+func initModule(trap bool, result string) []byte {
+	js := []byte(`{"result":` + result + `}`)
+	initBody := []byte(nil)
+	if trap {
+		initBody = opUnreachable
+	}
+	m := wModule{
+		types: []wFuncType{
+			{params: []byte{tI32}, results: []byte{tI32}},
+			{params: []byte{tI32, tI32}},
+			{params: []byte{tI32, tI32, tI32, tI32}, results: []byte{tI64}},
+			{},
+		},
+		funcs: []wFunc{
+			{typ: 0, body: i32c(4096)},
+			{typ: 1},
+			{typ: 2, body: i64c(packed(256, len(js)))},
+			{typ: 3, body: initBody},
+		},
+		memMin:  1,
+		exports: []wExport{{"memory", 2, 0}, {"csd_alloc", 0, 0}, {"csd_free", 0, 1}, {"csd_call", 0, 2}, {"_initialize", 0, 3}},
+		data:    []wData{{256, js}},
+	}
+	return m.encode()
+}

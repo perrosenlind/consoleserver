@@ -419,6 +419,20 @@ func TestColdVsWarmCompile(t *testing.T) {
 		t.Logf("PERF compile %s (%d KiB): %v", label, len(ksWasm)/1024, d)
 		_ = i
 	}
+	// Interpreter (the linux/arm/v7 fallback): compile + instantiate + call.
+	env := newTestEnv(t, EngineConfig{Interpreter: true, CacheDir: t.TempDir()})
+	start := time.Now()
+	l := env.load(t, helloWasm, testManifest("perf.interp"), Capabilities{})
+	compile := time.Since(start)
+	start = time.Now()
+	var r FingerprintResult
+	if err := l.Call(context.Background(), "fingerprint", map[string]string{"text": "Hello OS v1\n"}, &r, CallOptions{}); err != nil || !r.Matched {
+		t.Fatal(r, err)
+	}
+	first := time.Since(start)
+	start = time.Now()
+	_ = l.Call(context.Background(), "fingerprint", map[string]string{"text": "x"}, &r, CallOptions{})
+	t.Logf("PERF interpreter hello: compile=%v instantiate=%v first-call=%v warm-call=%v", compile, l.Stats().LastInitTime, first, time.Since(start))
 }
 
 func TestGuestLimits(t *testing.T) {

@@ -75,13 +75,12 @@ func writeErr(w http.ResponseWriter, err error) {
 func (m *Manager) archiveBody(w http.ResponseWriter, r *http.Request) (io.Reader, error) {
 	lim := m.cfg.Limits.withDefaults()
 	r.Body = http.MaxBytesReader(w, r.Body, lim.MaxArchiveBytes+1<<20)
-	ct, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if ct == "multipart/form-data" {
 		mr, err := r.MultipartReader()
 		if err != nil {
 			return nil, &contracts.Error{Code: contracts.ErrInvalid, Message: "multipart: " + err.Error()}
 		}
-		_ = params
 		for {
 			part, err := mr.NextPart()
 			if err != nil {
