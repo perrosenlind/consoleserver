@@ -175,7 +175,55 @@ func unknownFixture(t *testing.T, factoryAction contracts.RiskAction, tgt Target
 	t.Helper()
 	return newFixture(t, vendorRules(factoryAction), func(c *FilterConfig) {
 		c.Resolve = func(context.Context, contracts.Session) (Target, error) { return tgt, nil }
+		c.ConfirmMode = func() string { return ConfirmPhraseDevice }
 	})
+}
+
+// The global critical-confirmation mode picks the phrase carried in the
+// refusal details and the approval context (default RUN).
+func TestCriticalConfirmationModes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mode  func() string
+		phase string
+		mode2 string
+	}{
+		{"nil = RUN", nil, "RUN", ConfirmPhraseRun},
+		{"bogus = RUN", func() string { return "bogus" }, "RUN", ConfirmPhraseRun},
+		{"run", func() string { return ConfirmPhraseRun }, "RUN", ConfirmPhraseRun},
+		{"device", func() string { return ConfirmPhraseDevice }, "CONSOLE-02", ConfirmPhraseDevice},
+		{"click", func() string { return ConfirmClick }, "", ConfirmClick},
+	} {
+		fx := newFixture(t, vendorRules(contracts.RiskConfirm), func(c *FilterConfig) {
+			c.Resolve = func(context.Context, contracts.Session) (Target, error) {
+				return Target{Device: "d1", DeviceName: "CONSOLE-02"}, nil
+			}
+			c.ConfirmMode = tc.mode
+		})
+		d, err := fx.typeKeysS(t, webC1, "execute factoryreset full\r")
+		var ce *contracts.Error
+		if !errors.As(err, &ce) || d.ConfirmPhrase != tc.phase || d.ConfirmMode != tc.mode2 || ce.Details["confirm_mode"] != tc.mode2 {
+			t.Fatalf("%s: %+v %v", tc.name, d, err)
+		}
+		_, has := ce.Details["confirm_phrase"]
+		a, _ := fx.store.Get(context.Background(), approvalID(t, err))
+		if has != (tc.phase != "") || a.Context["critical"] != true || a.Context["confirm_phrase"] != tc.phase || a.Context["confirm_mode"] != tc.mode2 {
+			t.Fatalf("%s: details %+v ctx %+v", tc.name, ce.Details, a.Context)
+		}
+	}
+}
+
+func TestPhraseHelpers(t *testing.T) {
+	if !ValidConfirmMode("click") || ValidConfirmMode("") || NormalizeConfirmMode("x") != ConfirmPhraseRun {
+		t.Fatal("modes")
+	}
+	tg := Target{DeviceName: "FGT-A"}
+	if PhraseFor(ConfirmClick, tg) != "" || PhraseFor("", tg) != "RUN" || PhraseFor(ConfirmPhraseDevice, tg) != "FGT-A" {
+		t.Fatal("PhraseFor")
+	}
+	if !PhraseMatches(" fgt-a ", "x", "FGT-A") || PhraseMatches("", "") || PhraseMatches("a", "b") || !PhraseMatches("ＲＵＮ", "RUN") {
+		t.Fatal("PhraseMatches")
+	}
 }
 
 var serialSess = contracts.Session{ID: "s1", Kind: contracts.KindSerial, Target: "adp1", Title: "CONSOLE-02"}

@@ -1067,21 +1067,59 @@ type DecideOptions struct {
 }
 
 // CheckConfirmPhrase enforces the typed confirmation of a critical
-// approval: when a.Context has critical=true and a confirm_phrase, approving
-// requires typed to equal it (case-insensitive, surrounding space ignored).
-func CheckConfirmPhrase(a contracts.Approval, typed string) error {
-	crit, _ := a.Context["critical"].(bool)
-	phrase, _ := a.Context["confirm_phrase"].(string)
-	phrase = strings.TrimSpace(phrase)
-	if !crit || phrase == "" {
+// approval under the global mode (risk.ConfirmClick / ConfirmPhraseRun /
+// ConfirmPhraseDevice; "" = default). click needs nothing; phrase_run needs
+// RUN; phrase_device needs the current device name (currentName, when the
+// resolver knows it) or the name the prompt showed (context.confirm_phrase /
+// device_name), so a rename between hold and confirm never traps the user.
+// Comparison ignores case, surrounding space and Unicode compatibility forms.
+func CheckConfirmPhrase(a contracts.Approval, typed, mode, currentName string) error {
+	if crit, _ := a.Context["critical"].(bool); !crit {
 		return nil
 	}
-	if strings.EqualFold(strings.TrimSpace(typed), phrase) {
+	mode = risk.NormalizeConfirmMode(mode)
+	if mode == risk.ConfirmClick {
 		return nil
 	}
+	accepted := []string{risk.RunPhrase}
+	if mode == risk.ConfirmPhraseDevice {
+		shown, _ := a.Context["confirm_phrase"].(string)
+		devName, _ := a.Context["device_name"].(string)
+		accepted = accepted[:0]
+		for _, n := range []string{currentName, shown, devName} {
+			if strings.TrimSpace(n) != "" {
+				accepted = append(accepted, strings.TrimSpace(n))
+			}
+		}
+		if len(accepted) == 0 {
+			accepted = append(accepted, risk.RunPhrase)
+		}
+	}
+	if risk.PhraseMatches(typed, accepted...) {
+		return nil
+	}
+	phrase := accepted[0]
 	e := restInvalid("confirm", "type "+strconv.Quote(phrase)+" to confirm this critical command")
 	e.Details["confirm_phrase"] = phrase
+	e.Details["confirm_mode"] = mode
 	return e
+}
+
+// currentConfirmMode is the live global critical-confirmation mode.
+func (s *Service) currentConfirmMode(ctx context.Context) string {
+	return risk.NormalizeConfirmMode(s.d.DB.Settings().CriticalConfirmation(ctx))
+}
+
+// currentDeviceName is the device's name right now ("" when unknown).
+func (s *Service) currentDeviceName(ctx context.Context, a contracts.Approval) string {
+	if s.d.Resolve == nil || (a.SessionID == "" && a.DeviceID == "") {
+		return ""
+	}
+	t, err := s.d.Resolve(ctx, a.SessionID, a.DeviceID)
+	if err != nil {
+		return ""
+	}
+	return t.DeviceName
 }
 
 // Decide approves or denies an approval on behalf of p. MCP principals are
@@ -1105,7 +1143,7 @@ func (s *Service) DecideWith(ctx context.Context, id string, approve bool, p con
 	}
 	id = cur.ID
 	if approve {
-		if err := CheckConfirmPhrase(cur, o.Confirm); err != nil {
+		if err := CheckConfirmPhrase(cur, o.Confirm, s.currentConfirmMode(ctx), s.currentDeviceName(ctx, cur)); err != nil {
 			return contracts.Approval{}, "", err
 		}
 	}

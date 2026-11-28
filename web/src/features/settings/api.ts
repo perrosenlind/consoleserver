@@ -53,7 +53,11 @@ export interface GeneralSettings {
   timezone: string;
   display_ms: boolean;
   scrollback_default: number;
+  /** How a held critical risk rule is confirmed: click only, type RUN (default) or type the device name. */
+  critical_confirmation: CriticalConfirmation;
 }
+
+export type CriticalConfirmation = 'click' | 'phrase_run' | 'phrase_device';
 
 export interface InventorySettings {
   /** Fingerprinting may create and link a device for an adapter that has none. */

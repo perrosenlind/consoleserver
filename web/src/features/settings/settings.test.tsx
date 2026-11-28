@@ -62,9 +62,9 @@ describe('settings page', () => {
 
 describe('general', () => {
   it('validates', () => {
-    expect(validateGeneral({ timezone: 'UTC', display_ms: false, scrollback_default: 1000 }, ['Europe/Stockholm'])).toBeNull();
-    expect(validateGeneral({ timezone: 'Mars/Base', display_ms: false, scrollback_default: 1000 }, ['Europe/Stockholm'])).toMatch(/time zone/);
-    expect(validateGeneral({ timezone: 'UTC', display_ms: false, scrollback_default: 5 }, [])).toMatch(/Scrollback/);
+    expect(validateGeneral({ timezone: 'UTC', display_ms: false, scrollback_default: 1000, critical_confirmation: 'phrase_run' }, ['Europe/Stockholm'])).toBeNull();
+    expect(validateGeneral({ timezone: 'Mars/Base', display_ms: false, scrollback_default: 1000, critical_confirmation: 'phrase_run' }, ['Europe/Stockholm'])).toMatch(/time zone/);
+    expect(validateGeneral({ timezone: 'UTC', display_ms: false, scrollback_default: 5, critical_confirmation: 'phrase_run' }, [])).toMatch(/Scrollback/);
   });
 
   it('loads and saves', async () => {
@@ -79,8 +79,20 @@ describe('general', () => {
     fireEvent.input(screen.getByLabelText('Default scrollback'), { target: { value: '20000' } });
     fireEvent.click(screen.getByText('Save'));
     await waitFor(() => expect(be.calls.some((c) => c.method === 'PUT')).toBe(true));
-    expect(be.calls.find((c) => c.method === 'PUT')!.body).toEqual({ timezone: 'UTC', display_ms: true, scrollback_default: 20000 });
+    expect(be.calls.find((c) => c.method === 'PUT')!.body).toEqual({ timezone: 'UTC', display_ms: true, scrollback_default: 20000, critical_confirmation: 'phrase_run' });
     await waitFor(() => expect(serverTimeZone.value).toBe('UTC'));
+  });
+
+  it('defaults critical confirmation to RUN when the server omits it, and saves a change', async () => {
+    be.on('GET', '/settings/general', () => ({ timezone: 'UTC', display_ms: false, scrollback_default: 5000 }));
+    be.on('PUT', '/settings/general', (b) => b);
+    page('general');
+    const sel = (await screen.findByLabelText('Critical command confirmation')) as HTMLSelectElement;
+    expect(sel.value).toBe('phrase_run');
+    expect([...sel.options].map((o) => o.value)).toEqual(['phrase_run', 'phrase_device', 'click']);
+    fireEvent.change(sel, { target: { value: 'phrase_device' } });
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(be.calls.find((c) => c.method === 'PUT')!.body).toMatchObject({ critical_confirmation: 'phrase_device' }));
   });
 
   it('toggles automatic device creation', async () => {

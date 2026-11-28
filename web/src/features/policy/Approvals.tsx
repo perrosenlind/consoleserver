@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { devicesById, sessionsById } from '../../state/data';
 import { effectiveTimeZone } from '../../state/settings';
 import { attempt, toast } from '../../state/toasts';
+import { phraseMatchesText } from '../../terminal/riskNotice';
 import { openDialog } from '../../ui/dialogs';
 import { Icon } from '../../ui/Icon';
 import { formatDateTime } from '../../util/format';
@@ -28,9 +29,9 @@ export function confirmPhraseOf(a: Approval): string | undefined {
   return typeof v === 'string' && v ? v : undefined;
 }
 
-/** Case-insensitive phrase match; no phrase required = ok. */
+/** Case-insensitive, trimmed, Unicode-normalized phrase match; no phrase required = ok. */
 export function phraseMatches(phrase: string | undefined, typed: string): boolean {
-  return !phrase || typed.trim().toLowerCase() === phrase.trim().toLowerCase();
+  return phraseMatchesText(phrase, typed);
 }
 
 export interface Decision {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/app/restx"
+	"github.com/perrosenlind/consoleserver/internal/app/risk"
 )
 
 // ACME challenge types.
@@ -123,6 +124,10 @@ type General struct {
 	Timezone          string `json:"timezone"`
 	DisplayMS         bool   `json:"display_ms"`
 	ScrollbackDefault int    `json:"scrollback_default"`
+	// CriticalConfirmation is how an interactive user confirms a held
+	// critical risk rule: risk.ConfirmClick, ConfirmPhraseRun (default) or
+	// ConfirmPhraseDevice. Enforced by riskapi (approve) and shown by the UI.
+	CriticalConfirmation string `json:"critical_confirmation"`
 }
 
 // Validate checks a General value.
@@ -136,13 +141,17 @@ func (g General) Validate() error {
 	if g.ScrollbackDefault < MinScrollback || g.ScrollbackDefault > MaxScrollback {
 		return restx.InvalidField("scrollback_default", fmt.Sprintf("must be %d..%d", MinScrollback, MaxScrollback))
 	}
+	if g.CriticalConfirmation != "" && !risk.ValidConfirmMode(g.CriticalConfirmation) {
+		return restx.InvalidField("critical_confirmation", "must be click, phrase_run or phrase_device")
+	}
 	return nil
 }
 
 // General returns the persisted general settings or the defaults.
 func (h *Handler) General(ctx context.Context) (General, error) {
-	g := General{Timezone: h.d.DefaultTimezone, ScrollbackDefault: DefaultScrollback}
+	g := General{Timezone: h.d.DefaultTimezone, ScrollbackDefault: DefaultScrollback, CriticalConfirmation: risk.ConfirmPhraseRun}
 	_, err := h.getSetting(ctx, KeyGeneral, &g)
+	g.CriticalConfirmation = risk.NormalizeConfirmMode(g.CriticalConfirmation)
 	return g, err
 }
 
@@ -170,6 +179,7 @@ func (h *Handler) putGeneral(w http.ResponseWriter, r *http.Request) {
 		restx.WriteError(w, err)
 		return
 	}
+	g.CriticalConfirmation = risk.NormalizeConfirmMode(g.CriticalConfirmation)
 	if err := h.d.DB.Settings().Set(r.Context(), KeyGeneral, g); err != nil {
 		restx.WriteError(w, err)
 		return

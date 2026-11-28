@@ -71,8 +71,15 @@ export type PromptMode = 'confirm' | 'approval';
 
 export interface RiskPrompt extends RiskInfo {
   approvalId: string;
+  /**
+   * Stable identity of the prompt for the typed-phrase input. approvalId can
+   * change under a prompt (the broker's id in the WS refusal becomes the
+   * app-side mirror's id once the queue delivers it); key never does, so the
+   * text typed meanwhile is kept.
+   */
+  key: string;
   mode: PromptMode;
-  /** Required phrase for critical rules (device name, or RUN). */
+  /** Required phrase for critical rules (RUN or the device name, per the critical-confirmation setting); none = click only. */
   confirmPhrase?: string;
   /** Last time input was refused while the prompt was open (re-highlight). */
   flash: number;
@@ -149,8 +156,9 @@ export function promptFromApproval(a: Approval, base?: Partial<RiskPrompt>): Ris
     ...stripUndef(base ?? {}),
     ...known,
     approvalId: a.id,
+    key: base?.key ?? a.id,
     mode,
-    confirmPhrase: str(c['confirm_phrase']) ?? base?.confirmPhrase,
+    confirmPhrase: str(c['confirm_phrase']) ?? (c['confirm_mode'] === 'click' ? undefined : base?.confirmPhrase),
     critical: info.critical || !!str(c['confirm_phrase']) || !!base?.critical,
     flash: base?.flash ?? 0,
     partial: false,
@@ -181,11 +189,13 @@ export function reduceRiskError(state: RiskState, err: ErrorBody, now: number, l
     const pending = str(d?.['pending_approval_id']);
     if (pending) {
       // Input refused because an earlier line is held: re-highlight that prompt, no new notice.
-      if (state.prompt && state.prompt.approvalId === pending) return { state: { ...state, prompt: { ...state.prompt, flash: now } } };
+      // (the id may be the broker's or the app mirror's: either way it is the prompt already open)
       const a = lookup?.(pending);
+      if (state.prompt && (state.prompt.approvalId === pending || state.prompt.key === pending || (a && a.id === state.prompt.approvalId)))
+        return { state: { ...state, prompt: { ...state.prompt, flash: now } } };
       const prompt: RiskPrompt = a
         ? promptFromApproval(a, { flash: now })
-        : { ...riskInfo(d), approvalId: pending, mode: str(d?.['mode']) === 'confirm' ? 'confirm' : 'approval', confirmPhrase: str(d?.['confirm_phrase']), flash: now, partial: true };
+        : { ...riskInfo(d), approvalId: pending, key: pending, mode: str(d?.['mode']) === 'confirm' ? 'confirm' : 'approval', confirmPhrase: str(d?.['confirm_phrase']), flash: now, partial: true };
       return { state: { ...state, prompt }, opened: pending };
     }
     const info = riskInfo(d);
@@ -204,6 +214,7 @@ export function reduceRiskError(state: RiskState, err: ErrorBody, now: number, l
     const prompt: RiskPrompt = {
       ...info,
       approvalId: id,
+      key: id,
       mode: str(d?.['mode']) === 'confirm' ? 'confirm' : 'approval',
       confirmPhrase: str(d?.['confirm_phrase']),
       critical: info.critical || !!str(d?.['confirm_phrase']),
@@ -217,12 +228,20 @@ export function reduceRiskError(state: RiskState, err: ErrorBody, now: number, l
   return { state, toast: { text: `Input refused: ${text}`, kind: err.code === 'tx_denied' || err.code === 'locked' ? 'warning' : 'error', key: `${err.code}:${text}` } };
 }
 
-/** Phrase check (case-insensitive, surrounding whitespace ignored). No phrase = always ok. */
-export function phraseOk(p: Pick<RiskPrompt, 'confirmPhrase'>, typed: string): boolean {
-  if (!p.confirmPhrase) return true;
-  return typed.trim().toLowerCase() === p.confirmPhrase.trim().toLowerCase();
+/** Comparison form of a confirmation phrase: Unicode NFKC, trimmed, lower-cased (matches the server). */
+export function normalizePhrase(s: string): string {
+  return s.normalize('NFKC').trim().toLowerCase();
 }
 
+/** True when `typed` is the phrase (see normalizePhrase). No phrase = always ok. */
+export function phraseMatchesText(phrase: string | undefined, typed: string): boolean {
+  return !phrase || normalizePhrase(typed) === normalizePhrase(phrase);
+}
+
+/** Phrase check for a prompt: no phrase (click mode, non-critical) = always ok. */
+export function phraseOk(p: Pick<RiskPrompt, 'confirmPhrase'>, typed: string): boolean {
+  return phraseMatchesText(p.confirmPhrase, typed);
+}
 /** Note shown when the prompt's approval was decided outside this pane. */
 export function decidedNote(a: Approval, now: number): string | null {
   if (a.state === 'approved') return `Approved${a.decided_by ? ` by ${a.decided_by}` : ' elsewhere'} — the held line was sent`;

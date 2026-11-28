@@ -317,7 +317,7 @@ describe('pane UI', () => {
     expect(sent(st)).toEqual([]); // the broker re-sends the held line; nothing from us
   });
 
-  it('critical prompt: Run anyway disabled until the phrase is typed (case-insensitive); Enter in the input does nothing', async () => {
+  it('critical prompt: Run anyway disabled until the phrase is typed (case-insensitive); Enter in the input runs only once it matches', async () => {
     await renderPane();
     be.on('POST', '/approvals/ap1/approve', () => ap({ id: 'ap1', state: 'approved' }));
     act(() => streams[0]!.h.onError!(held({ critical: true, confirm_phrase: 'CONSOLE-02' })));
@@ -328,12 +328,12 @@ describe('pane UI', () => {
     fireEvent.click(run);
     fireEvent.input(input, { target: { value: 'console-0' } });
     expect(run.disabled).toBe(true);
+    const early = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    input.dispatchEvent(early);
+    expect(early.defaultPrevented).toBe(true);
     fireEvent.input(input, { target: { value: 'console-02' } });
     expect(run.disabled).toBe(false);
-    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
-    input.dispatchEvent(enter);
-    expect(enter.defaultPrevented).toBe(true);
-    expect(be.calls.some((c) => c.path === '/approvals/ap1/approve')).toBe(false);
+    expect(be.calls.some((c) => c.path === '/approvals/ap1/approve')).toBe(false); // Enter on a partial phrase never ran it
     fireEvent.click(run);
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(be.calls.find((c) => c.path === '/approvals/ap1/approve')!.body).toEqual({ comment: '', confirm: 'console-02' });
@@ -419,5 +419,99 @@ describe('approve without a response body', () => {
     expect(await c.riskApprove('')).toBeNull();
     expect(approvals.value.find((a) => a.id === 'ap2')!.state).toBe('approved');
     c.dispose();
+  });
+
+  describe('critical confirmation modes, focus, Enter and a stable phrase field', () => {
+    const phraseHeld = (phrase: string | undefined, id = 'ap1') => held({ critical: true, approval_id: id, ...(phrase ? { confirm_phrase: phrase } : {}) });
+    const posts = () => be.calls.filter((c) => c.path.endsWith('/approve'));
+
+    it('click mode: critical prompt has no phrase field and Run anyway is enabled', async () => {
+      await renderPane();
+      be.on('POST', '/approvals/ap1/approve', () => ap({ id: 'ap1', state: 'approved' }));
+      act(() => streams[0]!.h.onError!(phraseHeld(undefined)));
+      const prompt = await screen.findByRole('alertdialog');
+      expect(prompt.className).toMatch(/critical/);
+      expect(within(prompt).queryByLabelText(/to confirm/)).toBeNull();
+      const run = within(prompt).getByRole('button', { name: 'Run anyway' }) as HTMLButtonElement;
+      expect(run.disabled).toBe(false);
+      fireEvent.click(run);
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(posts()).toHaveLength(1);
+      expect(posts()[0]!.body).toEqual({ comment: '' });
+    });
+
+    it('RUN mode: shows the exact phrase, focuses the field, Enter in the field runs once', async () => {
+      await renderPane();
+      be.on('POST', '/approvals/ap1/approve', () => ap({ id: 'ap1', state: 'approved' }));
+      act(() => streams[0]!.h.onError!(phraseHeld('RUN')));
+      const prompt = await screen.findByRole('alertdialog');
+      expect(prompt.textContent).toMatch(/Type RUN to confirm/);
+      const input = within(prompt).getByLabelText('Type RUN to confirm') as HTMLInputElement;
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      fireEvent.input(input, { target: { value: ' run ' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(posts()).toHaveLength(1);
+      expect(posts()[0]!.body).toEqual({ comment: '', confirm: 'run' });
+      // no second prompt appears for the same line afterwards
+      await tick();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+
+    it('device mode: Unicode-normalized, case-insensitive match', async () => {
+      await renderPane();
+      act(() => streams[0]!.h.onError!(phraseHeld('FGT-LAB-A')));
+      const prompt = await screen.findByRole('alertdialog');
+      const run = within(prompt).getByRole('button', { name: 'Run anyway' }) as HTMLButtonElement;
+      fireEvent.input(within(prompt).getByLabelText('Type FGT-LAB-A to confirm'), { target: { value: 'ＦＧＴ-lab-a' } });
+      expect(run.disabled).toBe(false);
+    });
+
+    it('typed phrase survives the broker-id -> mirror-id swap, vendor/device identity refreshes and queue re-deliveries', async () => {
+      await renderPane();
+      be.on('POST', '/approvals/app1/approve', () => ap({ id: 'app1', state: 'approved' }));
+      // The WS refusal only knows the broker's id; the queue entry (mirror) arrives later with another id.
+      act(() => streams[0]!.h.onError!(busy('brk1')));
+      const first = await screen.findByRole('alertdialog');
+      const mirror = ap({ id: 'app1', context: { broker_approval_id: 'brk1', mode: 'confirm', critical: true, confirm_phrase: 'FGT-LAB-A', device_name: 'FGT-LAB-A' } });
+      act(() => upsertApproval(mirror));
+      const input = (await screen.findByLabelText('Type FGT-LAB-A to confirm')) as HTMLInputElement;
+      fireEvent.input(input, { target: { value: 'fgt-la' } });
+      // identity refreshes (device list every 5 s, vendor poll every 10 s) and a queue re-delivery
+      act(() => {
+        sessions.value = [{ ...S1 }];
+        upsertApproval({ ...mirror });
+        upsertApproval({ ...mirror, context: { ...mirror.context, device_name: 'FGT-RENAMED' } });
+      });
+      act(() => streams[0]!.h.onError!(busy('brk1')));
+      await tick();
+      expect((screen.getByLabelText('Type FGT-LAB-A to confirm') as HTMLInputElement).value).toBe('fgt-la');
+      expect(first.isConnected || screen.getAllByRole('alertdialog').length === 1).toBe(true);
+      expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
+      fireEvent.input(screen.getByLabelText('Type FGT-LAB-A to confirm'), { target: { value: 'fgt-lab-a' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Run anyway' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(posts()).toHaveLength(1); // a single submit is enough
+    });
+
+    it('a different held line starts with an empty phrase field', async () => {
+      await renderPane();
+      act(() => streams[0]!.h.onError!(phraseHeld('RUN', 'ap1')));
+      fireEvent.input(await screen.findByLabelText('Type RUN to confirm'), { target: { value: 'ru' } });
+      act(() => streams[0]!.h.onError!(phraseHeld('RUN', 'ap2')));
+      await tick();
+      expect((screen.getByLabelText('Type RUN to confirm') as HTMLInputElement).value).toBe('');
+    });
+
+    it('server says the mode changed to RUN: prompt switches to the new phrase', async () => {
+      await renderPane();
+      be.on('POST', '/approvals/ap1/approve', () => ({ status: 400, body: { error: { code: 'invalid', message: 'bad', details: { field: 'confirm', confirm_phrase: 'RUN', confirm_mode: 'phrase_run' } } } }));
+      act(() => streams[0]!.h.onError!(phraseHeld('FGT-LAB-A')));
+      const input = await screen.findByLabelText('Type FGT-LAB-A to confirm');
+      fireEvent.input(input, { target: { value: 'FGT-LAB-A' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await screen.findByText('Type RUN to confirm', { selector: '.field-error' });
+      expect(posts()).toHaveLength(1);
+    });
   });
 });

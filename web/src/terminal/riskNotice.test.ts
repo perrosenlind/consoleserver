@@ -118,6 +118,9 @@ describe('promptFromApproval / phraseOk / decidedNote', () => {
     expect(phraseOk({}, '')).toBe(true);
     expect(phraseOk({ confirmPhrase: 'CONSOLE-02' }, ' console-02 ')).toBe(true);
     expect(phraseOk({ confirmPhrase: 'CONSOLE-02' }, 'console')).toBe(false);
+    expect(phraseOk({ confirmPhrase: 'CONSOLE-02' }, 'ＣＯＮＳＯＬＥ-02')).toBe(true); // NFKC
+    expect(phraseOk({ confirmPhrase: 'Swä' }, 'Swä')).toBe(true); // NFC vs NFD
+    expect(phraseOk({ confirmPhrase: 'RUN' }, '')).toBe(false);
     expect(phraseOk({ confirmPhrase: 'RUN' }, '')).toBe(false);
   });
 
