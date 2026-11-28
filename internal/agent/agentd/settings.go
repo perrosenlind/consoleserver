@@ -77,10 +77,10 @@ func Parse(args []string, stderr io.Writer) (*Settings, error) {
 	cfgPath := config.AddFlag(fs)
 	var (
 		listen, ringSize, sysfs, dev, proc, shellUser, includePlatform, storage, logLevel string
-		tlsCert, tlsKey, clientCA, stateDir                                              string
+		tlsCert, tlsKey, clientCA, stateDir                                               string
 		insecure, rootShell, noNet, showVersion, healthcheck                              bool
-		rescan, healthEvery                                                              time.Duration
-		maxStreams                                                                       int
+		rescan, healthEvery                                                               time.Duration
+		maxStreams                                                                        int
 	)
 	fs.StringVar(&listen, "listen", "", "listen address (internal mTLS API; default agent.listen)")
 	fs.StringVar(&ringSize, "ring-size", "", "per-port ring size (e.g. 1MiB; default agent.ring_size)")

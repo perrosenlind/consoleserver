@@ -66,19 +66,19 @@ type Authorizer func(r *http.Request) error
 
 // Options configures the server. Ports and Events are required.
 type Options struct {
-	Ports        *portmgr.Manager
-	Events       *events.Log
-	USB          USB    // optional
-	PTY          PTY    // optional
-	Health       Health // optional
-	TLS          *tls.Config
-	Authorizer   Authorizer
+	Ports      *portmgr.Manager
+	Events     *events.Log
+	USB        USB    // optional
+	PTY        PTY    // optional
+	Health     Health // optional
+	TLS        *tls.Config
+	Authorizer Authorizer
 	// Middleware, when set, wraps the whole mux (after Authorizer), e.g.
 	// pki.Authorize with the agent authorization matrix.
 	Middleware func(http.Handler) http.Handler
 	// Register, when set, mounts additional endpoints (network services,
 	// PKI renewal) on the agent mux before it is served.
-	Register func(mux *http.ServeMux)
+	Register     func(mux *http.ServeMux)
 	Logger       *slog.Logger
 	Version      string
 	MaxStreams   int           // concurrent port streams (default 32)
