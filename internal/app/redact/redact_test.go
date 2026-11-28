@@ -608,3 +608,32 @@ func TestRedactorConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestCandidateLines(t *testing.T) {
+	b := []byte("aa\nxkey1\nbb\nkey2 key3\ncc key")
+	got := candidateLines(b, []string{"key"})
+	want := []span{{3, 8}, {12, 21}, {22, 28}}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v want %v", got, want)
+		}
+	}
+	if candidateLines(b, []string{"zzz"}) != nil {
+		t.Fatal("no needle")
+	}
+	if string(asciiLower([]byte("AbC-é"))) != "abc-é" {
+		t.Fatal("asciiLower")
+	}
+}
+
+func TestPrefilterMixedCaseMultiLine(t *testing.T) {
+	rs := MustCompile(nil, Options{})
+	in := "hostname R1\nSNMP-SERVER COMMUNITY UpperComm RO\nend\nUSERNAME a PASSWORD 0 UpperPw"
+	out := rs.RedactString(in, Target{})
+	if strings.Contains(out, "UpperComm") || strings.Contains(out, "UpperPw") || !strings.Contains(out, "hostname R1\n") {
+		t.Fatalf("got %q", out)
+	}
+}
