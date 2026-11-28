@@ -68,7 +68,7 @@ type Service struct {
 	log    *slog.Logger
 	engine *risk.Engine
 	store  risk.Store
-	rules  *db.DocRepo
+	rules  ruleRepo
 	redac  *db.DocRepo
 	wins   *db.DocRepo
 	hub    *hub
@@ -114,9 +114,11 @@ func New(ctx context.Context, d Deps) (*Service, error) {
 	}
 	s := &Service{d: d, log: d.Logger}
 	var err error
-	if s.rules, err = d.DB.Docs(db.TableRiskRules); err != nil {
+	var rr *db.DocRepo
+	if rr, err = d.DB.Docs(db.TableRiskRules); err != nil {
 		return nil, err
 	}
+	s.rules = ruleRepo{rr}
 	if s.redac, err = d.DB.Docs(db.TableRedactionRules); err != nil {
 		return nil, err
 	}
@@ -221,6 +223,7 @@ func ruleFromDoc(d db.Doc) (RiskRule, error) {
 	if err := d.Decode(&r); err != nil {
 		return r, err
 	}
+	normalizeStored(&r)
 	if r.Origin == "" {
 		r.Origin = OriginUser
 	}
@@ -289,7 +292,7 @@ func (s *Service) rebuildLocked(ctx context.Context) error {
 			pw = append(pw, risk.Window{ID: w.ID, Name: w.Name})
 		}
 	}
-	if docs, err = s.loadDocs(ctx, s.rules); err != nil {
+	if docs, err = s.loadDocs(ctx, s.rules.DocRepo); err != nil {
 		return err
 	}
 	ids := map[string]bool{}
