@@ -388,7 +388,7 @@ Text the device already coloured is never recoloured.
 | prompt | 2 green bold | device prompt |
 | keyword | 4 blue bold | config verbs (`config edit set unset next end show get diagnose`, `no shutdown`, ...) |
 | section | 6 cyan bold | config path after `config`, first Junos path word, block headers |
-| key | 14 bright cyan | attribute after `set`/`unset`, `Key: value` labels |
+| key | 6 cyan | attribute after `set`/`unset`, `Key: value` labels |
 | string | 10 bright green | `"quoted"` |
 | number | 11 bright yellow | plain numbers |
 | range | 11 bright yellow bold | `1,200-201,4088-4094`, `10-20` |

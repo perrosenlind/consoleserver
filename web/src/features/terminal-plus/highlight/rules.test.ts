@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { HighlightRule } from '../api';
 import { compileRules, createHighlighter, DEFAULT_STYLES, GENERIC_RULES, stripAnsi, type HighlightStyle } from './highlighter';
 
@@ -286,6 +286,75 @@ describe('ANSI preservation and device colours', () => {
   it('group rules do not colour across an SGR boundary the device set mid-line', () => {
     const got = spans(R, 'set allowed-vlans \x1b[33m4093\x1b[0m 5\r\n');
     expect(got).toEqual(['keyword:set', 'key:allowed-vlans', 'number:5']);
+  });
+});
+
+describe('attach(): timer-flushed line tails (echo, slow consoles)', () => {
+  const R = vendorRules('fortinet');
+  const decode = (out: string) => [...out.matchAll(/\x1b\[([\d;]+)m([^\x1b]*)\x1b\[(?:39|39;22)m/g)].map((m) => `${LABELS.get(m[1]!)}:${m[2]}`);
+
+  /** Feed `chunks` through attach() with `gapMs` between writes; returns everything written. */
+  async function feed(rules: readonly HighlightRule[], chunks: string[], gapMs: number): Promise<string> {
+    vi.useFakeTimers();
+    try {
+      const writes: string[] = [];
+      const w = createHighlighter(rules, { styles: LABEL_STYLES }).attach({ write: (d) => void writes.push(String(d)) });
+      for (const c of chunks) {
+        w.write(c);
+        await vi.advanceTimersByTimeAsync(gapMs);
+      }
+      await vi.advanceTimersByTimeAsync(200);
+      w.dispose();
+      return writes.join('');
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it('typed echo, one character per flush, leaves no stray half-coloured tokens', async () => {
+    const typed = 'set native-vlan 4094\r\n';
+    const out = await feed(R, ['S124EF0000000001 (port19) # ', ...typed], 30);
+    expect(stripAnsi(out)).toBe('S124EF0000000001 (port19) # ' + typed);
+    // the prompt shows immediately; nothing inside the typed text may be coloured part-way
+    expect(decode(out)).toEqual(['prompt:S124EF0000000001 (port19) #']);
+  });
+
+  it('a slow stream split into small frames yields spans that are whole tokens, never fragments', async () => {
+    const block = 'config switch interface\r\n    edit "port19"\r\n        set allowed-vlans 1,200-201,4088-4094\r\n        set stp-state disabled\r\n    next\r\nend\r\n';
+    const frames = block.match(/[\s\S]{1,9}/g)!;
+    // frames 5 ms apart: closer than the debounce, so tails are merged and lines are matched whole
+    const out = await feed(R, frames, 5);
+    expect(stripAnsi(out)).toBe(block);
+    expect(decode(out)).toEqual(spans(R, block));
+  });
+
+  it('frames slower than the debounce may lose colour but never produce fragments', async () => {
+    const block = 'set allowed-vlans 1,200-201,4088-4094\r\n';
+    const out = await feed(R, block.match(/[\s\S]{1,7}/g)!, 40);
+    expect(stripAnsi(out)).toBe(block);
+    for (const s of decode(out)) expect(['keyword:set', 'key:allowed-vlans', 'range:1,200-201,4088-4094', 'number:1', 'number:200']).toContain(s);
+  });
+});
+
+describe('compileRules: group handling', () => {
+  it('rejects a group above the capture count and a non-integer group', () => {
+    const { compiled, errors } = compileRules([
+      { class: 'key', pattern: 'set (\\w+)', group: 2 },
+      { class: 'key', pattern: 'set (\\w+)', group: 1.5 },
+      { class: 'key', pattern: 'set (\\w+)', group: 1 },
+    ]);
+    expect(errors.map((e) => e.index)).toEqual([0, 1]);
+    expect(compiled).toHaveLength(1);
+    expect(compiled[0]!.group).toBe(1);
+  });
+
+  it('an optional group that does not participate yields no span and no hang', () => {
+    const h = createHighlighter([{ class: 'key', pattern: '(a)?b', group: 1 }], { styles: LABEL_STYLES });
+    expect(h.process('b b b\r\n') + h.flush(true)).toBe('b b b\r\n');
+  });
+
+  it('adjacent group matches share their separator (1 2 3)', () => {
+    expect(line(GENERIC_RULES, 'x 1 2 3')).toEqual(['number:1', 'number:2', 'number:3']);
   });
 });
 

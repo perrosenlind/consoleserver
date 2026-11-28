@@ -27,14 +27,16 @@ export interface HighlightStyle {
 /**
  * Token class -> palette style. Indices are the 16 ANSI palette slots, which the
  * terminal theme maps (app.css --ansi-*) for Light and Dark, so contrast is the
- * theme's job; slots were picked to stay readable in both (0 black, 7 white and
- * the light-theme bright blue/magenta/white are avoided).
+ * theme's job; slots were picked to stay readable in both (WCAG contrast of the
+ * app.css values against --term-bg is >= 4.7 for slots 1-6, 9, 10, 11 in Light and
+ * >= 4.2 in Dark; 0 black, 7 white, 12-15 are avoided: light bright blue/magenta/
+ * cyan/white are 2.9-3.5).
  *
  *   class      slot            look                    used for
  *   prompt     2 green  bold   device prompt
  *   keyword    4 blue   bold   config verbs: config edit set next end show get ...
  *   section    6 cyan   bold   config path after `config` / first Junos path word
- *   key        14 br.cyan      attribute after set/unset, "Key: value" labels
+ *   key        6 cyan          attribute after set/unset, "Key: value" labels
  *   string     10 br.green     "quoted strings"
  *   number     11 br.yellow    plain numbers
  *   range      11 br.yellow bold  1,200-201,4088-4094 and 10-20 lists/ranges
@@ -61,7 +63,7 @@ export const DEFAULT_STYLES: Readonly<Record<string, HighlightStyle>> = {
   mac: { fg: 4 },
   keyword: { fg: 4, bold: true },
   section: { fg: 6, bold: true },
-  key: { fg: 14 },
+  key: { fg: 6 },
   string: { fg: 10 },
   number: { fg: 11 },
   range: { fg: 11, bold: true },
@@ -210,8 +212,10 @@ const CTRL = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/g;
 export interface HighlighterOptions {
   styles?: Readonly<Record<string, HighlightStyle>>;
   enabled?: boolean;
-  /** Delay before a held-back line tail is written (attach()). Default 12 ms. */
+  /** Idle time before a held-back line tail is written (attach()); each write re-arms it. Default 12 ms. */
   flushMs?: number;
+  /** Upper bound on how long a tail may be held while writes keep arriving. Default 60 ms. */
+  maxHoldMs?: number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (h: unknown) => void;
 }
@@ -311,7 +315,7 @@ class HighlighterImpl implements Highlighter {
     }
     this.out = '';
     this.feed(s);
-    if (this.pendLen > MAX_PENDING) this.emitPending();
+    if (this.pendLen > MAX_PENDING) this.emitPending(true);
     const o = this.out;
     this.out = '';
     return o;
@@ -319,7 +323,7 @@ class HighlighterImpl implements Highlighter {
 
   flush(all = false): string {
     this.out = '';
-    this.emitPending();
+    this.emitPending(true);
     if (all && this.ps !== P.Ground) {
       this.out += this.esc;
       this.esc = '';
@@ -334,6 +338,8 @@ class HighlighterImpl implements Highlighter {
     const setT = this.opts.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
     const clrT = this.opts.clearTimeout ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
     const delay = this.opts.flushMs ?? 12;
+    const cap = this.opts.maxHoldMs ?? 60;
+    let heldSince = 0;
     let timer: unknown = null;
     let disposed = false;
     const flushNow = () => {
@@ -351,7 +357,17 @@ class HighlighterImpl implements Highlighter {
         }
         const o = this.process(data);
         term.write(o, cb);
-        if (this.hasPending && this.pend.length && timer === null) timer = setT(flushNow, delay);
+        if (this.hasPending && this.pend.length) {
+          // Debounce: a tail is written once the stream pauses (or after maxHoldMs),
+          // so a token split across closely spaced frames is matched whole.
+          const now = Date.now();
+          if (timer === null) heldSince = now;
+          else clrT(timer);
+          timer = setT(flushNow, Math.max(0, Math.min(delay, heldSince + cap - now)));
+        } else if (timer !== null) {
+          clrT(timer); // nothing held any more: the next tail starts a fresh hold window
+          timer = null;
+        }
       },
       flush: flushNow,
       dispose: () => {
@@ -468,7 +484,7 @@ class HighlighterImpl implements Highlighter {
   }
 
   private breakLine(s: string): void {
-    this.emitPending();
+    this.emitPending(true);
     this.out += s;
     this.ctx = SENTINEL;
   }
@@ -484,14 +500,15 @@ class HighlighterImpl implements Highlighter {
     this.pend.push({ t: 'raw', s });
   }
 
-  private emitPending(): void {
+  /** `partial`: the line is not terminated, so group tokens touching its end may still grow. */
+  private emitPending(partial = false): void {
     const toks = this.pend;
     if (!toks.length) return;
     this.pend = [];
     this.pendLen = 0;
     let plain = '';
     for (const t of toks) if (t.t === 'text') plain += t.s;
-    const spans = plain && this.rules.length ? this.match(plain) : [];
+    const spans = plain && this.rules.length ? this.match(plain, partial) : [];
     let out = '';
     let pos = 0;
     let si = 0;
@@ -524,7 +541,7 @@ class HighlighterImpl implements Highlighter {
     this.ctx = ctx.length > MAX_CTX ? SENTINEL + ctx.slice(-MAX_CTX) : ctx;
   }
 
-  private match(plain: string): { s: number; e: number; r: number; style: HighlightStyle }[] {
+  private match(plain: string, partial: boolean): { s: number; e: number; r: number; style: HighlightStyle }[] {
     const hay = this.ctx + plain;
     const off = this.ctx.length;
     const spans: { s: number; e: number; r: number; style: HighlightStyle }[] = [];
@@ -557,7 +574,7 @@ class HighlighterImpl implements Highlighter {
         if (spans.length >= MAX_SPANS) break;
       }
     }
-    if (spans.length < 2) return spans;
+    if (spans.length < 2 && !partial) return spans;
     spans.sort((a, b) => a.s - b.s || a.r - b.r || b.e - a.e);
     const keep: typeof spans = [];
     let end = -1;
@@ -567,7 +584,15 @@ class HighlighterImpl implements Highlighter {
         end = sp.e;
       }
     }
-    return keep;
+    // Unterminated tail (timer flush, echo of typing): a group token that ends exactly at the
+    // end of the text may be continued by the next chunk; colouring half a token looks wrong
+    // and the rest can no longer be coloured, so leave it plain. Prompts are exempt (they end
+    // the line by definition and must show immediately).
+    if (!partial) return keep;
+    return keep.filter((sp) => {
+      const rule = this.rules[sp.r]!;
+      return !(rule.group && rule.cls !== 'prompt' && sp.e === plain.length);
+    });
   }
 
   private styled(text: string, style: HighlightStyle): string {
