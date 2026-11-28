@@ -162,3 +162,14 @@ Component identities (cert CN and URI SAN `spiffe://csd/<name>`): `agent`, `brok
 | app → broker | everything under /broker/v1 |
 | recovery → agent | system/*, health |
 | csdctl → agent | pki/*, system/* |
+
+## 8. Cross-links
+
+Full agent API: [09-host-agent-api](09-host-agent-api.md). Full REST: [06-rest-api](06-rest-api.md).
+Full MCP: [07-mcp](07-mcp.md). Proposed additions to this contract, not yet accepted:
+- `OpenSessionRequest.credentials` / `connection` ([ADR-011](decisions/ADR-011-credential-delivery-to-broker.md));
+- authz rows `* → pki/renew (self)`, `app → exec/*, vault/*, storage/*` ([ADR-010](decisions/ADR-010-vault-key-protection.md), [ADR-012](decisions/ADR-012-script-execution-host.md), [ADR-017](decisions/ADR-017-pki-clock-and-expiry.md));
+- broker endpoints added by [10-session-broker](10-session-broker.md) §14: `PUT /broker/v1/policy/risk`, `PUT /broker/v1/policy/redaction`, `POST /broker/v1/sessions/{id}/approvals/{approval_id}`, `input?check_only=1`, `tx-acquire`, `sol/listeners`, `baud-detect`, `readonly_allow_sources` ([ADR-022](decisions/ADR-022-risk-policy-ownership-and-tx-queues.md));
+- `X-CSD-Mgmt-Peers` / `MgmtContext` ([ADR-027](decisions/ADR-027-container-internal-reachability-and-mgmt-peers.md));
+- `X-CSD-Client` required on state-changing requests ([ADR-026](decisions/ADR-026-no-auth-web-hardening-and-listener-safety.md));
+- recovery activation, and port 8443 in recovery mode ([ADR-016](decisions/ADR-016-recovery-independence.md)).
