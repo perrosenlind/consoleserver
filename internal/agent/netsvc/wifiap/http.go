@@ -38,7 +38,11 @@ type ServiceAPRequest struct {
 //	GET    /agent/v1/services/wifiap/{id}         -> Status
 //	DELETE /agent/v1/services/wifiap/{id}         -> 204
 //	POST   /agent/v1/services/wifiap/{id}/secret  SecretRequest -> Status (needs_secret -> running)
+//
+// plus the AP profile endpoints under /agent/v1/services/wifiap/profiles
+// (see profiles.go).
 func (m *Manager) Register(mux *http.ServeMux, az httpx.Authorizer) {
+	m.registerProfiles(mux, az)
 	mux.HandleFunc("GET "+Base, httpx.Guard(az, "services.read", func(w http.ResponseWriter, r *http.Request) {
 		httpx.Reply(w, contracts.Page[Status]{Items: m.List()}, nil)
 	}))
