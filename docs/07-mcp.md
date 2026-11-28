@@ -404,7 +404,7 @@ explicit:
 | files | `mcptools.Files` | `list_files`, `read_file` (≤ 64 KiB, binary → checksum), `write_file` (only `configs/`, `scripts/`, `misc/`, ≤ 1 MiB, `expected_sha256` guard), `file_checksum`, `diff` |
 | config | `mcptools.Config` | `list_config_snapshots`, `capture_config`, `get_config_job`, `preview_config_deploy`, `apply_config_deploy` — the first apply call **always** queues an approval (`config.apply from MCP`) and returns `approval_required`; a second call with the approved `approval_id` starts the deploy |
 | vendor | `vendorapi` | `cli_library_search`, `autocomplete`, `fingerprint_device` |
-| logs | `mcptools.Logs` | `list_events`, `get_timeline` |
+| logs | `mcptools.Logs`, `logsapi` | `list_events`, `get_timeline`, `search_logs` (shares the REST search limiter), `replay_meta` |
 | approvals_read | `riskapi` | `list_approvals`, `get_approval` (read-only) |
 | plugins | wiring bridge | `list_plugin_tools`, `call_plugin_tool {plugin_id, tool, args}` — plugin tools are namespaced behind this bridge, so a plugin can never shadow a core tool, and enabling a plugin needs no re-registration |
 | network_services, network_config | `netapi` (off) | `list_network_services`, `start_dhcp_dns`, `stop_dhcp_dns`, `stop_wifi_ap`, `set_nat_rule`; `configure_interface`, `confirm_network_change` — only with `wiring.Options.MCPNetworkServices` / `MCPNetworkConfig` |
@@ -413,5 +413,5 @@ Never exposed (ADR-024, asserted by the csd-app integration test): approval deci
 install/enable/update, updates, risk/redaction policy changes, listener/settings changes, backups.
 Not yet implemented from §4: `get_adapter`, `get_device`, `update_device`, `list_groups`,
 `get_system_health`, `get_screen`, `config_lock`, `set_serial_settings`, `set_lines`, `set_logging`,
-`list_bookmarks`, `broadcast_input`, `search_logs`, `export_log`, `search_syslog`, `get_job`/`cancel_job`,
+`list_bookmarks`, `broadcast_input`, `export_log`, `search_syslog`, `get_job`/`cancel_job`,
 `move_file`, `delete_file`, `transfer_file`.
