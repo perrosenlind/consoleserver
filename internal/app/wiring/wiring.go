@@ -347,7 +347,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	wcfg := workflow.Config{Broker: o.Broker, Store: s.FlowStore.Runs, Events: sink, Devices: devs,
 		Macros: s.FlowStore.Macros, Scripts: scriptRunner{s.Scripts}, Transfers: transferRunner{s.Transfers},
 		Configs: configManager{svc: s.Config, read: s.Files.ReadText}, Notifier: workflowNotifier{s.Notify},
-		Approvals: riskapi.NewWorkflowApprovals(s.Risk), Definitions: s.FlowStore.Workflows,
+		Approvals: brokerAwareGate{inner: riskapi.NewWorkflowApprovals(s.Risk), st: approvals}, Definitions: s.FlowStore.Workflows,
 		Risk: riskapi.NewWorkflowRisk(s.Risk), Logger: log, MaxConcurrentRuns: defWorkflows}
 	if cons := consumer("workflow"); cons != nil {
 		wcfg.Secrets = adminapi.NewWorkflowSecrets(cons, mgr)

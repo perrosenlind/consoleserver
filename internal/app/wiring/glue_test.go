@@ -286,3 +286,48 @@ func TestStackHealth(t *testing.T) {
 		t.Fatal("broker down must fail the gate")
 	}
 }
+
+func TestWaitApprovalForBrokerID(t *testing.T) {
+	a, _, _ := build(t)
+	st := a.Services.Risk.Approvals()
+	old := mirrorPoll
+	mirrorPoll = 5 * time.Millisecond
+	defer func() { mirrorPoll = old }()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res := make(chan contracts.ApprovalState, 1)
+	g := brokerAwareGate{inner: nil, st: st}
+	go func() {
+		s, _ := g.WaitApproval(ctx, "b-9") // broker id; mirror not created yet
+		res <- s
+	}()
+	time.Sleep(20 * time.Millisecond)
+	m, err := st.Create(ctx, contracts.Approval{Source: contracts.SourceMacro, Action: "send", RuleID: "r",
+		Context: map[string]any{ctxBrokerApproval: "b-9"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Approve(ctx, m.ID, "anonymous@WEB"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case s := <-res:
+		if s != contracts.ApprovalApproved {
+			t.Fatal(s)
+		}
+	case <-ctx.Done():
+		t.Fatal("waiter never saw the mirrored decision")
+	}
+	// already decided mirror returns at once; app ids wait directly
+	if s, err := waitApproval(ctx, st, "b-9"); err != nil || s != contracts.ApprovalApproved {
+		t.Fatal(s, err)
+	}
+	if s, err := (approvalWaiter{st}).WaitApproval(ctx, m.ID); err != nil || s != contracts.ApprovalApproved {
+		t.Fatal(s, err)
+	}
+	short, c2 := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer c2()
+	if _, err := waitApproval(short, st, "never"); err == nil {
+		t.Fatal("unknown id must end with ctx")
+	}
+}
