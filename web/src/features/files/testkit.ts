@@ -1,16 +1,49 @@
-/// <reference types="node" />
 // Test-only: wires the real ApiClient, fetch and the XHR uploader to the
 // in-memory mock backend (mock/files.ts). Never imported by app code.
+//
+// The mock is loaded through a non-literal dynamic import so the app's
+// TypeScript program (types: vite/client only) never pulls in mock/files.ts
+// and with it @types/node. MockLike is the surface the tests use.
 
 import { ApiClient } from '../../api/client';
-import { FilesMock } from '../../../mock/files';
 import { setServices } from '../../state/services';
 import { setXhrFactory, type XhrLike } from './api';
 import { resetFilesState } from './store';
 import { resetAll } from '../../test/fakes';
 
+type Rec = Record<string, unknown>;
+interface Bytes {
+  length: number;
+  toString(enc?: string): string;
+}
+export interface MockRoute {
+  status: number;
+  body?: unknown;
+  text?: string;
+  headers?: Record<string, string>;
+}
+export interface MockLike {
+  route(method: string, path: string, q: URLSearchParams, body: Rec, raw: unknown, headers: Record<string, string | undefined>): MockRoute | null;
+  files: Map<string, { data: Bytes; mtime: number }>;
+  put(path: string, data: string): void;
+  exists(path: string): boolean;
+  trash: { id: string; path: string; deleted_at: string }[];
+  jobs: Rec[];
+  services: Map<string, Rec>;
+  configs: Rec[];
+  changes: Map<string, Rec>;
+  cfgJobs: Map<string, Rec>;
+  tickConfigs(): void;
+}
+
+interface BufferCtor {
+  from(v: ArrayBuffer | string): unknown;
+}
+const NodeBuffer = (globalThis as unknown as { Buffer: BufferCtor }).Buffer;
+const MOCK_MODULE: string = '../../../mock/files.ts';
+
 export interface Kit {
-  mock: FilesMock;
+  mock: MockLike;
   calls: { method: string; path: string; body?: unknown; headers: Record<string, string> }[];
   fetch: (input: string, init?: RequestInit) => Promise<Response>;
   /** Pending XHR uploads; call .flush() to complete them. */
@@ -51,7 +84,7 @@ export class FakeXhr implements XhrLike {
   async flush() {
     const size = this.body?.size ?? 0;
     this.upload.onprogress?.({ loaded: Math.floor(size / 2), total: size, lengthComputable: true });
-    const raw = Buffer.from(await (this.body as Blob).arrayBuffer());
+    const raw = NodeBuffer.from(await (this.body as Blob).arrayBuffer());
     const u = new URL(this.url, 'http://test');
     const r = this.kit().mock.route(this.method, u.pathname.replace(/^\/api\/v1/, ''), u.searchParams, {}, raw, this.headers);
     this.status = r?.status ?? 404;
@@ -60,10 +93,11 @@ export class FakeXhr implements XhrLike {
   }
 }
 
-export function setupKit(): Kit {
+export async function setupKit(): Promise<Kit> {
   resetAll();
   resetFilesState();
-  const mock = new FilesMock();
+  const mod = (await import(/* @vite-ignore */ MOCK_MODULE)) as { FilesMock: new () => MockLike };
+  const mock = new mod.FilesMock();
   const kit: Kit = {
     mock,
     calls: [],
@@ -76,7 +110,7 @@ export function setupKit(): Kit {
       for (const [k, v] of Object.entries((init?.headers as Record<string, string>) ?? {})) headers[k.toLowerCase()] = v;
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
       kit.calls.push({ method, path: path + u.search, body: init?.body ? body : undefined, headers });
-      const r = mock.route(method, path, u.searchParams, body, Buffer.from(''), headers) ?? { status: 404, body: { error: { code: 'not_found', message: `no route ${method} ${path}` } } };
+      const r = mock.route(method, path, u.searchParams, body, NodeBuffer.from(''), headers) ?? { status: 404, body: { error: { code: 'not_found', message: `no route ${method} ${path}` } } };
       const payload = r.text ?? (r.body === undefined ? null : JSON.stringify(r.body));
       return new Response(r.status === 204 ? null : payload, { status: r.status, headers: r.headers });
     },

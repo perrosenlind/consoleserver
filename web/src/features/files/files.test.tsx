@@ -17,8 +17,8 @@ import type { Entry } from './types';
 
 let kit: Kit;
 let ed: ReturnType<typeof fakeEditorModule>;
-beforeEach(() => {
-  kit = setupKit();
+beforeEach(async () => {
+  kit = await setupKit();
   ed = fakeEditorModule();
   setEditorLoader(() => Promise.resolve(ed.module as never));
 });
@@ -75,7 +75,7 @@ describe('helpers', () => {
     expect((await listInterfaces()).map((i) => i.addresses[0])).toEqual(['198.51.100.2', '192.0.2.1']);
     globalThis.fetch = (async () => new Response('{"error":{"code":"unavailable","message":"x"}}', { status: 503 })) as typeof fetch;
     await expect(fetchText('/x')).rejects.toBeInstanceOf(ApiError);
-    kit = setupKit();
+    kit = await setupKit();
     const failing = new (await import('../../api/client')).ApiClient({ clientId: 'x', fetch: async () => new Response('', { status: 503 }) });
     (await import('../../state/services')).setServices({ api: failing });
     expect(await listSecrets()).toEqual([]);

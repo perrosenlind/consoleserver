@@ -371,6 +371,14 @@ export interface ServiceFormState {
   duration: string;
   anonymous: boolean;
   listing: boolean;
+  users: UserRow[];
+}
+
+export interface UserRow {
+  username: string;
+  password_ref: string;
+  key: string;
+  read_only: boolean;
 }
 
 export const emptyServiceForm = (): ServiceFormState => ({
@@ -387,6 +395,7 @@ export const emptyServiceForm = (): ServiceFormState => ({
   duration: '1h',
   anonymous: false,
   listing: false,
+  users: [],
 });
 
 export function validateService(f: ServiceFormState, existing: string[] = []): string | null {
@@ -406,6 +415,12 @@ export function validateService(f: ServiceFormState, existing: string[] = []): s
   if (f.port && !(Number(f.port) > 0 && Number(f.port) < 65536)) return 'Port must be 1–65535';
   if (!f.persistent && (!f.duration || Number.isNaN(parseGoDuration(f.duration)))) return 'Temporary services need an auto-stop duration like 1h';
   if (f.allow_upload && f.upload_quota_mib && !(Number(f.upload_quota_mib) >= 0)) return 'Quota must be a number of MiB';
+  if (f.protocol === 'sftp' && f.users.length === 0) return 'SFTP needs at least one user';
+  if (f.protocol !== 'tftp' && f.users.length === 0 && !f.anonymous) return 'Add a user or allow anonymous read-only access';
+  for (const u of f.users) {
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(u.username)) return 'User names: letters, digits, . _ -';
+    if (!u.password_ref && !(f.protocol === 'sftp' && u.key.trim())) return `User ${u.username} needs a password${f.protocol === 'sftp' ? ' or an authorized key' : ''}`;
+  }
   return null;
 }
 
@@ -422,10 +437,49 @@ export function toServerConfig(f: ServiceFormState): ServerConfig {
   }
   if (f.anonymous) c.anonymous = true;
   if (f.listing) c.listing = true;
+  if (f.protocol !== 'tftp' && f.users.length) {
+    c.users = f.users.map((u) => ({
+      username: u.username,
+      ...(u.password_ref ? { password_ref: u.password_ref } : {}),
+      ...(f.protocol === 'sftp' && u.key.trim() ? { authorized_keys: [u.key.trim()] } : {}),
+      ...(u.read_only ? { read_only: true } : {}),
+    }));
+  }
   return c;
 }
 
-export function ServiceForm({ close, ifaces, cats, existing }: { close: (c: ServerConfig | null) => void; ifaces: NetInterface[]; cats: Category[]; existing: string[] }) {
+function UsersEditor({ users, sftp, secrets, set }: { users: UserRow[]; sftp: boolean; secrets: SecretMeta[]; set: (u: UserRow[]) => void }) {
+  const upd = (i: number, p: Partial<UserRow>) => set(users.map((u, j) => (j === i ? { ...u, ...p } : u)));
+  return (
+    <div class="fx-users">
+      {users.map((u, i) => (
+        <div class="row fx-user" key={i}>
+          <input value={u.username} placeholder="username" onInput={(e) => upd(i, { username: e.currentTarget.value })} aria-label={`User ${i + 1} name`} />
+          <select value={u.password_ref} onChange={(e) => upd(i, { password_ref: e.currentTarget.value })} aria-label={`User ${i + 1} password`}>
+            <option value="">— no password —</option>
+            {secrets.map((s) => (
+              <option value={credentialRef(s)}>{s.name}</option>
+            ))}
+          </select>
+          {sftp && <input class="mono" value={u.key} placeholder="ssh-ed25519 AAAA…" onInput={(e) => upd(i, { key: e.currentTarget.value })} aria-label={`User ${i + 1} authorized key`} />}
+          <label class="check small">
+            <input type="checkbox" checked={u.read_only} onChange={(e) => upd(i, { read_only: e.currentTarget.checked })} aria-label={`User ${i + 1} read-only`} />
+            read-only
+          </label>
+          <button type="button" class="icon-btn" aria-label={`Remove user ${i + 1}`} onClick={() => set(users.filter((_, j) => j !== i))}>
+            <Icon name="x" />
+          </button>
+        </div>
+      ))}
+      <button type="button" class="btn btn-xs" onClick={() => set([...users, { username: '', password_ref: '', key: '', read_only: false }])}>
+        <Icon name="plus" /> Add user
+      </button>
+      <p class="muted small">Passwords are vault references; the service fetches them at login.</p>
+    </div>
+  );
+}
+
+export function ServiceForm({ close, ifaces, cats, existing, secrets = [] }: { close: (c: ServerConfig | null) => void; ifaces: NetInterface[]; cats: Category[]; existing: string[]; secrets?: SecretMeta[] }) {
   const [f, setF] = useState<ServiceFormState>(emptyServiceForm());
   const set = (p: Partial<ServiceFormState>) => setF({ ...f, ...p });
   const err = validateService(f, existing);
@@ -530,6 +584,12 @@ export function ServiceForm({ close, ifaces, cats, existing }: { close: (c: Serv
         )}
         {f.protocol === 'tftp' && <p class="muted small">TFTP has no authentication: anyone who can reach the bound address can read the root.</p>}
       </fieldset>
+      {f.protocol !== 'tftp' && (
+        <fieldset class="fx-fieldset">
+          <legend>Users</legend>
+          <UsersEditor users={f.users} sftp={f.protocol === 'sftp'} secrets={secrets} set={(users) => set({ users })} />
+        </fieldset>
+      )}
       {err && <div class="field-error">{err}</div>}
       <div class="dlg-actions">
         <button type="button" class="btn" onClick={() => close(null)}>
@@ -568,8 +628,8 @@ export function ServicesPanel({ cats, pollMs = 5000 }: { cats: Category[]; pollM
     return () => clearInterval(t);
   }, [pollMs]);
   const create = async () => {
-    const ifaces = await listInterfaces();
-    const c = await openDialog<ServerConfig | null>((close) => <ServiceForm close={close} ifaces={ifaces} cats={cats} existing={svcs.map((s) => s.name)} />, null, { wide: true });
+    const [ifaces, secrets] = await Promise.all([listInterfaces(), listSecrets()]);
+    const c = await openDialog<ServerConfig | null>((close) => <ServiceForm close={close} ifaces={ifaces} cats={cats} existing={svcs.map((s) => s.name)} secrets={secrets} />, null, { wide: true });
     if (!c) return;
     if (await attempt(() => transferApi.createService(c), 'Create service')) {
       toast(`Service ${c.name} created`, 'success');

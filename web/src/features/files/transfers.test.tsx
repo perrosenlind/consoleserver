@@ -20,8 +20,8 @@ import {
 } from './Transfers';
 
 let kit: Kit;
-beforeEach(() => {
-  kit = setupKit();
+beforeEach(async () => {
+  kit = await setupKit();
 });
 afterEach(cleanup);
 
@@ -91,6 +91,14 @@ describe('service form logic', () => {
     expect(validateService({ ...f, duration: 'x' })).toMatch(/auto-stop/);
     expect(validateService({ ...f, allow_upload: true, upload_quota_mib: '-1' })).toMatch(/Quota/);
     expect(validateService(f)).toBeNull();
+    const u = { username: 'alice', password_ref: '', key: '', read_only: false };
+    expect(validateService({ ...f, protocol: 'sftp' })).toMatch(/at least one user/);
+    expect(validateService({ ...f, protocol: 'ftp' })).toMatch(/anonymous/);
+    expect(validateService({ ...f, protocol: 'ftp', anonymous: true })).toBeNull();
+    expect(validateService({ ...f, protocol: 'sftp', users: [{ ...u, username: 'a b' }] })).toMatch(/User names/);
+    expect(validateService({ ...f, protocol: 'sftp', users: [u] })).toMatch(/password or an authorized key/);
+    expect(validateService({ ...f, protocol: 'http', users: [u] })).toMatch(/needs a password$/);
+    expect(validateService({ ...f, protocol: 'sftp', users: [{ ...u, key: 'ssh-ed25519 AAAA' }] })).toBeNull();
   });
 
   it('builds configs', () => {
@@ -107,6 +115,21 @@ describe('service form logic', () => {
       anonymous: true,
       listing: true,
     });
+    expect(
+      toServerConfig({
+        ...emptyServiceForm(),
+        name: 's',
+        protocol: 'sftp',
+        interfaces: ['lab0'],
+        users: [
+          { username: 'alice', password_ref: 'vault:a', key: ' ssh-ed25519 AAAA ', read_only: true },
+          { username: 'bob', password_ref: '', key: 'k', read_only: false },
+        ],
+      }).users,
+    ).toEqual([
+      { username: 'alice', password_ref: 'vault:a', authorized_keys: ['ssh-ed25519 AAAA'], read_only: true },
+      { username: 'bob', authorized_keys: ['k'] },
+    ]);
     expect(toServerConfig({ ...emptyServiceForm(), name: 'a', bindKind: 'all', persistent: true })).toEqual({ name: 'a', protocol: 'tftp', root: 'firmware', persistent: true, allow_all_interfaces: true });
     const now = Date.parse('2026-01-01T00:00:00Z');
     expect(expiresIn({ name: 'x', protocol: 'tftp', state: 'running', expires_at: '2026-01-01T00:10:00Z' }, now)).toBe('10m 0s');
@@ -208,6 +231,30 @@ describe('services panel', () => {
     fireEvent.click(screen.getByLabelText('Remove fw-tftp'));
     await answer(false);
     expect(screen.getByText('fw-tftp')).toBeTruthy();
+  });
+
+  it('adds SFTP users with vault password refs and keys', async () => {
+    render(withDialogs(<ServicesPanel cats={[]} pollMs={100000} />));
+    await screen.findByText('fw-tftp');
+    fireEvent.click(screen.getByText('New service'));
+    await screen.findByText('Create and start');
+    fireEvent.input(screen.getByLabelText('Service name'), { target: { value: 'lab-sftp' } });
+    fireEvent.change(screen.getByLabelText('Service protocol'), { target: { value: 'sftp' } });
+    fireEvent.click(screen.getByText('Addresses'));
+    fireEvent.input(screen.getByLabelText('Bind addresses'), { target: { value: '192.0.2.1:2222' } });
+    expect(screen.getByText('SFTP needs at least one user')).toBeTruthy();
+    fireEvent.click(screen.getByText('Add user'));
+    fireEvent.click(screen.getByText('Add user'));
+    fireEvent.click(screen.getByLabelText('Remove user 2'));
+    fireEvent.input(screen.getByLabelText('User 1 name'), { target: { value: 'alice' } });
+    await waitFor(() => expect(screen.getAllByRole('option', { name: 'fgt-admin' }).length).toBe(1));
+    fireEvent.change(screen.getByLabelText('User 1 password'), { target: { value: 'vault:fgt-admin' } });
+    fireEvent.input(screen.getByLabelText('User 1 authorized key'), { target: { value: 'ssh-ed25519 AAAAC3' } });
+    fireEvent.click(screen.getByLabelText('User 1 read-only'));
+    fireEvent.click(screen.getByText('Create and start'));
+    await screen.findByText('lab-sftp');
+    const post = kit.calls.find((c) => c.method === 'POST' && c.path === '/transfer/services')!;
+    expect(post.body).toMatchObject({ users: [{ username: 'alice', password_ref: 'vault:fgt-admin', authorized_keys: ['ssh-ed25519 AAAAC3'], read_only: true }] });
   });
 
   it('cancels the form and shows empty state', async () => {

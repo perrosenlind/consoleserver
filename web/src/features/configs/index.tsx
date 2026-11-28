@@ -162,7 +162,8 @@ export function PrepareChange({ device, configs, initial, onPreview, onCancel }:
     setBusy(true);
     setErr(null);
     try {
-      onPreview(await configsApi.preview(previewRequest(device.id, deviceVendor(device), s)));
+      // vendor is left to the backend (it resolves and normalizes the inventory value).
+      onPreview(await configsApi.preview(previewRequest(device.id, undefined, s)));
     } catch (e) {
       setErr(errorText(e));
     } finally {
@@ -244,6 +245,20 @@ export function PrepareChange({ device, configs, initial, onPreview, onCancel }:
 // ---- page ----
 
 type Pane = { kind: 'none' } | { kind: 'view'; meta: ConfigMeta } | { kind: 'diff'; a: ConfigMeta; b: ConfigMeta } | { kind: 'prepare'; initial?: Partial<PrepareState> } | { kind: 'change'; change: Change } | { kind: 'history'; id: string };
+
+/** A change opened from history: attach its deploy job (if retained) so a
+ *  failed change that is still rolling back keeps polling. */
+export function HistoryChange({ changeId }: { changeId: string }) {
+  const [job, setJob] = useState<ConfigJob | null | undefined>(undefined);
+  useEffect(() => {
+    configsApi.jobs().then(
+      (l) => setJob(l.filter((j) => j.kind === 'deploy' && j.change_id === changeId).pop() ?? null),
+      () => setJob(null),
+    );
+  }, [changeId]);
+  if (job === undefined) return <p class="muted">Loading change…</p>;
+  return <LiveChange changeId={changeId} job={job} />;
+}
 
 function ConfigViewer({ meta }: { meta: ConfigMeta }) {
   const [text, setText] = useState<string | null>(null);
@@ -452,7 +467,7 @@ export default function ConfigsPage() {
                     Close
                   </button>
                 </header>
-                <LiveChange changeId={pane.id} />
+                <HistoryChange changeId={pane.id} />
               </section>
             )}
           </div>

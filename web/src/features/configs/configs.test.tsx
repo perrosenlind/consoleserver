@@ -14,8 +14,8 @@ import type { Change, ChangeState } from './types';
 
 let kit: Kit;
 let ed: ReturnType<typeof fakeEditorModule>;
-beforeEach(() => {
-  kit = setupKit();
+beforeEach(async () => {
+  kit = await setupKit();
   ed = fakeEditorModule();
   setEditorLoader(() => Promise.resolve(ed.module as never));
   timing.pollMs = 5;
@@ -177,7 +177,7 @@ describe('config management page', () => {
     fireEvent.click(screen.getByText('Preview'));
     await screen.findByText('Commands to be sent', { exact: false });
     const prev = kit.calls.find((c) => c.path === '/configs/preview')!;
-    expect(prev.body).toMatchObject({ device_id: 'd-fgta', strategy: 'commit', confirm_minutes: 5, save: true, vendor: 'Fortinet', verification: [{ type: 'ping', target: '192.0.2.10' }, { type: 'expect', command: 'get system status', expect: 'FGT' }] });
+    expect(prev.body).toMatchObject({ device_id: 'd-fgta', strategy: 'commit', confirm_minutes: 5, save: true, verification: [{ type: 'ping', target: '192.0.2.10' }, { type: 'expect', command: 'get system status', expect: 'FGT' }] });
     expect(screen.getByText(/via CONSOLE-07/)).toBeTruthy();
     expect(screen.getByText(/merge candidate/)).toBeTruthy();
     expect(screen.getByText(/Mandatory pre-change backup/)).toBeTruthy();
@@ -337,6 +337,33 @@ describe('config management page', () => {
     expect(screen.getByText('job broke')).toBeTruthy();
     const stepper = screen.getByLabelText('Change progress');
     expect(within(stepper).getByText('nothing reached the device')).toBeTruthy();
+  });
+
+  it('a change opened from history keeps polling through the rollback', async () => {
+    page();
+    await screen.findByText('scheduled');
+    fireEvent.click(screen.getByText('Prepare change'));
+    fireEvent.click(await screen.findByText('Edited config'));
+    await waitFor(() => expect(ed.created.length).toBeGreaterThan(0));
+    fireEvent.input(ed.created.at(-1)!.el, { target: { value: 'config system ntp\n    set fail-safe enable\nend\n' } });
+    fireEvent.click(screen.getByText('Preview'));
+    await screen.findByText('Commands to be sent', { exact: false });
+    kit.mock.tickConfigs = () => {};
+    fireEvent.click(screen.getByText('Deploy'));
+    await waitFor(() => expect(document.querySelector('.cx-stepper')).toBeTruthy());
+    fireEvent.click(screen.getByText('Close'));
+    // Put the change into "failed" with its job still running (rollback pending).
+    const ch = [...kit.mock.changes.values()].at(-1)!;
+    ch.state = 'failed';
+    ch.deploy = { session_id: 's', method: 'serial', strategy: 'paste', lines_total: 3, lines_sent: 3, committed: true };
+    const job = [...kit.mock.cfgJobs.values()].at(-1)!;
+    job.state = 'running';
+    fireEvent.click(screen.getByTitle('Refresh'));
+    fireEvent.click(await screen.findByText('failed'));
+    await waitFor(() => expect(document.querySelector('[data-state="rolling_back"][data-status="pending"]')).toBeTruthy());
+    ch.state = 'rolled_back';
+    job.state = 'failed';
+    await waitFor(() => expect(document.querySelector('[data-state="rolled_back"][data-status="done"]')).toBeTruthy());
   });
 
   it('loads devices when the store is empty and handles no devices', async () => {

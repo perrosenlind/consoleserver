@@ -17,6 +17,7 @@ export const configsApi = {
   changes: (deviceId: string) => api().get<Page<Change>>('/configs/changes', { query: { device_id: deviceId, limit: 50 } }).then((p) => p?.items ?? []),
   change: (id: string) => api().get<Change>(`/configs/changes/${enc(id)}`),
   job: (id: string) => getJson<ConfigJob>(`/configs/jobs/${enc(id)}`),
+  jobs: () => getJson<Page<ConfigJob>>('/configs/jobs').then((p) => p?.items ?? []),
 };
 
 /** Poll interval for capture/deploy jobs (tests shorten it). */
