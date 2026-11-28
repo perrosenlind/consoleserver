@@ -253,6 +253,9 @@ func (s *stripper) content(ln string) error {
 			s.res.Dropped++
 			return nil
 		}
+		if err := s.flushHold(); err != nil {
+			return err
+		}
 		return s.emit(ln)
 	}
 	trimmed := strings.TrimSpace(ln)

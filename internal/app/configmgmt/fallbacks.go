@@ -53,11 +53,12 @@ type builtinRedactor struct{ res []*regexp.Regexp }
 func BuiltinRedactor() Redactor {
 	pats := []string{
 		`(?i)\bset\s+(?:password|passwd|psksecret|secret|key|private-key|passphrase|auth-pwd|ppk-secret|sso-password)\s+(?:ENC\s+)?(\S.*)$`,
-		`(?i)\b(?:enable\s+)?(?:secret|password)\s+(?:\d+\s+)?(\S+)\s*$`,
+		`(?i)^\s*(?:enable\s+)?(?:secret|password)\s+(?:\d+\s+)?(\S+)\s*$`,
 		`(?i)\busername\s+\S+.*\b(?:secret|password)\s+(?:\d+\s+)?(\S+)`,
 		`(?i)\b(?:snmp-server\s+community)\s+(\S+)`,
 		`(?i)\bkey-string\s+(?:\d+\s+)?(\S+)`,
-		`(?i)\b(?:encrypted-password|secret|pre-shared-key\s+ascii-text|authentication-key)\s+"?([^";\s]+)"?`,
+		`(?i)\b(?:encrypted-password|pre-shared-key\s+ascii-text|authentication-key)\s+"?([^";\s]+)"?`,
+		`(?i)\bsecret\s+"([^"]+)"`,
 		`(?i)\b(?:tacacs-server|radius-server)\s+.*\bkey\s+(?:\d+\s+)?(\S+)`,
 	}
 	r := builtinRedactor{}
