@@ -459,7 +459,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		return nil, fmt.Errorf("diag: %w", err)
 	}
 	admin, err := adminapi.New(adminapi.Deps{Secrets: mgr, Backup: s.Backup, BackupRegistry: reg,
-		BackupDir: sub("backups"), Diag: s.Diag, BundleDir: filepath.Join(c.FilesDir(), "bundles"), Authz: o.Authz, Logger: log})
+		BackupDir: sub("app", "backups"), Diag: s.Diag, BundleDir: filepath.Join(c.FilesDir(), "bundles"), Authz: o.Authz, Logger: log})
 	if err != nil {
 		return nil, fmt.Errorf("admin api: %w", err)
 	}
@@ -561,7 +561,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 			log.Warn("plugins start", "err", err)
 		}
 	})
-	if err := os.MkdirAll(sub("backups"), 0o700); err != nil {
+	if err := os.MkdirAll(sub("app", "backups"), 0o700); err != nil {
 		return nil, err
 	}
 	return a, nil
