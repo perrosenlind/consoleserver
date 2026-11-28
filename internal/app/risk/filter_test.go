@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -531,6 +532,61 @@ func TestActionApprovedBeforeRegistered(t *testing.T) {
 	g.store = inner // retry without the auto-approver
 	if d, err := g.Check(context.Background(), req); err != nil || d.Verdict != Allow {
 		t.Fatalf("early approval lost: %+v %v", d, err)
+	}
+}
+
+func TestOverlongLineFailsClosed(t *testing.T) {
+	fx := newFixture(t, defaultRules(), func(c *FilterConfig) { c.MaxLine = 64 })
+	pad := strings.Repeat(" ", 100)
+	d, err := fx.send(t, mcpA, pad+"reboot\r")
+	if d.Verdict != Block || errCode(err) != contracts.ErrRiskBlocked || d.RuleID != "builtin.line-too-long" {
+		t.Fatalf("automation: %+v %v", d, err)
+	}
+	// WEB keystrokes: the overflowing keystrokes are forwarded, Enter is refused.
+	if _, err := fx.typeKeys(t, webC1, pad+"x"); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := fx.send(t, webC1, "\r"); d.Verdict != Block {
+		t.Fatalf("web: %+v", d)
+	}
+	// ^U clears the line and the overflow state.
+	if d, err := fx.send(t, webC1, "\x15show\r"); err != nil || d.Verdict != Allow {
+		t.Fatalf("after ^U: %+v %v", d, err)
+	}
+}
+
+func TestActionGrantBoundToParameters(t *testing.T) {
+	ctx := context.Background()
+	clk := newFakeClock(time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC))
+	rules := []Rule{{RiskRule: contracts.RiskRule{ID: "a", Pattern: `^config\.apply$`, Action: contracts.RiskApproval, Enabled: true}, Kind: MatchAction}}
+	e, _ := NewEngine(Policy{Rules: rules}, clk.Now)
+	st := NewMemStore(MemConfig{Clock: clk.Now})
+	g := NewActionGuard(e, st, 0, 0, nil)
+	defer g.Close()
+	reqA := ActionRequest{Action: "config.apply", Principal: mcpA, Summary: "apply A", Context: map[string]any{"b": 2, "a": 1}}
+	_, err := g.Check(ctx, reqA)
+	st.Approve(ctx, approvalID(t, err), "ops")
+	reqB := reqA
+	reqB.Summary = "apply B"
+	if _, err := g.Check(ctx, reqB); errCode(err) != contracts.ErrApprovalRequired {
+		t.Fatal("grant spent on different summary")
+	}
+	reqC := reqA
+	reqC.Context = map[string]any{"a": 1, "b": 3}
+	if _, err := g.Check(ctx, reqC); errCode(err) != contracts.ErrApprovalRequired {
+		t.Fatal("grant spent on different parameters")
+	}
+	same := reqA
+	same.Context = map[string]any{"a": 1, "b": 2} // same content, different map
+	if d, err := g.Check(ctx, same); err != nil || d.Verdict != Allow {
+		t.Fatalf("%+v %v", d, err)
+	}
+	// Unencodable context: approvals work but never produce a grant.
+	bad := ActionRequest{Action: "config.apply", Principal: mcpB, Context: map[string]any{"ch": make(chan int)}}
+	_, err = g.Check(ctx, bad)
+	st.Approve(ctx, approvalID(t, err), "ops")
+	if _, err := g.Check(ctx, bad); errCode(err) != contracts.ErrApprovalRequired {
+		t.Fatal("grant issued for unencodable context")
 	}
 }
 

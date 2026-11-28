@@ -101,9 +101,23 @@ func (r *Redactor) Rules() *RuleSet {
 
 func (r *Redactor) state(sessionID string) *sessState {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.clock++
 	if s, ok := r.sessions[sessionID]; ok {
+		s.touched = r.clock
+		r.mu.Unlock()
+		return s
+	}
+	r.mu.Unlock()
+	// Resolve outside the global lock: a slow resolver must not stall other
+	// sessions' RX/TX logging.
+	var t Target
+	if r.cfg.Resolve != nil {
+		t = r.cfg.Resolve(sessionID)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.clock++
+	if s, ok := r.sessions[sessionID]; ok { // created concurrently
 		s.touched = r.clock
 		return s
 	}
@@ -116,10 +130,6 @@ func (r *Redactor) state(sessionID string) *sessState {
 			}
 		}
 		delete(r.sessions, oldID)
-	}
-	var t Target
-	if r.cfg.Resolve != nil {
-		t = r.cfg.Resolve(sessionID)
 	}
 	s := &sessState{
 		tx:      NewStream(r.rs, t, r.cfg.MaxLine),

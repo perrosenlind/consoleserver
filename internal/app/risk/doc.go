@@ -78,7 +78,12 @@
 //     display line tracked from RX (ObserveRX), and the most severe verdict
 //     wins.
 //
+//   - A line longer than FilterConfig.MaxLine (default 4 KiB) cannot be
+//     evaluated reliably and is blocked (rule id "builtin.line-too-long");
+//     ^U clears it.
+//
 // Grants are bound to (session, source, client, the assembler state before
 // the request, request bytes): an approval for "reboot\r" cannot be reused
-// for a different line.
+// for a different line. ActionGuard grants are bound to the action, principal,
+// session, target, Summary and canonical-JSON Context.
 package risk

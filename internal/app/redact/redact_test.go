@@ -609,6 +609,28 @@ func TestRedactorConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
+func TestRedactorResolveOutsideLock(t *testing.T) {
+	var r *Redactor
+	calls := 0
+	r = NewRedactor(Config{Resolve: func(id string) Target {
+		calls++
+		if calls == 1 {
+			// Re-entrant use proves the global lock is not held, and the
+			// inner call creates the session first (concurrent-create path).
+			r.RedactTX(id, contracts.SourceWeb, []byte("inner "))
+			_ = r.Sessions()
+		}
+		return Target{}
+	}})
+	r.RedactTX("s", contracts.SourceWeb, []byte("outer"))
+	if r.Sessions() != 1 {
+		t.Fatalf("sessions %d", r.Sessions())
+	}
+	if tx, _ := r.Flush("s"); string(tx) != "inner outer" {
+		t.Fatalf("got %q", tx)
+	}
+}
+
 func TestCandidateLines(t *testing.T) {
 	b := []byte("aa\nxkey1\nbb\nkey2 key3\ncc key")
 	got := candidateLines(b, []string{"key"})

@@ -34,6 +34,7 @@ type lineEditor struct {
 	buf       []byte
 	esc       escState
 	uncertain bool
+	overflow  bool // bytes were dropped: the line cannot be evaluated
 	max       int
 }
 
@@ -85,6 +86,7 @@ func (l *lineEditor) feed(c byte) {
 	case c == cU:
 		l.buf = l.buf[:0]
 		l.uncertain = false
+		l.overflow = false
 	case c == cW:
 		i := len(l.buf)
 		for i > 0 && (l.buf[i-1] == ' ' || l.buf[i-1] == '\t') {
@@ -106,7 +108,8 @@ func (l *lineEditor) feed(c byte) {
 
 func (l *lineEditor) add(c byte) {
 	if l.max > 0 && len(l.buf) >= l.max {
-		l.uncertain = true // over-long line: truncated view
+		l.uncertain = true
+		l.overflow = true
 		return
 	}
 	l.buf = append(l.buf, c)
@@ -116,6 +119,7 @@ func (l *lineEditor) reset() {
 	l.buf = l.buf[:0]
 	l.esc = escNone
 	l.uncertain = false
+	l.overflow = false
 }
 
 // displayLine tracks the device's current output line from RX echo: a small

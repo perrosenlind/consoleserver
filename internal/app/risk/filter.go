@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -184,6 +186,7 @@ func (f *TXFilter) ObserveRX(sessionID string, data []byte) {
 type assembled struct {
 	text      string
 	uncertain bool
+	overflow  bool
 	first     bool // first line completed by this request (display applies)
 	sources   []contracts.Source
 }
@@ -306,7 +309,7 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 		case c == '\r' || c == '\n' || c == cZ:
 			if len(ed.buf) > 0 || ed.uncertain {
 				contrib[src] = true
-				lines = append(lines, assembled{text: string(ed.buf), uncertain: ed.uncertain,
+				lines = append(lines, assembled{text: string(ed.buf), uncertain: ed.uncertain, overflow: ed.overflow,
 					first: len(lines) == 0, sources: sortedSources(contrib)})
 			}
 			ed.reset()
@@ -329,7 +332,16 @@ func (f *TXFilter) Check(ctx context.Context, sess contracts.Session, req contra
 		return Decision{Verdict: Allow, Reason: "no complete line"}, nil
 	}
 
-	// 3. Evaluate every line before anything is sent.
+	// 3. Evaluate every line before anything is sent. A line longer than
+	// MaxLine was truncated and cannot be evaluated: fail closed.
+	for _, ln := range lines {
+		if ln.overflow {
+			d := Decision{Verdict: Block, RuleID: "builtin.line-too-long",
+				Reason: "input line exceeds " + strconv.Itoa(f.cfg.MaxLine) + " bytes and cannot be risk-checked"}
+			f.emit("risk.blocked", "warning", d.Reason, sess, src, map[string]any{"rule_id": d.RuleID, "client_id": ck.client})
+			return d, d.Err()
+		}
+	}
 	disp := s.disp.text()
 	var worst Decision
 	var worstLine string
@@ -607,13 +619,20 @@ func NewActionGuard(e *Engine, store Store, approvalTTL, grantTTL time.Duration,
 // Close unsubscribes from the store.
 func (g *ActionGuard) Close() { g.cancel() }
 
-func actionKey(r ActionRequest) string {
+// actionKey binds a grant to everything that was approved, including the
+// summary and parameters (Context, canonical JSON with sorted keys). ok is
+// false when Context cannot be encoded: no grant is issued then.
+func actionKey(r ActionRequest) (string, bool) {
+	cx, err := json.Marshal(r.Context)
+	if err != nil {
+		return "", false
+	}
 	h := sha256.New()
-	for _, s := range []string{r.Action, string(r.Principal.Source), r.Principal.ClientID, r.SessionID, r.Target.Vendor, r.Target.Device, r.Target.Profile} {
+	for _, s := range []string{r.Action, string(r.Principal.Source), r.Principal.ClientID, r.SessionID, r.Target.Vendor, r.Target.Device, r.Target.Profile, r.Summary, string(cx)} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), true
 }
 
 // Check evaluates an action. Error semantics match TXFilter.Check.
@@ -631,9 +650,9 @@ func (g *ActionGuard) Check(ctx context.Context, r ActionRequest) (Decision, err
 		}
 		return d, d.Err()
 	}
-	key := actionKey(r)
+	key, keyOK := actionKey(r)
 	g.mu.Lock()
-	if gr, ok := g.grants[key]; ok {
+	if gr, ok := g.grants[key]; keyOK && ok {
 		delete(g.grants, key)
 		if now.Before(gr.expires) {
 			g.mu.Unlock()
@@ -657,9 +676,11 @@ func (g *ActionGuard) Check(ctx context.Context, r ActionRequest) (Decision, err
 		}
 		return bd, contracts.Errf(contracts.ErrInternal, bd.Reason)
 	}
-	g.mu.Lock()
-	g.pending[a.ID] = key
-	g.mu.Unlock()
+	if keyOK {
+		g.mu.Lock()
+		g.pending[a.ID] = key
+		g.mu.Unlock()
+	}
 	if cur, err := g.store.Get(ctx, a.ID); err == nil && cur.State != contracts.ApprovalPending {
 		g.onDecided(cur) // decided before we registered it
 	}
