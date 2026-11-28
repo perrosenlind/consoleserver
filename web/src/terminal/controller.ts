@@ -1,0 +1,453 @@
+// Glue between one xterm.js instance and one session stream. Owns a detached
+// DOM element that the pane component re-parents, so terminals survive layout
+// changes (split, grid, drag-to-rearrange) without losing scrollback.
+
+import { signal } from '@preact/signals';
+import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
+import { SerializeAddon } from '@xterm/addon-serialize';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
+import { WebLinksAddon } from '@xterm/addon-web-links';
+import { Terminal, type ITerminalOptions, type ITheme } from '@xterm/xterm';
+import type { Session, SessionEvent } from '../api/types';
+import type { GapInfo, StreamHandlers, StreamStatus, TerminalStream } from '../stream/stream';
+import { textToBytes } from '../util/base64';
+import { LineTimestamps } from './timestamps';
+
+export interface TermLike {
+  readonly cols: number;
+  readonly rows: number;
+  options: ITerminalOptions;
+  readonly buffer: { active: { baseY: number; cursorY: number; viewportY: number; length: number; getLine(i: number): { translateToString(trim?: boolean): string } | undefined } };
+  open(el: HTMLElement): void;
+  write(data: Uint8Array | string, cb?: () => void): void;
+  paste(text: string): void;
+  focus(): void;
+  clear(): void;
+  reset(): void;
+  dispose(): void;
+  hasSelection(): boolean;
+  getSelection(): string;
+  selectAll(): void;
+  scrollToBottom(): void;
+  loadAddon(a: unknown): void;
+  registerMarker(offset?: number): { line: number; isDisposed: boolean; dispose(): void } | undefined;
+  attachCustomKeyEventHandler(fn: (e: KeyboardEvent) => boolean): void;
+  onData(fn: (d: string) => void): { dispose(): void };
+  onBinary(fn: (d: string) => void): { dispose(): void };
+  onResize(fn: (s: { cols: number; rows: number }) => void): { dispose(): void };
+  onRender(fn: () => void): { dispose(): void };
+  onScroll(fn: () => void): { dispose(): void };
+  readonly unicode?: { activeVersion: string };
+}
+
+export interface Addons {
+  fit?: { fit(): void; proposeDimensions?(): { cols: number; rows: number } | undefined };
+  search?: {
+    findNext(q: string, o?: { regex?: boolean; caseSensitive?: boolean; incremental?: boolean }): boolean;
+    findPrevious(q: string, o?: { regex?: boolean; caseSensitive?: boolean }): boolean;
+    clearDecorations(): void;
+  };
+  serialize?: { serialize(o?: { scrollback?: number }): string };
+}
+
+export interface ControllerDeps {
+  openStream(sessionId: string, h: StreamHandlers): TerminalStream;
+  /** Called for every user keystroke/paste; the router decides where it goes (broadcast). */
+  onInput(paneId: string, data: Uint8Array): void;
+  /** Return false to keep a key event from reaching the device (app shortcuts). */
+  keyFilter?(e: KeyboardEvent): boolean;
+  onSession?(s: Session): void;
+  refetchSession?(id: string): Promise<Session>;
+  createTerminal?(opts: ITerminalOptions): { term: TermLike; addons: Addons };
+  copy?(text: string): Promise<void> | void;
+  paste?(): Promise<string | null>;
+  theme?(): ITheme;
+}
+
+export interface PaneNotice {
+  kind: 'info' | 'warning' | 'error';
+  text: string;
+  at: number;
+}
+
+export function defaultCreateTerminal(opts: ITerminalOptions): { term: TermLike; addons: Addons } {
+  const term = new Terminal({ allowProposedApi: true, ...opts });
+  const fit = new FitAddon();
+  const search = new SearchAddon();
+  const serialize = new SerializeAddon();
+  term.loadAddon(fit);
+  term.loadAddon(search);
+  term.loadAddon(serialize);
+  term.loadAddon(new WebLinksAddon());
+  term.loadAddon(new Unicode11Addon());
+  term.unicode.activeVersion = '11';
+  return { term: term as unknown as TermLike, addons: { fit, search, serialize } };
+}
+
+/** Bounded per-pane event log for the info popover. */
+export const MAX_PANE_EVENTS = 50;
+
+export class TermController {
+  readonly el: HTMLDivElement;
+  readonly termHost: HTMLDivElement;
+  readonly gutter: HTMLDivElement;
+  readonly term: TermLike;
+  readonly addons: Addons;
+  readonly stream: TerminalStream;
+  readonly timestamps = new LineTimestamps();
+
+  readonly status = signal<StreamStatus>('idle');
+  readonly session = signal<Session | null>(null);
+  readonly gapTotal = signal(0);
+  readonly lastGap = signal<GapInfo | null>(null);
+  readonly degraded = signal(false);
+  readonly closed = signal(false);
+  readonly notice = signal<PaneNotice | null>(null);
+  readonly lines = signal<{ dtr: boolean; rts: boolean } | null>(null);
+  readonly events = signal<{ seq: number; ts: number; ev: SessionEvent }[]>([]);
+  readonly showTimestamps = signal(false);
+
+  private opened = false;
+  private disposed = false;
+  private ro: ResizeObserver | null = null;
+  private refetchTimer: ReturnType<typeof setTimeout> | null = null;
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private fitRaf = 0;
+  private tz: string | undefined;
+  private tsMs = true;
+  private tsFormat: (ns: number) => string = (ns) => new Date(ns / 1e6).toISOString().slice(11, 23);
+
+  constructor(
+    readonly paneId: string,
+    readonly sessionId: string,
+    private readonly deps: ControllerDeps,
+    opts: ITerminalOptions = {},
+  ) {
+    this.el = document.createElement('div');
+    this.el.className = 'term-root';
+    this.gutter = document.createElement('div');
+    this.gutter.className = 'term-gutter';
+    this.gutter.setAttribute('aria-hidden', 'true');
+    this.termHost = document.createElement('div');
+    this.termHost.className = 'term-host';
+    this.el.append(this.gutter, this.termHost);
+
+    const created = (deps.createTerminal ?? defaultCreateTerminal)({
+      cursorBlink: true,
+      scrollback: 10_000,
+      fontFamily: 'ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace',
+      fontSize: 13,
+      convertEol: false,
+      macOptionIsMeta: true,
+      rightClickSelectsWord: false,
+      theme: deps.theme?.(),
+      ...opts,
+    });
+    this.term = created.term;
+    this.addons = created.addons;
+
+    this.term.attachCustomKeyEventHandler((e) => this.onKey(e));
+    this.term.onData((d) => this.deps.onInput(this.paneId, textToBytes(d)));
+    this.term.onBinary((d) => {
+      const b = new Uint8Array(d.length);
+      for (let i = 0; i < d.length; i++) b[i] = d.charCodeAt(i) & 0xff;
+      this.deps.onInput(this.paneId, b);
+    });
+    this.term.onResize(({ cols, rows }) => this.stream.resize(cols, rows));
+    this.term.onRender(() => this.renderGutter());
+    this.term.onScroll(() => this.renderGutter());
+
+    this.stream = deps.openStream(sessionId, {
+      onHello: (s) => {
+        this.setSession(s);
+        this.stream.resize(this.term.cols, this.term.rows);
+      },
+      onData: (f) => {
+        if (f.dir !== 'rx') return; // TX is echoed by the device; rendering it would double-echo
+        this.writeRx(f.data, f.ts);
+      },
+      onEvent: (ev, seq, ts) => this.onEvent(ev, seq, ts),
+      onGap: (g) => {
+        this.gapTotal.value += g.lost;
+        this.lastGap.value = g;
+        this.flash(
+          g.reason === 'reset'
+            ? { kind: 'warning', text: 'Session sequence restarted — output history may be incomplete' }
+            : { kind: 'warning', text: `Gap: ${g.lost || 'some'} frame${g.lost === 1 ? '' : 's'} lost (seq ${g.fromSeq}–${g.toSeq})` },
+          8000,
+        );
+      },
+      onStatus: (s) => {
+        this.status.value = s;
+      },
+    });
+    this.stream.start();
+  }
+
+  // ---- DOM lifecycle ----
+
+  attach(host: HTMLElement): void {
+    if (this.disposed) return;
+    if (this.el.parentElement !== host) host.appendChild(this.el);
+    if (!this.opened) {
+      this.term.open(this.termHost);
+      this.opened = true;
+    }
+    if (typeof ResizeObserver === 'function' && !this.ro) {
+      this.ro = new ResizeObserver(() => this.scheduleFit());
+      this.ro.observe(this.el);
+    }
+    this.scheduleFit();
+  }
+
+  detach(): void {
+    this.ro?.disconnect();
+    this.ro = null;
+    this.el.remove();
+  }
+
+  scheduleFit(): void {
+    if (this.fitRaf || typeof requestAnimationFrame !== 'function') {
+      if (typeof requestAnimationFrame !== 'function') this.fit();
+      return;
+    }
+    this.fitRaf = requestAnimationFrame(() => {
+      this.fitRaf = 0;
+      this.fit();
+    });
+  }
+
+  fit(): void {
+    if (this.disposed || !this.el.isConnected) return;
+    try {
+      this.addons.fit?.fit();
+    } catch {
+      /* not visible yet */
+    }
+    this.renderGutter();
+  }
+
+  focus(): void {
+    this.term.focus();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.refetchTimer) clearTimeout(this.refetchTimer);
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    if (this.fitRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.fitRaf);
+    this.stream.stop();
+    this.detach();
+    this.timestamps.clear();
+    this.term.dispose();
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  // ---- input/output ----
+
+  /** Send bytes to this pane's session (used by the input router). */
+  sendRaw(data: Uint8Array): boolean {
+    return this.stream.send(data);
+  }
+
+  private writeRx(data: Uint8Array, ts: number): void {
+    const buf = this.term.buffer.active;
+    const from = buf.baseY + buf.cursorY;
+    this.term.write(data, () => {
+      if (this.disposed) return;
+      const b = this.term.buffer.active;
+      const cur = b.baseY + b.cursorY;
+      this.timestamps.record(from, cur, ts, (abs) => this.term.registerMarker(abs - cur));
+    });
+  }
+
+  private onKey(e: KeyboardEvent): boolean {
+    if (e.type !== 'keydown') return true;
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey && e.shiftKey && !e.altKey && k === 'c') {
+      if (this.term.hasSelection()) void this.deps.copy?.(this.term.getSelection());
+      e.preventDefault();
+      return false;
+    }
+    if (e.ctrlKey && e.shiftKey && !e.altKey && k === 'v') {
+      e.preventDefault();
+      void this.pasteFromClipboard();
+      return false;
+    }
+    if (this.deps.keyFilter && !this.deps.keyFilter(e)) return false;
+    return true;
+  }
+
+  async copySelection(): Promise<boolean> {
+    if (!this.term.hasSelection()) return false;
+    await this.deps.copy?.(this.term.getSelection());
+    return true;
+  }
+
+  async pasteFromClipboard(): Promise<void> {
+    const text = await this.deps.paste?.();
+    if (text) this.term.paste(text);
+  }
+
+  // ---- session/events ----
+
+  private setSession(s: Session): void {
+    this.session.value = s;
+    this.degraded.value = s.state === 'degraded';
+    this.closed.value = s.state === 'closed';
+    this.deps.onSession?.(s);
+  }
+
+  private onEvent(ev: SessionEvent, seq: number, ts: number): void {
+    const list = [...this.events.value, { seq, ts, ev }];
+    this.events.value = list.length > MAX_PANE_EVENTS ? list.slice(-MAX_PANE_EVENTS) : list;
+    switch (ev.type) {
+      case 'device_gone':
+        this.degraded.value = true;
+        this.flash({ kind: 'error', text: 'Adapter disconnected — waiting for it to come back' }, 0);
+        break;
+      case 'device_back':
+        this.degraded.value = false;
+        this.flash({ kind: 'info', text: 'Adapter reconnected' });
+        break;
+      case 'closed':
+        this.closed.value = true;
+        this.flash({ kind: 'error', text: ev.message || 'Session closed' }, 0);
+        break;
+      case 'lines_changed': {
+        const d = ev.data ?? {};
+        if (typeof d.dtr === 'boolean' && typeof d.rts === 'boolean') this.lines.value = { dtr: d.dtr, rts: d.rts };
+        break;
+      }
+      case 'break':
+        this.flash({ kind: 'warning', text: ev.message || 'BREAK sent' });
+        break;
+      case 'log_overflow':
+        this.flash({ kind: 'warning', text: ev.message || 'Log overflow: some output was not logged' }, 8000);
+        break;
+      case 'gap':
+        break; // handled via onGap
+      default:
+        break;
+    }
+    if (['tx_mode_changed', 'lock_changed', 'settings_changed', 'attach', 'detach', 'device_gone', 'device_back'].includes(ev.type)) this.scheduleRefetch();
+  }
+
+  scheduleRefetch(delay = 150): void {
+    if (!this.deps.refetchSession || this.disposed) return;
+    if (this.refetchTimer) clearTimeout(this.refetchTimer);
+    this.refetchTimer = setTimeout(() => {
+      this.refetchTimer = null;
+      this.deps
+        .refetchSession!(this.sessionId)
+        .then((s) => !this.disposed && this.setSession(s))
+        .catch(() => {});
+    }, delay);
+  }
+
+  /** Apply a locally-known session update (e.g. after a REST call). */
+  updateSession(s: Session): void {
+    this.setSession(s);
+  }
+
+  flash(n: Omit<PaneNotice, 'at'>, ttl = 4000): void {
+    this.notice.value = { ...n, at: Date.now() };
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.noticeTimer = null;
+    if (ttl > 0) this.noticeTimer = setTimeout(() => (this.notice.value = null), ttl);
+  }
+
+  clearNotice(): void {
+    this.notice.value = null;
+  }
+
+  // ---- features ----
+
+  setTimestampDisplay(on: boolean, format: (ns: number) => string): void {
+    this.showTimestamps.value = on;
+    this.tsFormat = format;
+    this.el.classList.toggle('with-gutter', on);
+    this.scheduleFit();
+  }
+
+  /** Visible for tests. */
+  renderGutter(): void {
+    if (!this.showTimestamps.value) {
+      if (this.gutter.childElementCount) this.gutter.replaceChildren();
+      return;
+    }
+    const b = this.term.buffer.active;
+    const rows = this.term.rows;
+    const vis = this.timestamps.visible(b.viewportY, rows);
+    const screen = this.termHost.querySelector<HTMLElement>('.xterm-screen');
+    if (screen && rows > 0 && screen.clientHeight > 0) this.gutter.style.setProperty('--row-h', `${screen.clientHeight / rows}px`);
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < rows; i++) {
+      const d = document.createElement('div');
+      const ts = vis[i];
+      d.textContent = ts === undefined ? '' : this.tsFormat(ts);
+      frag.appendChild(d);
+    }
+    this.gutter.replaceChildren(frag);
+  }
+
+  setScrollback(n: number): void {
+    this.term.options.scrollback = n;
+  }
+
+  setFontSize(n: number): void {
+    this.term.options.fontSize = n;
+    this.scheduleFit();
+  }
+
+  setTheme(t: ITheme): void {
+    this.term.options.theme = t;
+  }
+
+  findNext(q: string, o: { regex?: boolean; caseSensitive?: boolean } = {}): boolean {
+    if (!q) return false;
+    try {
+      return this.addons.search?.findNext(q, { ...o, incremental: false }) ?? false;
+    } catch {
+      return false; // invalid regex
+    }
+  }
+
+  findPrevious(q: string, o: { regex?: boolean; caseSensitive?: boolean } = {}): boolean {
+    if (!q) return false;
+    try {
+      return this.addons.search?.findPrevious(q, o) ?? false;
+    } catch {
+      return false;
+    }
+  }
+
+  clearSearch(): void {
+    this.addons.search?.clearDecorations();
+  }
+
+  /** Visible + scrollback buffer, either with ANSI attributes or as plain text. */
+  bufferContents(kind: 'ansi' | 'text'): string {
+    if (kind === 'ansi' && this.addons.serialize) return this.addons.serialize.serialize();
+    const b = this.term.buffer.active;
+    const out: string[] = [];
+    for (let i = 0; i < b.length; i++) out.push(b.getLine(i)?.translateToString(true) ?? '');
+    while (out.length && out[out.length - 1] === '') out.pop();
+    return out.join('\n') + '\n';
+  }
+
+  clear(): void {
+    this.term.clear();
+    this.timestamps.clear();
+    this.renderGutter();
+  }
+
+  reconnect(): void {
+    this.stream.reconnectNow();
+  }
+}
