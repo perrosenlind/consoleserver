@@ -151,6 +151,9 @@ func (k sink) RX(ts int64, data []byte) {
 	if fn := k.s.m.cfg.OnRX; fn != nil {
 		fn(k.s.id, data)
 	}
+	if v := k.s.m.cfg.TXView; v != nil {
+		v.ObserveRX(k.s.id, data)
+	}
 	k.s.append(contracts.Frame{TS: ts, Dir: contracts.DirRX, Data: data})
 }
 func (k sink) Event(ev contracts.SessionEvent) { k.s.event(ev) }
@@ -163,23 +166,50 @@ func (k sink) State(st contracts.SessionState) {
 }
 
 // append writes a frame into the ring and offers it to the log sink.
-func (s *Session) append(f contracts.Frame) {
+func (s *Session) append(f contracts.Frame) { s.appendSplit(f, &f.Data) }
+
+// appendSplit writes f into the ring with ringData as its payload (nil
+// pointer: nothing enters the ring) and offers f, with its original data,
+// to the log sink. TX uses it so the ring carries the redacted view while
+// the log writer redacts the raw bytes itself.
+func (s *Session) appendSplit(f contracts.Frame, ringData *[]byte) {
 	s.appendMu.Lock()
 	defer s.appendMu.Unlock()
 	if f.TS == 0 {
 		f.TS = s.m.cfg.Now().UnixNano()
 	}
-	seq, err := s.ring.Append(f)
-	if err != nil {
-		return
+	if ringData != nil {
+		rf := f
+		rf.Data = *ringData
+		seq, err := s.ring.Append(rf)
+		if err != nil {
+			return
+		}
+		f.Seq = seq
 	}
 	if h := s.logSink.Load(); h != nil {
-		f.Seq = seq
 		if f.Data != nil {
 			f.Data = append([]byte(nil), f.Data...)
 		}
 		h.sink.Offer(f)
 	}
+}
+
+// appendTX records sent bytes: the raw copy goes to the log writer (which
+// redacts it), the ring gets the TXView copy (doc 10 §7 stage 7/8).
+func (s *Session) appendTX(src contracts.Source, client string, data []byte) {
+	f := contracts.Frame{Dir: contracts.DirTX, Source: src, Client: client, Data: data}
+	v := s.m.cfg.TXView
+	if v == nil {
+		s.append(f)
+		return
+	}
+	view := v.RedactTX(s.id, src, data)
+	if len(view) == 0 {
+		s.appendSplit(f, nil) // partial line: nothing replayable yet
+		return
+	}
+	s.appendSplit(f, &view)
 }
 
 func (s *Session) event(ev contracts.SessionEvent) {
@@ -445,7 +475,7 @@ func (s *Session) processTX(it *txItem) error {
 	if err := s.ep.Write(it.ctx, it.req.Data); err != nil {
 		return err
 	}
-	s.append(contracts.Frame{Dir: contracts.DirTX, Source: it.req.Principal.Source, Client: it.req.Principal.ClientID, Data: it.req.Data})
+	s.appendTX(it.req.Principal.Source, it.req.Principal.ClientID, it.req.Data)
 	return nil
 }
 
@@ -738,6 +768,12 @@ func (s *Session) closeWith(o closeOpts) {
 			}
 			cancel()
 		}
+		if v := s.m.cfg.TXView; v != nil {
+			if tx, _ := v.Flush(s.id); len(tx) > 0 { // pending partial line, redacted
+				s.ring.Append(contracts.Frame{TS: s.m.cfg.Now().UnixNano(), Dir: contracts.DirTX, Data: tx})
+			}
+			v.Forget(s.id)
+		}
 		s.event(contracts.SessionEvent{Type: contracts.EvClosed, Message: reason})
 		s.mu.Lock()
 		s.state = contracts.SessionClosed
@@ -750,14 +786,16 @@ func (s *Session) closeWith(o closeOpts) {
 		}
 		s.logMu.Unlock()
 		s.ring.Close()
+		// Persist the final record before the session leaves the manager,
+		// so SessionRecord never falls back to a stale open record.
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.m.cfg.Store.SaveSession(sctx, s.record(nil))
+		cancel()
 		s.m.remove(s)
 		s.creds.Zero()
 		if fn := s.m.cfg.OnClosed; fn != nil {
 			fn(s.id)
 		}
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.m.cfg.Store.SaveSession(sctx, s.record(nil))
-		cancel()
 		typ := "session.closed"
 		if o.suspend {
 			typ = "session.suspended"

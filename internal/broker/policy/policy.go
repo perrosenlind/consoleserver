@@ -96,7 +96,8 @@ type Policy struct {
 	engine    *risk.Engine
 	approvals *risk.MemStore
 	filter    *risk.TXFilter
-	redactor  *redact.Redactor
+	redactor  *redact.Redactor // log copy (used by the log writers)
+	view      *redact.Redactor // ring copy: replay and live fan-out (separate state)
 	loaded    atomic.Bool
 
 	mu      sync.Mutex
@@ -116,6 +117,7 @@ func New(cfg Config) *Policy {
 	p.engine, _ = risk.NewEngine(risk.Policy{}, cfg.Now)
 	p.approvals = risk.NewMemStore(risk.MemConfig{Clock: cfg.Now, Events: cfg.Events})
 	p.redactor = redact.NewRedactor(redact.Config{Resolve: p.redactTarget})
+	p.view = redact.NewRedactor(redact.Config{Resolve: p.redactTarget})
 	p.filter = risk.NewTXFilter(risk.FilterConfig{
 		Engine: p.engine, Store: p.approvals, Resolve: p.resolveRisk, Events: cfg.Events,
 		RedactCommand: func(cmd string, t risk.Target) string {
@@ -135,6 +137,12 @@ func (p *Policy) Approvals() risk.Store { return p.approvals }
 // Redactor returns the log redactor (logwriter.Redactor with ObserveRX and
 // Flush).
 func (p *Policy) Redactor() *redact.Redactor { return p.redactor }
+
+// ViewRedactor returns the redactor for the session ring copy of TX
+// (session.Config.TXView). It uses the same rules as Redactor but keeps its
+// own per-session line state, because the log writer feeds Redactor with
+// the same bytes.
+func (p *Policy) ViewRedactor() *redact.Redactor { return p.view }
 
 // Summary returns the last loaded policy summary.
 func (p *Policy) Summary() Summary {
@@ -156,6 +164,7 @@ func (p *Policy) ObserveRX(sessionID string, data []byte) { p.filter.ObserveRX(s
 func (p *Policy) Forget(sessionID string) {
 	p.filter.Forget(sessionID)
 	p.redactor.Forget(sessionID)
+	p.view.Forget(sessionID)
 	p.mu.Lock()
 	delete(p.targets, sessionID)
 	p.mu.Unlock()
@@ -236,6 +245,7 @@ func (p *Policy) Reload(ctx context.Context) (Summary, error) {
 		return p.Summary(), err
 	}
 	p.redactor.SetRules(rs)
+	p.view.SetRules(rs)
 
 	p.mu.Lock()
 	p.summary = Summary{Version: p.summary.Version + 1, LoadedAt: p.cfg.Now(), RiskRules: len(good), RedactionRules: rs.Len(),

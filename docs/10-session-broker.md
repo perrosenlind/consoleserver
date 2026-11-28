@@ -259,8 +259,8 @@ The **TX loop** dequeues one `TXRequest` at a time and runs these stages in orde
 | 4 | **Line split / line assembler** (ADR-019) | line-oriented sources: split payload on CR/LF into lines. Interactive sources: feed bytes to the per-(session, client) assembler; bytes before a terminator pass on immediately | produces *candidate lines* at each terminator |
 | 5 | **Risk gate** (§43, §44, §45) | each candidate line. Interactive: only the terminator is held. Line-oriented: the whole line is held | `allow` → continue; `block` → drop (line-oriented: whole request fails `risk_blocked`; interactive: terminator dropped, `line_kill` sent); `approval` → create an approval via the app (`approval_required`, `details.approval_id`) |
 | 6 | **Upstream write** | all | serial/shell: binary message on the agent stream (single writer); ssh: channel write; telnet: IAC-escaped write |
-| 7 | **TX echo into session ring** | all | `Frame{dir: tx, source, client, data}`; the agent's `AgentFrameTXEcho` confirms what reached the FD and carries the agent seq |
-| 8 | **Redaction of the log copy** (§21) | TX frames and RX secret-prompt spans going to log, export, event, approval context | redacted bytes in `.csl`; the live ring is unredacted (ADR-019 §4) |
+| 7 | **TX echo into session ring** | all | `Frame{dir: tx, source, client, data}` where `data` is the **redacted line-level view** (stage 8): one frame per completed line, nothing while a line is being typed |
+| 8 | **Redaction** (§21) | TX going to the ring, log, export, event, approval context | redacted bytes in `.csl` and in ring TX frames (ADR-019 §4 amendment); ring RX is unredacted |
 
 Notes:
 - **Risk evaluation.** It uses a compiled rule snapshot (`contracts.RiskRule` list) pushed by the app with a
@@ -280,6 +280,14 @@ Notes:
   are **not** re-evaluated for risk.
 - **Redaction rules** (`contracts.RedactionRule`) apply to assembled lines and to line-oriented input. The
   secret-prompt detector (ADR-019 §3) marks the RX-prompt-to-terminator span.
+- **TX in the ring is redacted** (security fix, ADR-019 §4 amendment). The ring is what a newly attaching
+  client replays (`tail=1`, or a WEB attach at `from_seq=0`) and what every attachment receives live, so
+  the broker never puts raw TX keystrokes there. A second redactor instance (`policy.ViewRedactor`, same
+  rules, own per-session state, armed by the session's RX) turns TX into completed, redacted lines: a
+  password typed after `Password:` appears as `«redacted»`, `show ver` typed key by key appears as one
+  `show ver\r` frame. The pending partial line is flushed (redacted) into the ring on close. The log writer
+  keeps receiving raw TX and redacts it with its own redactor, so `.csl` content is unchanged. The device's
+  own RX echo is not altered (devices normally suppress echo at password prompts).
 
 ### 7.1 Ordering guarantee
 

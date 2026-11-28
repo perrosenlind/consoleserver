@@ -244,7 +244,7 @@ func Run(ctx context.Context, s *Settings, stderr io.Writer, hk Hooks) error {
 	logDir := filepath.Join(s.StateDir, "logs")
 	mgr = session.New(session.Config{
 		Backend: agent, Store: st, Adapters: adapters.Resolver{DB: database},
-		NetDial: nd.Dial, NetLogKey: nd.LogKey, Filters: []session.TXFilter{pol},
+		NetDial: nd.Dial, NetLogKey: nd.LogKey, Filters: []session.TXFilter{pol}, TXView: pol.ViewRedactor(),
 		OnRX: pol.ObserveRX, OnClosed: pol.Forget,
 		RingBytes: s.RingBytes, LockTTL: s.LockTTL, MaxSessions: s.MaxSessions,
 		Logs: func(sid, key string, over func(uint64)) (session.LogSink, error) {

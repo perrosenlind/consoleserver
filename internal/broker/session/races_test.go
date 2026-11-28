@@ -7,6 +7,7 @@ import (
 
 	"github.com/perrosenlind/consoleserver/internal/broker/backend"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 // After an agent restart the port must be reopened with the settings and
@@ -60,7 +61,7 @@ func TestSlowDialDoesNotBlockSerialAndIsRefusedLate(t *testing.T) {
 	go func() { e.open(t); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("serial open blocked behind a network dial")
 	}
 	close(release)

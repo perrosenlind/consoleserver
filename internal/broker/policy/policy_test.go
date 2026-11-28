@@ -221,8 +221,18 @@ func TestReloadAndChecks(t *testing.T) {
 	if bytes.Contains(out, []byte("public123")) {
 		t.Fatalf("not redacted: %q", out)
 	}
+	// The ring view redactor uses the same rules with separate state.
+	if f.p.ViewRedactor() == f.p.Redactor() {
+		t.Fatal("view must not share the log redactor's state")
+	}
+	if out := f.p.ViewRedactor().RedactTX("s1", contracts.SourceWeb, []byte("snmp community public123\r")); bytes.Contains(out, []byte("public123")) || len(out) == 0 {
+		t.Fatalf("view not redacted: %q", out)
+	}
 	f.p.ObserveRX("s1", []byte("Router#"))
 	f.p.Forget("s1")
+	if f.p.ViewRedactor().Sessions() != 0 {
+		t.Fatal("view state kept after Forget")
+	}
 }
 
 func TestReloadDBError(t *testing.T) {

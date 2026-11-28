@@ -43,9 +43,19 @@ console access.
    are marked secret, and the log copy stores `[REDACTED]` with the original length. A secret prompt is
    detected by a global or vendor regex such as `(?i)(password|passphrase|secret|pre-shared key)\s*:\s*$`.
    Regex redaction rules (§21) additionally apply to assembled lines and to line-oriented input.
-4. **Live view.** Redaction applies to **persisted logs, exports, events and approvals**, not to the live
-   session ring that attached clients see: the device itself echoes or suppresses secrets. MCP
-   `read_output` applies redaction to its returned text by default (`redact=true`).
+4. **Live view.** Redaction applies to **persisted logs, exports, events and approvals**, and also to the
+   **TX frames of the session ring** (amended 2026-11-28, see below). RX in the ring is unredacted: the
+   device itself echoes or suppresses secrets, which is out of the broker's control. MCP `read_output`
+   applies redaction to its returned text by default (`redact=true`).
+
+   *Amendment (TX in the ring).* The ring is replayed to every newly attaching client (tail replay of a
+   reloaded WEB page) and fanned out live to all attachments, so raw TX keystrokes there would show a
+   password typed after `Password:` to every other viewer. The broker therefore writes TX into the ring
+   as the **redacted line-level copy** (the same line granularity and rules as the log copy, produced by
+   a second redactor instance with its own per-session state): nothing enters the ring while a line is
+   being typed, a completed line enters as one TX frame, a secret line enters as `«redacted»`. The
+   originating client sees the same view; its terminal shows the device's RX echo as before. The raw
+   bytes still reach the device and the log writer (which redacts them itself).
 
 ## Consequences
 
@@ -59,4 +69,5 @@ console access.
 Tests on a pty with a fake echoing device:
 - a typed `execute factory-reset` followed by CR is held;
 - an up-arrow recall of the same command, whose echo arrives in RX, is held;
-- a password typed after `Password:` is never present in the `.csl` file.
+- a password typed after `Password:` is never present in the `.csl` file;
+- nor in TX frames delivered live to another client or replayed to a later attach (tail replay).
