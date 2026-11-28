@@ -40,7 +40,7 @@ func (r *Registry) build(profiles map[string]*Profile, order []string, common Co
 			r.risk[p.ID] = append(r.risk[p.ID], contracts.RiskRule{
 				ID:      "vendor." + p.ID + "." + d.ID,
 				Name:    d.Name,
-				Pattern: d.Pattern,
+				Pattern: multiline + d.Pattern,
 				Scope:   scope,
 				Action:  contracts.RiskAction(d.Action),
 				Enabled: d.Enabled == nil || *d.Enabled,
@@ -50,7 +50,7 @@ func (r *Registry) build(profiles map[string]*Profile, order []string, common Co
 			r.redaction[p.ID] = append(r.redaction[p.ID], contracts.RedactionRule{
 				ID:      "vendor." + p.ID + "." + d.ID,
 				Name:    d.Name,
-				Pattern: d.Pattern,
+				Pattern: multiline + d.Pattern,
 				Scope:   scope,
 				Enabled: d.Enabled == nil || *d.Enabled,
 			})
@@ -115,8 +115,20 @@ func (r *Registry) HighlightRules(vendor string) HighlightSet {
 	return HighlightSet{Rules: append([]HighlightRule(nil), r.common.Highlight.Rules...)}
 }
 
+// multiline is prefixed to exported risk/redaction patterns so that ^ and $
+// anchor at line boundaries when a multi-line TX blob (paste, macro) or a log
+// chunk is matched as a whole.
+const multiline = "(?m)"
+
 // RiskRules returns default risk rules (scope vendor:<id>) for vendor, or for
 // all vendors when vendor is "".
+//
+// Contract: patterns are written per command line. They are exported with a
+// (?m) prefix so a "\n"-separated blob also works, but consumers should split
+// TX input on both "\r" and "\n" (terminals send CR for Enter) and evaluate
+// each line; a bare-CR-separated blob is otherwise only anchored at its start.
+// Platform restrictions of the YAML rules are not representable in
+// contracts.RiskRule and are dropped (rules apply vendor-wide).
 func (r *Registry) RiskRules(vendor string) []contracts.RiskRule {
 	if vendor != "" {
 		return append([]contracts.RiskRule(nil), r.risk[vendor]...)

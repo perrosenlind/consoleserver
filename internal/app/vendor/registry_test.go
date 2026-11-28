@@ -27,7 +27,7 @@ func TestRegistryAccessors(t *testing.T) {
 	if len(rr) != 2 {
 		t.Fatalf("risk: %+v", rr)
 	}
-	want := contracts.RiskRule{ID: "vendor.acme.reload", Name: "Reload", Pattern: `^\s*reload\b`, Scope: "vendor:acme", Action: contracts.RiskApproval, Enabled: true}
+	want := contracts.RiskRule{ID: "vendor.acme.reload", Name: "Reload", Pattern: "(?m)" + `^\s*reload\b`, Scope: "vendor:acme", Action: contracts.RiskApproval, Enabled: true}
 	if !reflect.DeepEqual(rr[0], want) {
 		t.Fatalf("risk[0] = %+v, want %+v", rr[0], want)
 	}

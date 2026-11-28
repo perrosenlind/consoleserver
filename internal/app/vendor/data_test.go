@@ -187,6 +187,7 @@ type fixtureWant struct {
 	Vendor        string            `json:"vendor"`
 	Platform      string            `json:"platform"`
 	MinConfidence float64           `json:"min_confidence"`
+	MaxConfidence float64           `json:"max_confidence"` // negative fixtures (vendor "")
 	Fields        map[string]string `json:"fields"`
 }
 
@@ -259,6 +260,13 @@ func TestFingerprintFixtures(t *testing.T) {
 
 func checkResult(t *testing.T, res FingerprintResult, w fixtureWant) {
 	t.Helper()
+	if w.Vendor == "" {
+		// Negative fixture: no vendor may reach an applicable confidence.
+		if res.Confidence >= w.MaxConfidence {
+			t.Fatalf("non-vendor output fingerprinted as %s (%.3f, candidates %+v)", res.Vendor, res.Confidence, res.Candidates)
+		}
+		return
+	}
 	if res.Vendor != w.Vendor {
 		t.Fatalf("vendor = %q, want %q (candidates %+v)", res.Vendor, w.Vendor, res.Candidates)
 	}

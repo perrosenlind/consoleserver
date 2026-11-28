@@ -54,7 +54,7 @@ redaction:
     match: ['wpa2-pre-shared-key=labwifi123', 'pre-shared-key="lab psk"']
     nomatch: [authentication-types=wpa2-psk]
   - id: auth-key
-    name: Routing authentication keys
-    pattern: '\b(?:authentication-key|auth-key|tcp-md5-key)=("[^"]*"|\S+)'
+    name: Authentication and private keys
+    pattern: '\b(?:authentication-key|auth-key|tcp-md5-key|private-key|preshared-key)=("[^"]*"|\S+)'
     match: ['authentication-key=ospfkey', 'tcp-md5-key="bgp key"']
     nomatch: [authentication=md5]
