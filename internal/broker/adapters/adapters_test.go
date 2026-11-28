@@ -54,7 +54,7 @@ func (f *fakeAgent) Events(ctx context.Context, since uint64, wait time.Duration
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-f.notify:
-		return nil, nil
+		return f.Events(ctx, since, -1)
 	case <-time.After(wait):
 		return nil, nil
 	}
@@ -197,7 +197,7 @@ func TestRunFollowsEvents(t *testing.T) {
 	ag.evErr = errors.New("down")
 	ag.mu.Unlock()
 	ag.notify <- struct{}{}
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(3 * minPoll)
 	ag.mu.Lock()
 	ag.evErr = nil
 	ag.mu.Unlock()
@@ -243,6 +243,9 @@ func TestResolver(t *testing.T) {
 	info, _ := r.ResolveAdapter(ctx, a.ID)
 	if !info.BackgroundLogging || info.Name != "CONSOLE-07" || info.Settings.Baud != 115200 {
 		t.Fatalf("%+v", info)
+	}
+	if byn, err := r.ResolveAdapter(ctx, "console-07"); err != nil || byn.ID != a.ID {
+		t.Fatal(byn, err)
 	}
 	d.Close()
 	if _, err := r.ResolveAdapter(ctx, "x"); err == nil {

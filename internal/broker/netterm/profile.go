@@ -39,7 +39,7 @@ type Profile struct {
 // Credentials are the secrets used to authenticate an SSH session.
 type Credentials struct {
 	Username   string
-	Password   string
+	Password   []byte // zeroed by the owner when the session closes
 	PrivateKey []byte // PEM / OpenSSH private key
 	Passphrase []byte // for an encrypted PrivateKey
 }

@@ -23,7 +23,9 @@ func TestRegisterAndHealthHook(t *testing.T) {
 				api.WriteJSON(w, 200, map[string]int{"version": 1})
 			})
 		},
-		Health: func(context.Context) contracts.Health { return contracts.Health{Component: "broker", Status: "failing"} },
+		Health: func(context.Context) contracts.Health {
+			return contracts.Health{Component: "broker", Status: "failing"}
+		},
 	})
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()

@@ -581,7 +581,9 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 // continuing session seq, resuming each agent stream from its persisted
 // cursor (doc 10 §9.1). Other kinds cannot survive a restart (SSH/Telnet
 // TCP state is in-process; shells are closed on shutdown) and are recorded
-// as closed. It returns the ids of restored sessions.
+// as closed. Records whose restore fails transiently (agent unavailable)
+// are kept so a later Restore call retries them. It returns the ids of
+// restored sessions.
 func (m *Manager) Restore(ctx context.Context) ([]string, error) {
 	recs, err := m.cfg.Store.ListOpenSessions(ctx)
 	if err != nil {
@@ -611,6 +613,9 @@ func (m *Manager) Restore(ctx context.Context) ([]string, error) {
 			&restoreOpts{id: rec.ID, startSeq: start, created: rec.CreatedAt, mode: mode})
 		if err != nil {
 			m.log.Warn("session not restored", "session", rec.ID, "target", rec.Target, "err", err)
+			if isCode(err, contracts.ErrUnavailable) || isCode(err, contracts.ErrResourceLimit) {
+				continue // agent not reachable yet: keep the record and retry later
+			}
 			m.markClosed(ctx, rec, "restore failed: "+err.Error())
 			continue
 		}

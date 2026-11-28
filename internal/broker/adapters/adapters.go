@@ -35,6 +35,9 @@ type Agent interface {
 // NamePrefix is the prefix of auto-generated adapter names.
 const NamePrefix = "CONSOLE-"
 
+// minPoll bounds the poll rate against an agent that answers at once.
+const minPoll = 200 * time.Millisecond
+
 // gapType is the agent's synthetic "events were evicted" event.
 const gapType = "events.gap"
 
@@ -194,6 +197,7 @@ func (s *Sync) Run(ctx context.Context) {
 			needSync = false
 		}
 		cur := s.cursor.Load()
+		started := time.Now()
 		evs, err := s.Agent.Events(ctx, cur, wait)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -213,6 +217,9 @@ func (s *Sync) Run(ctx context.Context) {
 			}
 		}
 		s.cursor.Store(maxSeq(evs, cur))
+		if len(evs) == 0 && time.Since(started) < minPoll {
+			sleep(ctx, minPoll) // agent did not long-poll: never spin
+		}
 		if changed {
 			if err := s.Resync(ctx); err != nil && ctx.Err() == nil {
 				s.log().Warn("adapter resync failed", "err", err)
@@ -245,8 +252,8 @@ func sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-// Resolver resolves session targets (adapter id or identity key) through
-// the adapters table.
+// Resolver resolves session targets (adapter id, identity key or adapter
+// name, case-insensitive) through the adapters table.
 type Resolver struct{ DB *db.DB }
 
 var _ session.AdapterResolver = Resolver{}
@@ -261,6 +268,9 @@ func (r Resolver) ResolveAdapter(ctx context.Context, target string) (session.Ad
 	if db.IsNotFound(err) {
 		a, err = repo.GetByKey(ctx, target)
 	}
+	if db.IsNotFound(err) {
+		a, err = byName(ctx, repo, target)
+	}
 	if err != nil {
 		if db.IsNotFound(err) {
 			return session.AdapterInfo{}, contracts.Errf(contracts.ErrNotFound, "adapter not found: "+target)
@@ -268,6 +278,19 @@ func (r Resolver) ResolveAdapter(ctx context.Context, target string) (session.Ad
 		return session.AdapterInfo{}, err
 	}
 	return Info(a), nil
+}
+
+func byName(ctx context.Context, repo *db.AdapterRepo, name string) (contracts.Adapter, error) {
+	all, err := repo.List(ctx, db.AdapterFilter{})
+	if err != nil {
+		return contracts.Adapter{}, err
+	}
+	for _, a := range all {
+		if a.Name != "" && strings.EqualFold(a.Name, name) {
+			return a, nil
+		}
+	}
+	return contracts.Adapter{}, contracts.Errf(contracts.ErrNotFound, "adapter not found: "+name)
 }
 
 // Info converts an adapter row to the session view.

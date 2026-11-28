@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/perrosenlind/consoleserver/internal/obs"
 	"io"
 	"log/slog"
 	"os"
@@ -26,8 +27,9 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/app/ws"
 )
 
-// version is set at build time (-ldflags "-X main.version=...").
-var version = "dev"
+// version is the build version; the Makefile sets obs.Version
+// (-ldflags "-X .../internal/obs.Version=..."), the single source for all binaries.
+var version = obs.Version
 
 type listFlag []string
 

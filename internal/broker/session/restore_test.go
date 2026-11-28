@@ -256,3 +256,20 @@ func (i *idleEndpoint) Close(context.Context) error {
 	i.once.Do(func() { close(i.done) })
 	return nil
 }
+
+func TestRestoreRetriesWhileAgentDown(t *testing.T) {
+	st := store.NewMemory()
+	_ = st.SaveSession(ctxb, store.SessionRecord{ID: "s_keep", Kind: contracts.KindSerial, Target: adapter, State: store.StateSuspended, HeadSeq: 3, CreatedAt: time.Now()})
+	e := newEnv(t, func(c *Config) { c.Store = st })
+	e.fb.SetDown(true)
+	if ids, err := e.m.Restore(ctxb); err != nil || len(ids) != 0 {
+		t.Fatal(ids, err)
+	}
+	if r, _ := st.GetSession(ctxb, "s_keep"); r.ClosedAt != nil {
+		t.Fatal("record must be kept while the agent is down")
+	}
+	e.fb.SetDown(false)
+	if ids, err := e.m.Restore(ctxb); err != nil || len(ids) != 1 {
+		t.Fatal(ids, err)
+	}
+}
