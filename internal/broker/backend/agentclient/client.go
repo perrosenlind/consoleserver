@@ -153,10 +153,10 @@ func (c *Client) OpenPTY(ctx context.Context, req contracts.PTYOpenRequest) (con
 	return out, err
 }
 
-// ResizePTY uses PUT /agent/v1/pty/{key}/size {"cols","rows"} (broker
-// proposal; not yet in the documented agent API).
+// ResizePTY uses POST /agent/v1/pty/{key}/resize {"cols","rows"}
+// (docs/09-host-agent-api.md).
 func (c *Client) ResizePTY(ctx context.Context, key string, cols, rows int) error {
-	return c.do(ctx, http.MethodPut, "/agent/v1/pty/"+url.PathEscape(key)+"/size", map[string]int{"cols": cols, "rows": rows}, nil)
+	return c.do(ctx, http.MethodPost, "/agent/v1/pty/"+url.PathEscape(key)+"/resize", map[string]int{"cols": cols, "rows": rows}, nil)
 }
 
 func (c *Client) ApplySettings(ctx context.Context, key string, s contracts.SerialSettings) error {
