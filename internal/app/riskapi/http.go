@@ -227,8 +227,8 @@ func (s *Service) patchRule(w http.ResponseWriter, r *http.Request) {
 	}
 	if cur.Origin != OriginUser {
 		for k := range keys {
-			if k != "enabled" && !viewOnlyRuleKeys[k] {
-				restx.WriteError(w, restx.InvalidField(k, cur.Origin+" rules: only enabled is patchable"))
+			if k != "enabled" && k != "action" && !viewOnlyRuleKeys[k] {
+				restx.WriteError(w, restx.InvalidField(k, cur.Origin+" rules: only enabled and action are patchable"))
 				return
 			}
 		}
