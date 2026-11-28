@@ -1,0 +1,2 @@
+default: tcpdump -i eth0 -n -U -Z root -C 8 -W 8 -w /ring/r1/ring.pcap
+filter: tcpdump -i usb0 -n -U -Z root -s 256 -C 2 -W 12 -w /ring/r2/ring.pcap -- udp port 514
