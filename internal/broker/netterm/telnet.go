@@ -151,6 +151,9 @@ type TelnetOptions struct {
 	Rows    int // default 24
 	Logger  *slog.Logger
 	Dial    DialFunc // optional
+	// Login, when it carries a username or password, runs a scripted
+	// login on the first prompts (see TelnetLogin).
+	Login *TelnetLogin
 }
 
 // Telnet is a Telnet client session endpoint.
@@ -168,6 +171,7 @@ type Telnet struct {
 	cols, rows int
 	closed     bool
 	parser     tparser
+	login      *loginState // nil: no scripted login; only touched by Run (and Close)
 }
 
 var (
@@ -201,6 +205,7 @@ func DialTelnet(ctx context.Context, o TelnetOptions) (*Telnet, error) {
 		cols: o.Cols, rows: o.Rows,
 	}
 	t.parser.stripCR = true
+	t.login = newLoginState(o.Login, time.Now())
 	t.mu.Lock()
 	var out []byte
 	for _, opt := range []byte{optNAWS, optTTYPE} {
@@ -311,6 +316,9 @@ func (t *Telnet) Run(ctx context.Context, sink backend.Sink) error {
 			data = t.parser.feed(buf[:n], data[:0], func(c tcmd) { replies = append(replies, t.handle(c)...) })
 			if len(data) > 0 {
 				sink.RX(time.Now().UnixNano(), append([]byte(nil), data...))
+				if err := t.runLogin(data, sink); err != nil {
+					return err
+				}
 			}
 			if len(replies) > 0 {
 				if werr := t.write(replies); werr != nil && !t.isClosed() {
@@ -325,6 +333,37 @@ func (t *Telnet) Run(ctx context.Context, sink backend.Sink) error {
 			return backend.Unavailable("netterm: telnet connection lost: " + err.Error())
 		}
 	}
+}
+
+// runLogin advances the scripted login with RX data. Credentials are
+// written straight to the connection (never through the session TX path).
+func (t *Telnet) runLogin(data []byte, sink backend.Sink) error {
+	t.mu.Lock()
+	st := t.login
+	t.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	t.mu.Lock()
+	send, stage := st.feed(data, time.Now())
+	if st.done {
+		t.login = nil
+	}
+	t.mu.Unlock()
+	if len(send) > 0 {
+		err := t.Write(context.Background(), send)
+		for i := range send {
+			send[i] = 0
+		}
+		if err != nil && !t.isClosed() {
+			return err
+		}
+	}
+	if stage != "" {
+		t.log.Info("telnet scripted login", "stage", stage)
+		sink.Event(loginEvent(stage))
+	}
+	return nil
 }
 
 func (t *Telnet) isClosed() bool {
@@ -390,6 +429,10 @@ func (t *Telnet) Close(context.Context) error {
 		return nil
 	}
 	t.closed = true
+	if t.login != nil {
+		t.login.finish()
+		t.login = nil
+	}
 	t.mu.Unlock()
 	t.conn.Close()
 	return nil

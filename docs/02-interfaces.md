@@ -138,7 +138,10 @@ host_keys (pinned), options.term) and `credentials` (`contracts.SessionCredentia
 private_key, passphrase) for SSH/Telnet (ADR-011). Credentials are held in broker memory only, zeroed on
 close, never persisted, logged (`slog.LogValuer` redacts them) or echoed. Without `connection`, the
 target is an `ssh_profiles`/`telnet_profiles` id or name (body: `host, port, username, bind_address,
-term, connect_timeout, host_keys`), else `[user@]host[:port]`.
+term, connect_timeout, host_keys`; telnet also `login_prompt, password_prompt, login_failure_prompt,
+login_timeout`), else `[user@]host[:port]`. Telnet sessions with credentials run a scripted login
+(doc 10 §12); `connection.options` may carry the same `login_*`/`password_prompt` keys. Progress is
+reported as session event `login` (`contracts.EvLogin`, `data.stage`), never with credential values.
 
 For serial sessions `Session.target` is always the adapter id (a request may name the adapter id,
 identity key or adapter name). `Session.head_seq` is the newest ring seq; `Session.log_key` is the log

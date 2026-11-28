@@ -105,6 +105,10 @@ const (
 	EvDeviceBack  SessionEventType = "device_back"
 	EvBookmark    SessionEventType = "bookmark"
 	EvClosed      SessionEventType = "closed"
+	// EvLogin reports scripted-login progress of a network session
+	// (Data["stage"]: username_sent, password_sent, failed, timeout). It
+	// never carries credential values.
+	EvLogin SessionEventType = "login"
 )
 
 type SessionEvent struct {

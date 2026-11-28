@@ -451,8 +451,23 @@ configured. In the container profile the broker runs with host networking (ADR-0
 | Kind | Upstream | Open input | Specifics |
 |---|---|---|---|
 | ssh | `golang.org/x/crypto/ssh` client in-process | `OpenSessionRequest.Connection` + `Credentials` (ADR-011) | PTY request with `cols`/`rows`, `TERM=xterm-256color`. Auth order: key, then password, then keyboard-interactive (answered with the password). Host key: pinned keys in `Connection.HostKeys`; empty means TOFU, which returns the key in a session event for the app to store; a mismatch is `conflict`. Bind: `Connection.BindAddress` sets the dialer's local address (§29 "preferred network/interface binding where supported"). Keepalive 30 s. Reconnect policy for `persistent` sessions: backoff 1 s doubling to 60 s, credentials reused from memory |
-| telnet | in-process client | `Connection` | Negotiates NAWS (window size), TTYPE, SGA, ECHO. Strips IAC from RX before the ring and escapes 0xFF in TX. Optional `Credentials` drive a scripted login (expect `login:`/`Password:` from the vendor profile) |
+| telnet | in-process client | `Connection` | Negotiates NAWS (window size), TTYPE, SGA, ECHO. Strips IAC from RX before the ring and escapes 0xFF in TX. Optional `Credentials` drive a scripted login, see below |
 | shell | agent PTY (`POST /agent/v1/pty`, `contracts.PTYOpenRequest`, user `csd-shell`) | none | Resize forwarded to the agent. The PTY child exit closes the session. MCP may open shell sessions (§30) with the same pipeline |
+
+**Telnet scripted login.** When `OpenSessionRequest.credentials` carries a username or password, the telnet
+endpoint watches the tail of RX (bounded, 512 B): on a login prompt it sends the username (credentials, else the
+profile `username`) + CR, on a password prompt the password + CR, each **at most once**. A login/password prompt
+or a failure message after the password ends the script with stage `failed` (never retried, so a wrong
+password cannot lock an account by looping); the script also ends after `login_timeout` (default 30 s, stage
+`timeout` if nothing was sent yet). Credentials are written straight to the TCP connection: they never become
+TX frames, so they are not in the ring, the log or any event; the endpoint's copy of the password is zeroed
+after sending and on close. Progress is reported as `EvLogin` session events (`data.stage`:
+`username_sent`, `password_sent`, `failed`, `timeout`), without values. Prompt regexes (Go RE2, matched at the
+end of recent RX) come from the `telnet_profiles` body (`login_prompt`, `password_prompt`,
+`login_failure_prompt`, `login_timeout`) or `connection.options` with the same keys; defaults:
+`(?i)(login|user ?name|user)\s*:\s*$`, `(?i)pass(word|code|phrase)?\s*:\s*$`, and a failure pattern for
+"login incorrect", "authentication failed", "access denied", "% Login invalid". An invalid regex fails the
+open with `invalid_argument`.
 
 `Resize` applies to ssh (`window-change`), telnet (NAWS) and shell (agent TIOCSWINSZ). For serial it only
 updates `cols`/`rows` metadata. All four kinds share the ring, cursors, TX modes, risk gate, logging,
