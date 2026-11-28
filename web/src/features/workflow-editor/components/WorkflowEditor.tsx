@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { toast, toastError } from '../../../state/toasts';
 import { confirmDialog } from '../../../ui/dialogs';
 import { problemsOf, type WorkflowApi } from '../api';
-import { canvasKey, Canvas } from './Canvas';
+import { canvasKey, Canvas, isEditableTarget } from './Canvas';
 import { DryRunPanel } from './DryRunPanel';
 import { Inspector } from './Inspector';
 import { Palette } from './Palette';
@@ -146,7 +146,8 @@ export function WorkflowEditor(p: WorkflowEditorProps) {
     } else if (mod && e.key === 'Enter') {
       e.preventDefault();
       void run();
-    } else if (mod && e.shiftKey && e.key.toLowerCase() === 'v') {
+    } else if (mod && e.shiftKey && e.key.toLowerCase() === 'v' && !isEditableTarget(e.target)) {
+      // (inside inputs Mod+Shift+V stays "paste as plain text")
       e.preventDefault();
       void validate();
     }

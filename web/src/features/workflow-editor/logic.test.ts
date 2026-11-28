@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cronError, cronNext, fromWall, parseCron, previewSchedule, wallClock } from './cron';
-import { durationError, formatDuration, isTemplate, normalizeDuration, parseDuration } from './duration';
+import { durationError, formatDuration, isTemplate, normalizeDuration, parseDuration, strictDurationError } from './duration';
 import { addStep, connect, setPositions } from './graph';
 import { History } from './history';
 import { assignLayers, autoLayout, crossings, orderLayers } from './layout';
@@ -33,6 +33,17 @@ describe('duration', () => {
     expect(formatDuration(NaN)).toBe('');
     expect(normalizeDuration('1h0m0s')).toBe('1h');
     expect(normalizeDuration('x')).toBe('x');
+  });
+
+  it('strict durations for contracts.Duration fields', () => {
+    expect(strictDurationError(undefined)).toBeNull();
+    expect(strictDurationError('')).toBeNull();
+    expect(strictDurationError('1h0m0s')).toBeNull();
+    expect(strictDurationError('30')).toMatch(/add a unit/);
+    expect(strictDurationError('${inputs.t}')).toMatch(/templates are not allowed/);
+    expect(strictDurationError('soon')).toMatch(/Go duration/);
+    expect(strictDurationError('-1s')).toMatch(/negative/);
+    expect(strictDurationError(30)).toMatch(/string/);
   });
 
   it('validates duration params', () => {
@@ -371,6 +382,8 @@ describe('local validation', () => {
     expect(one([{ id: 'a', type: 'set_variable', params: { vars: { '1': 2 }, name: '-' } }])).toEqual(['step "a": bad variable name "1"', 'step "a": bad variable name "-"']);
     expect(one([{ id: 'a', type: 'fail', condition: 'steps.q.status', outputs: { o: '${result.x} ${steps.r.x}' } }])).toEqual(['step "a": references unknown step "q"', 'step "a": references unknown step "r"']);
     expect(one([{ id: 'a', type: 'macro', params: { device: 'd', macro: { steps: [{ op: 'send', text: '${vars.u}' }] } } }])).toEqual([]);
+    // contracts.Duration fields reject templates and bare numbers
+    expect(one([{ id: 'a', type: 'fail', timeout: '${inputs.t}', retry: { max: 1, backoff: '30' } }])).toEqual(['step "a": bad timeout', 'step "a": retry: max must be 0..10 and durations non-negative']);
     // schema-required params (no Go validator for network_tool/script/notify…)
     expect(one([{ id: 'a', type: 'network_tool', params: {} }])).toEqual(['step "a": tool is required']);
     expect(one([{ id: 'a', type: 'branch', params: { branches: [{ name: 'x', when: 'true' }] } }])).toEqual([]);

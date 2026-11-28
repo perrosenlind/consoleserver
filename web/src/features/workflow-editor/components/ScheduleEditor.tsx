@@ -6,9 +6,9 @@ import { toast, toastError } from '../../../state/toasts';
 import { confirmDialog } from '../../../ui/dialogs';
 import { problemsOf, type WorkflowApi } from '../api';
 import { cronError, previewSchedule } from '../cron';
-import { durationError, parseDuration } from '../duration';
+import { parseDuration, strictDurationError } from '../duration';
 import type { RefData } from '../refs';
-import { isZeroTime, type Schedule, type ScheduleKind } from '../types';
+import { isZeroTime, type Definition, type Schedule, type ScheduleKind } from '../types';
 import { coerceInputs } from '../inputs';
 import { DurationInput, Field, Select, Toggle } from './fields';
 import { RunInputsForm } from './RunDialog';
@@ -51,7 +51,7 @@ export function scheduleProblems(s: Schedule): Record<string, string> {
     const ce = cronError(s.cron ?? '');
     if (ce) e['cron'] = ce;
   }
-  if (s.jitter && durationError(s.jitter)) e['jitter'] = durationError(s.jitter)!;
+  if (strictDurationError(s.jitter)) e['jitter'] = strictDurationError(s.jitter)!;
   if (s.timezone) {
     try {
       new Intl.DateTimeFormat('en-US', { timeZone: s.timezone });
@@ -104,7 +104,21 @@ export function ScheduleEditor({ schedule, isNew, api, refs, onSaved, onDeleted,
     };
   }, [s.kind, s.cron, s.every, s.at, s.timezone, s.start_at, s.end_at]);
 
-  const wf = (refs.workflows.value ?? []).find((w) => w.id === s.workflow_id);
+  // list items may be summaries: fetch the full definition for its typed inputs
+  const [full, setFull] = useState<Definition | null>(null);
+  useEffect(() => {
+    setFull(null);
+    if (!s.workflow_id) return;
+    let live = true;
+    api.getWorkflow(s.workflow_id).then(
+      (d) => live && setFull(d),
+      () => live && setFull(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [s.workflow_id]);
+  const wf = full ?? (refs.workflows.value ?? []).find((w) => w.id === s.workflow_id);
   const save = async () => {
     if (Object.keys(errs).length) return toast('Fix the highlighted fields first.', 'warning');
     try {

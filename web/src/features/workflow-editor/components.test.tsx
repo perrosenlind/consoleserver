@@ -115,9 +115,9 @@ describe('WorkflowEditorPage', () => {
     await openSample();
     const c = canvas();
     c.focus();
-    fireEvent.keyDown(c, { key: 'Tab' });
+    fireEvent.keyDown(c, { key: ']' });
     expect(node('reboot').classList.contains('sel')).toBe(true);
-    fireEvent.keyDown(c, { key: 'Tab', shiftKey: true });
+    fireEvent.keyDown(c, { key: '[' });
     expect(node('notify_fail').classList.contains('sel')).toBe(true);
     fireEvent.keyDown(c, { key: 'ArrowRight' });
     fireEvent.keyDown(c, { key: 'ArrowDown', shiftKey: true });
@@ -549,8 +549,10 @@ describe('small components and helpers', () => {
     const size = () => ({ w: 800, h: 600 });
     expect(canvasKey(s, { key: 'q', shiftKey: false, ctrlKey: true, metaKey: false, altKey: false }, size)).toBe(false);
     expect(canvasKey(s, { key: 'ArrowUp', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }, size)).toBe(false);
-    expect(canvasKey(s, { key: 'Tab', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }, size)).toBe(true);
-    expect(canvasKey(new EditorStore(), { key: 'Tab', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }, size)).toBe(false);
+    expect(canvasKey(s, { key: ']', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }, size)).toBe(true);
+    // Tab is never captured (no keyboard trap)
+    expect(canvasKey(s, { key: 'Tab', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }, size)).toBe(false);
+    expect(canvasKey(new EditorStore(), { key: '[', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }, size)).toBe(false);
     expect(canvasKey(s, { key: 'q', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }, size)).toBe(false);
   });
 });

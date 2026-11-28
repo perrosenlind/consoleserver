@@ -3,7 +3,7 @@
 // and dependencies.
 
 import { useState } from 'preact/hooks';
-import { durationError } from '../duration';
+import { strictDurationError } from '../duration';
 import { ancestors, canConnect, clone, disconnect, GraphError, handlerIds, NAME_RE, renameStep, setFailure, STEP_ID_RE, updateStep } from '../graph';
 import type { RefData } from '../refs';
 import type { EditorStore } from '../store';
@@ -150,7 +150,7 @@ function StepInspector({ store, refs, step }: { store: EditorStore; refs: RefDat
               />
             )}
           </Field>
-          <Field label="Timeout" hint="Per attempt" error={step.timeout ? durationError(step.timeout) : null}>
+          <Field label="Timeout" hint="Per attempt" error={strictDurationError(step.timeout)}>
             {(id) => <DurationInput id={id} value={step.timeout ?? ''} label="Timeout" onInput={(v) => patch((s) => (v ? (s.timeout = v) : delete s.timeout), 'timeout')} />}
           </Field>
           <Field label="On failure">

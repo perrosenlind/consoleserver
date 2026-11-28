@@ -87,13 +87,14 @@ export function canvasKey(store: EditorStore, e: Pick<KeyboardEvent, 'key' | 'sh
     case '0':
       store.view.value = { ...store.view.value, k: 1 };
       return true;
-    case 'Tab': {
-      // cycle selection through steps
+    case ']':
+    case '[': {
+      // cycle selection through steps (Tab is left to normal focus navigation)
       const steps = store.def.value.steps;
       if (!steps.length) return false;
       const cur = store.selection.value[0];
       const i = steps.findIndex((s) => s.id === cur);
-      const n = (i + (e.shiftKey ? -1 : 1) + steps.length) % steps.length;
+      const n = (i + (e.key === '[' ? -1 : 1) + steps.length) % steps.length;
       store.select([steps[n]!.id]);
       return true;
     }
@@ -241,7 +242,7 @@ export function Canvas({ store, onError, onOpen }: { store: EditorStore; onError
       class={`wfe-canvas${d?.kind === 'pan' ? ' panning' : ''}`}
       tabIndex={0}
       role="application"
-      aria-label="Workflow canvas. Arrow keys move, Delete removes, Ctrl+Z undo, L auto-layout, F fit."
+      aria-label="Workflow canvas. ] and [ select next/previous step, arrow keys move, Delete removes, Ctrl+Z undo, L auto-layout, F fit."
       style={{ backgroundSize: `${gridSize}px ${gridSize}px`, backgroundPosition: `${view.x}px ${view.y}px` }}
       onPointerDown={onPointerDown}
       onMouseDown={(e) => {

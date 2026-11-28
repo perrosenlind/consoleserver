@@ -122,7 +122,7 @@ function FieldControl(p: { f: FieldDesc; id: string; value: unknown; set: (v: un
     case 'number':
       return <TemplateInput id={id} value={str} onInput={(v) => set(coerce('number', v))} scope={props.scope} label={f.label} placeholder="number or ${…}" />;
     case 'duration':
-      return isTemplate(value) ? <TemplateInput id={id} value={str} onInput={set} scope={props.scope} label={f.label} /> : <DurationInput id={id} value={str} label={f.label} onInput={(v) => set(coerce('duration', v))} />;
+      return isTemplate(value) ? <TemplateInput id={id} value={str} onInput={set} scope={props.scope} label={f.label} /> : <DurationInput lenient id={id} value={str} label={f.label} onInput={(v) => set(coerce('duration', v))} />;
     case 'secret':
     case 'device':
     case 'device_group':

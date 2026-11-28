@@ -4,7 +4,7 @@
 // local and server problems map onto nodes the same way. The server is
 // authoritative (expressions are only fully compiled there).
 
-import { durationError, isTemplate } from './duration';
+import { durationError, isTemplate, strictDurationError } from './duration';
 import { cycleMembers, gateLists, handlerIds, NAME_RE, STEP_ID_RE } from './graph';
 import { refProblems } from './template';
 import { INPUT_TYPES, type Definition, type NodeSpec, type Step } from './types';
@@ -127,7 +127,7 @@ export function validateLocal(def: Definition, catalog: NodeSpec[]): string[] {
   if (def.id && !STEP_ID_RE.test(def.id)) add(`bad workflow id "${def.id}"`);
   if (!def.steps.length) add('no steps');
   if (def.concurrency !== undefined && (def.concurrency < 0 || def.concurrency > 16)) add('concurrency must be 0..16');
-  if (def.timeout && durationError(def.timeout)) add('bad timeout');
+  if (strictDurationError(def.timeout)) add('bad timeout');
   const inputs = new Set<string>();
   for (const i of def.inputs ?? []) {
     if (!NAME_RE.test(i.name)) add(`input "${i.name}": bad name`);
@@ -164,10 +164,10 @@ export function validateLocal(def: Definition, catalog: NodeSpec[]): string[] {
       seen.add(d);
     }
     if (handlers.has(s.id) && (s.depends_on ?? []).length) p('failure handler (goto target) must not have depends_on');
-    if (s.timeout && durationError(s.timeout)) p('bad timeout');
+    if (strictDurationError(s.timeout)) p('bad timeout');
     if (s.retry) {
       const r = s.retry;
-      if (r.max < 0 || r.max > 10 || (r.factor ?? 0) < 0 || (r.backoff && durationError(r.backoff)) || (r.max_backoff && durationError(r.max_backoff)))
+      if (r.max < 0 || r.max > 10 || (r.factor ?? 0) < 0 || strictDurationError(r.backoff) || strictDurationError(r.max_backoff))
         p('retry: max must be 0..10 and durations non-negative');
     }
     switch (s.on_failure ?? '') {

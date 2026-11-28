@@ -47,6 +47,21 @@ export function isTemplate(v: unknown): boolean {
   return typeof v === 'string' && v.includes('${');
 }
 
+/**
+ * Validates a field typed contracts.Duration (Step.timeout, Retry.backoff,
+ * Definition.timeout, Schedule.jitter, macro durations): decoded with
+ * time.ParseDuration, so templates and bare numbers ("30") are rejected.
+ */
+export function strictDurationError(v: unknown): string | null {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v !== 'string') return 'must be a duration string';
+  if (isTemplate(v)) return 'templates are not allowed here; use a duration like 30s';
+  const ms = parseDuration(v);
+  if (ms === null) return /^\s*\d+(\.\d+)?\s*$/.test(v) ? 'add a unit, e.g. 30s' : 'use a Go duration like 30s, 5m or 1h30m';
+  if (ms < 0) return 'must not be negative';
+  return null;
+}
+
 /** Validates a duration param value (Go duration, seconds number, or template). */
 export function durationError(v: unknown): string | null {
   if (v === undefined || v === null || v === '') return null;

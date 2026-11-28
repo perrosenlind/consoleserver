@@ -1,6 +1,6 @@
 // Workflow-level settings: identity, run limits, typed inputs (§37) and vars.
 
-import { durationError } from '../duration';
+import { strictDurationError } from '../duration';
 import { clone, NAME_RE, STEP_ID_RE } from '../graph';
 import { INPUT_TYPE_LABELS, inputError, normalizeInput } from '../inputs';
 import type { EditorStore } from '../store';
@@ -89,7 +89,7 @@ function InputRow({ store, input, index }: { store: EditorStore; input: Workflow
         {input.type === 'boolean' ? (
           <Select label="Default" value={input.default === undefined ? '' : String(input.default)} options={[{ value: '', label: 'no default' }, { value: 'true', label: 'default: true' }, { value: 'false', label: 'default: false' }]} onChange={(v) => set({ default: v === '' ? undefined : v === 'true' }, 'default')} />
         ) : input.type === 'timeout' ? (
-          <DurationInput value={formatLoose(input.default)} label="Default" placeholder="default (e.g. 5m)" onInput={(v) => set({ default: v || undefined }, 'default')} />
+          <DurationInput lenient value={formatLoose(input.default)} label="Default" placeholder="default (e.g. 5m)" onInput={(v) => set({ default: v || undefined }, 'default')} />
         ) : (
           <input
             class="wfe-input mono"
@@ -173,7 +173,7 @@ export function WorkflowSettings({ store }: { store: EditorStore }) {
               />
             )}
           </Field>
-          <Field label="Run timeout" hint="Bounds the whole run (empty = none)" error={def.timeout ? durationError(def.timeout) : null}>
+          <Field label="Run timeout" hint="Bounds the whole run (empty = none)" error={strictDurationError(def.timeout)}>
             {(id) => <DurationInput id={id} value={def.timeout ?? ''} label="Run timeout" onInput={(v) => setDef({ timeout: v || undefined }, 'timeout')} />}
           </Field>
         </div>

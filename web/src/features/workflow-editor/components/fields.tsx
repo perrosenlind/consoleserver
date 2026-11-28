@@ -3,7 +3,7 @@
 
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { durationError } from '../duration';
+import { durationError, strictDurationError } from '../duration';
 import { applySuggestion, completionContext, suggest, type Scope, type Suggestion } from '../template';
 
 let uid = 0;
@@ -59,9 +59,10 @@ export function Select(p: { id?: string; value: string; options: (string | { val
 
 export const DURATION_PRESETS = ['5s', '30s', '1m', '5m', '15m', '1h'];
 
-export function DurationInput(p: { id?: string; value: string; onInput: (v: string) => void; label?: string; placeholder?: string; onBlur?: () => void }) {
+export function DurationInput(p: { id?: string; value: string; onInput: (v: string) => void; label?: string; placeholder?: string; onBlur?: () => void; lenient?: boolean }) {
   const listId = useId('dur');
-  const err = durationError(p.value);
+  // default strict (contracts.Duration fields); lenient = catalog params, which also accept seconds
+  const err = p.lenient ? durationError(p.value) : strictDurationError(p.value);
   return (
     <>
       <input

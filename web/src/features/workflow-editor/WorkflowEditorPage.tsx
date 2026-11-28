@@ -156,7 +156,7 @@ export function WorkflowEditorPage({ api = defaultApi, initialTab = 'workflows',
           <div class="wfe-placeholder">
             <p class="muted">Select an item on the left, or create a new one.</p>
             <p class="muted small">
-              Shortcuts: <kbd>Ctrl</kbd>+<kbd>S</kbd> save · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>Del</kbd> delete · <kbd>Ctrl</kbd>+<kbd>C</kbd>/<kbd>V</kbd> copy/paste · <kbd>L</kbd> layout · <kbd>F</kbd> fit ·{' '}
+              Shortcuts: <kbd>Ctrl</kbd>+<kbd>S</kbd> save · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>Del</kbd> delete · <kbd>[</kbd>/<kbd>]</kbd> previous/next step · <kbd>Ctrl</kbd>+<kbd>C</kbd>/<kbd>V</kbd> copy/paste · <kbd>L</kbd> layout · <kbd>F</kbd> fit ·{' '}
               <kbd>Ctrl</kbd>+<kbd>Space</kbd> autocomplete · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> run
             </p>
           </div>
