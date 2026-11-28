@@ -124,10 +124,22 @@ func (c *Client) Health(ctx context.Context) (contracts.Health, error) {
 	return h, err
 }
 
-// Events long-polls agent host events after since.
-func (c *Client) Events(ctx context.Context, since uint64) ([]contracts.HostEvent, error) {
+// Events long-polls agent host events after since, waiting up to wait
+// (0: agent default 25s; negative: return immediately).
+func (c *Client) Events(ctx context.Context, since uint64, wait time.Duration) ([]contracts.HostEvent, error) {
+	path := "/agent/v1/events?since=" + strconv.FormatUint(since, 10)
+	switch {
+	case wait < 0:
+		path, wait = path+"&wait=0s", 0
+	case wait > 0:
+		path += "&wait=" + wait.String()
+	default:
+		wait = 25 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait+10*time.Second) // do() would otherwise impose 15s
+	defer cancel()
 	var evs []contracts.HostEvent
-	err := c.do(ctx, http.MethodGet, "/agent/v1/events?since="+strconv.FormatUint(since, 10), nil, &evs)
+	err := c.do(ctx, http.MethodGet, path, nil, &evs)
 	return evs, err
 }
 
@@ -153,10 +165,10 @@ func (c *Client) OpenPTY(ctx context.Context, req contracts.PTYOpenRequest) (con
 	return out, err
 }
 
-// ResizePTY uses PUT /agent/v1/pty/{key}/size {"cols","rows"} (broker
-// proposal; not yet in the documented agent API).
+// ResizePTY uses POST /agent/v1/pty/{key}/resize {"cols","rows"}
+// (docs/09-host-agent-api.md).
 func (c *Client) ResizePTY(ctx context.Context, key string, cols, rows int) error {
-	return c.do(ctx, http.MethodPut, "/agent/v1/pty/"+url.PathEscape(key)+"/size", map[string]int{"cols": cols, "rows": rows}, nil)
+	return c.do(ctx, http.MethodPost, "/agent/v1/pty/"+url.PathEscape(key)+"/resize", map[string]int{"cols": cols, "rows": rows}, nil)
 }
 
 func (c *Client) ApplySettings(ctx context.Context, key string, s contracts.SerialSettings) error {

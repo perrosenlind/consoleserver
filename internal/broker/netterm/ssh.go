@@ -65,8 +65,8 @@ func authMethods(c Credentials) ([]ssh.AuthMethod, error) {
 		}
 		am = append(am, ssh.PublicKeys(signer))
 	}
-	if c.Password != "" {
-		pw := c.Password
+	if len(c.Password) > 0 {
+		pw := string(c.Password)
 		am = append(am, ssh.Password(pw), ssh.KeyboardInteractive(func(_, _ string, qs []string, _ []bool) ([]string, error) {
 			ans := make([]string, len(qs))
 			for i := range ans {

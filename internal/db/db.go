@@ -104,17 +104,48 @@ func Open(ctx context.Context, o Options) (*DB, error) {
 	sdb.SetMaxIdleConns(o.MaxOpenConns)
 	sdb.SetConnMaxIdleTime(5 * time.Minute)
 	d.DB = sdb
-	if err := sdb.PingContext(ctx); err != nil {
+	if err := retryBusy(ctx, o.BusyTimeout, func() error { return sdb.PingContext(ctx) }); err != nil {
 		sdb.Close()
 		return nil, fmt.Errorf("db: ping: %w", err)
 	}
 	if !o.SkipMigrate {
-		if err := d.Migrate(ctx); err != nil {
+		if err := retryBusy(ctx, o.BusyTimeout, func() error { return d.Migrate(ctx) }); err != nil {
 			sdb.Close()
 			return nil, err
 		}
 	}
 	return d, nil
+}
+
+// isBusy reports SQLITE_BUSY/SQLITE_LOCKED errors. Opening a fresh
+// connection runs "PRAGMA journal_mode(WAL)", which can fail with
+// SQLITE_BUSY immediately (the busy handler is not consulted for the
+// journal-mode switch) while another connection holds the database.
+func isBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := err.Error()
+	return strings.Contains(m, "SQLITE_BUSY") || strings.Contains(m, "database is locked") || strings.Contains(m, "SQLITE_LOCKED")
+}
+
+// retryBusy runs fn, retrying with a short backoff while it fails with a
+// busy error, for at most budget.
+func retryBusy(ctx context.Context, budget time.Duration, fn func() error) error {
+	deadline := time.Now().Add(budget)
+	wait := 5 * time.Millisecond
+	for {
+		err := fn()
+		if !isBusy(err) || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, 200*time.Millisecond)
+	}
 }
 
 // sqliteDSN sets per-connection pragmas through the DSN so every pooled

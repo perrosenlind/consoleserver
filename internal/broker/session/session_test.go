@@ -779,7 +779,7 @@ func TestShellSession(t *testing.T) {
 	}
 	eventually(t, "removed", func() bool { _, err := e.m.GetSession(ctxb, s.ID); return err != nil })
 	rec, err := e.m.SessionRecord(ctxb, s.ID)
-	if err != nil || rec.ClosedAt == nil || rec.LogKey != "shell-pty_1" {
+	if err != nil || rec.ClosedAt == nil || rec.LogKey != "shell-local" {
 		t.Fatalf("record %+v %v", rec, err)
 	}
 }

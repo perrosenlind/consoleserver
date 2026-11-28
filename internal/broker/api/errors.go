@@ -69,6 +69,9 @@ func WriteError(w http.ResponseWriter, err error) {
 	writeJSON(w, StatusFor(ce.Code), map[string]any{"error": ce})
 }
 
+// WriteJSON writes v as a JSON response.
+func WriteJSON(w http.ResponseWriter, status int, v any) { writeJSON(w, status, v) }
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

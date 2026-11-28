@@ -30,11 +30,27 @@ agent:
   listen: 127.0.0.1:7443          # internal mTLS; container profile: host bridge IP
   ring_size: 1MiB                 # per serial port
   shell_user: csd-shell
+  # optional (defaults shown):
+  # allow_root_shell: false
+  # sysfs_root: /sys   dev_root: /dev   proc_root: /proc   run_dir: /run/csd/agent
+  # include_platform: []            # platform UARTs to expose, e.g. [ttyAMA0]
+  # storage_paths: [/, <state_dir>]  # storage health
+  # rescan: 10s   health_interval: 10s   max_streams: 32
+  # network_services: true          # netsvc (interfaces, DHCP/DNS, NAT, Wi-Fi, NTP, syslog, pcap)
+  # management_interfaces: []       # always treated as management (plus app listener IPs + default route)
+  # tls: {cert: "", key: "", client_ca: ""}   # manual override of <state>/pki/agent (compat)
 broker:
   listen: 127.0.0.1:7444          # internal mTLS
   agent_url: https://127.0.0.1:7443
   session_ring: 256KiB
   lock_ttl: 30s
+  # optional:
+  # known_hosts: <state_dir>/db/known_hosts   # SSH TOFU store (broker-writable)
+  # max_sessions: 64
+  # serial_over_ip:                 # also DB setting "broker.serial_over_ip" (same JSON shape; app-owned)
+  #   - {adapter: CONSOLE-01, protocol: rfc2217, address: "192.0.2.10:7001", max_clients: 4, enabled: true}
+  #     # adapter = id, identity key or name; wildcard address needs allow_any: true
+  # tls: {cert: "", key: "", ca: ""}          # manual override of <state>/pki/broker (compat)
 app:
   broker_url: https://127.0.0.1:7444
   agent_url: https://127.0.0.1:7443
@@ -46,7 +62,13 @@ log:
   level: info
 ```
 
-Env overrides: `CSD_CONFIG` (path), `CSD_STATE_DIR`, `CSD_LOG_LEVEL`. Every binary accepts `--config`.
+Env overrides: `CSD_CONFIG` (path), `CSD_STATE_DIR`, `CSD_LOG_LEVEL`. Every binary accepts `--config`;
+command-line flags (e.g. `--listen`, `--state-dir`) override the file only when given explicitly.
+`csd-agent` and `csd-broker` also accept `--version` (prints `<name> <version>`) and `--healthcheck`
+(queries the running process with its own certificate; exit 0 = ok/degraded, 1 = failing/unreachable),
+notify systemd (`READY=1` once listening, `WATCHDOG=1` every `WATCHDOG_USEC/2` while health is not
+failing, `STOPPING=1`) and bind with `IP_FREEBIND` (Linux) / retry so a not-yet-configured address does
+not fail the start. The build version is `internal/obs.Version` (`-ldflags -X`) for every binary.
 Sizes accept `KiB/MiB/GiB`; durations Go syntax.
 
 ## 3. Ports
@@ -82,7 +104,15 @@ PUT    /broker/v1/sessions/{id}/logging            {"enabled","principal"}
 POST   /broker/v1/sessions/{id}/bookmarks          {"comment","principal"}        -> Bookmark
 GET    /broker/v1/sessions/{id}/log?from=RFC3339&to=RFC3339&format=text|raw|csl   (streamed download;
                                                    from/to optional = whole session; Content-Type per format)
-GET    /broker/v1/sessions/{id}/stream?from_seq=N&client_id=..&source=..&interactive=1   (WebSocket)
+GET    /broker/v1/sessions/{id}/stream?from_seq=N&tail=1&client_id=..&source=..&interactive=1   (WebSocket)
+GET    /broker/v1/sessions/{id}/bookmarks                                     -> Page<Bookmark>
+GET    /broker/v1/sessions/{id}/port-state                                    -> {"settings","lines"}
+POST   /broker/v1/sessions/{id}/baud-detect        bauddetect.Request (lock required; 409 locked) -> Response
+POST   /broker/v1/policy/reload                    -> policy Summary {version, risk_rules, redaction_rules, windows, dropped}
+GET    /broker/v1/policy                           -> policy Summary
+GET    /broker/v1/approvals?state=&session_id=&source=&limit=                 -> Page<Approval>
+GET    /broker/v1/approvals/{approval_id}          -> Approval
+POST   /broker/v1/sessions/{id}/approvals/{approval_id}  {"decision":"approve|deny","decided_by"} -> Approval
 GET    /broker/v1/health
 ```
 
@@ -96,6 +126,33 @@ Stream: server→client **binary** messages, each one `contracts.Frame` encoded 
 where payload for events is JSON `SessionEvent`. Client→server: binary = TX bytes.
 `from_seq` is exclusive (frames with seq > from_seq; 0 = live tail); when from_seq is older than the
 ring tail the stream starts with an `EvGap` event frame. Query `principal`/`remote` may also be sent.
+**Tail replay:** `tail=1` (or `from_seq=18446744073709551615`, `contracts.SeqFromTail` in-process)
+delivers every frame still retained in the session ring (tail inclusive), then live. An **interactive
+WEB** attach with `from_seq=0` gets tail replay automatically, so a reloaded page is not blank; other
+sources keep `0` = live.
+
+`OpenSessionRequest` gains `connection` (`contracts.ConnectionTarget`: host, port, bind_address,
+host_keys (pinned), options.term) and `credentials` (`contracts.SessionCredentials`: username, password,
+private_key, passphrase) for SSH/Telnet (ADR-011). Credentials are held in broker memory only, zeroed on
+close, never persisted, logged (`slog.LogValuer` redacts them) or echoed. Without `connection`, the
+target is an `ssh_profiles`/`telnet_profiles` id or name (body: `host, port, username, bind_address,
+term, connect_timeout, host_keys`), else `[user@]host[:port]`.
+
+For serial sessions `Session.target` is always the adapter id (a request may name the adapter id,
+identity key or adapter name). `Session.head_seq` is the newest ring seq; `Session.log_key` is the log
+owner directory (ADR-015: adapter id, `shell-local`, `<kind>-<profile-id>`,
+`adhoc-<kind>-<sha256(host:port)[:12]>`). After a broker restart, serial sessions that were open are
+restored **with the same id** and a continuing seq, resuming the agent stream from the persisted cursor.
+
+Policy (broker TX filter + log redaction) is loaded from the DB document tables `risk_rules` (body
+`contracts.RiskRule`; a row with a vendor default's id, e.g. `vendor.cisco.reload`, replaces it),
+`redaction_rules` (body `contracts.RedactionRule`) and `maintenance_windows` (body `risk.Window`), plus
+the built-in vendor profile defaults. The app calls `POST /broker/v1/policy/reload` after changing them.
+Until a policy loaded once, automation sources get `unavailable: policy not loaded`; WEB/TCP/RFC2217 pass.
+
+Persistence used by the broker: `sessions_meta` (record incl. `log_key`, `head_seq`, `tx_mode`; state
+`suspended` = open at a clean broker stop), `bookmarks`, `events` (ULID ids), settings
+`broker.agent_cursor/<port key>` (agent stream cursor) and `broker.serial_over_ip`.
 
 The broker also hosts adapters' runtime state: it consumes agent hotplug events and keeps the
 `adapters` table in sync (via the shared DB). **Only the broker writes adapter presence fields;
@@ -191,11 +248,17 @@ Component identities (cert CN and URI SAN `spiffe://csd/<name>`): `agent`, `brok
 | Caller → Server | Allowed |
 |---|---|
 | broker → agent | serial/*, pty/*, usb/*, events, health |
-| app → agent | usb/topology, usb/identify, network/*, services/*, pcap/*, system/*, health, events |
+| app → agent | usb/topology, usb/identify, network/*, services/*, pcap/*, system/*, storage/*, health, events |
 | app → broker | everything under /broker/v1 |
-| recovery → agent | system/*, health |
-| csdctl → agent | pki/*, system/* |
+| recovery → agent | system/* (read, rollback, power), health |
+| csdctl → agent | pki/*, system/* (read, write, update, rollback; not power/packages) |
 | any identity → agent | `pki/renew` (own identity only), `pki/crl` |
+| agent → agent, broker → broker | own `health` (for `--healthcheck`) |
+
+The agent hosts the CA (`<state>/pki/ca`) and renews its own certificate locally; the broker (and other
+components) renew at 2/3 lifetime through `POST /agent/v1/pki/renew` and load the CRL from
+`GET /agent/v1/pki/crl`. PTY resize is `POST /agent/v1/pty/{key}/resize` (`PUT .../size` is a
+deprecated alias). Port keys are one path segment and may be path-escaped.
 
 ## 8. Cross-links
 

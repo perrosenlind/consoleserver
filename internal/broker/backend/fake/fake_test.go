@@ -146,10 +146,13 @@ func TestAgentHandler(t *testing.T) {
 	if s := do("POST", "/agent/v1/serial/ports/k/open", ""); s != 200 {
 		t.Fatalf("open: %d", s)
 	}
-	for _, p := range []string{"/agent/v1/serial/ports/k/settings", "/agent/v1/serial/ports/k/lines", "/agent/v1/pty/x/size"} {
+	for _, p := range []string{"/agent/v1/serial/ports/k/settings", "/agent/v1/serial/ports/k/lines"} {
 		if s := do("PUT", p, "{bad"); s != 400 {
 			t.Fatalf("%s bad json: %d", p, s)
 		}
+	}
+	if s := do("POST", "/agent/v1/pty/x/resize", "{bad"); s != 400 {
+		t.Fatalf("resize bad json %d", s)
 	}
 	if s := do("POST", "/agent/v1/serial/ports/k/break", "{bad"); s != 400 {
 		t.Fatalf("break bad json %d", s)

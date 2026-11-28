@@ -310,7 +310,8 @@ func TestStreamWebSocket(t *testing.T) {
 	}
 	read(func(f contracts.Frame) bool { return f.Dir == contracts.DirEvent && f.Event.Type == contracts.EvAttach })
 	e.fb.InjectRX(adapter, []byte("login:"))
-	if f := read(func(f contracts.Frame) bool { return f.Dir == contracts.DirRX }); string(f.Data) != "login:" || f.Seq == 0 {
+	// The WEB interactive attach replayed the ring first ("boot\n").
+	if f := read(func(f contracts.Frame) bool { return f.Dir == contracts.DirRX && string(f.Data) == "login:" }); f.Seq == 0 {
 		t.Fatalf("%+v", f)
 	}
 	c.Write(ctx, websocket.MessageText, []byte("ignored"))

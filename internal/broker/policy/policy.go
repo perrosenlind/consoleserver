@@ -1,0 +1,422 @@
+// Package policy wires the broker's TX policy chain (risk rules, approvals,
+// maintenance windows; internal/app/risk) and log redaction
+// (internal/app/redact) to rules stored in the shared database plus the
+// built-in vendor defaults (internal/app/vendor).
+//
+// Rule sources, merged on every Reload:
+//
+//   - vendor defaults: risk and redaction rules of every built-in vendor
+//     profile (scope vendor:<id>);
+//   - DB document table risk_rules: body is a contracts.RiskRule (id, name
+//     and enabled come from the row); a row with the id of a vendor default
+//     replaces it (e.g. to disable it);
+//   - DB document table redaction_rules: body is a contracts.RedactionRule;
+//   - DB document table maintenance_windows: body is a risk.Window.
+//
+// Invalid rules are dropped one by one (reported by Reload), so a single bad
+// regex never voids the whole policy. The app calls
+// POST /broker/v1/policy/reload after changing rules.
+//
+// Scope targets: serial sessions resolve adapter -> device -> inventory
+// vendor; ssh/telnet sessions use their target as profile id.
+//
+// Until a policy has been loaded successfully, automation sources are
+// refused (unavailable: policy not loaded) while interactive sources pass
+// (ADR-022 §3), so console access survives a broken database.
+package policy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/perrosenlind/consoleserver/internal/app/redact"
+	"github.com/perrosenlind/consoleserver/internal/app/risk"
+	"github.com/perrosenlind/consoleserver/internal/app/vendor"
+	"github.com/perrosenlind/consoleserver/internal/broker/session"
+	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/db"
+)
+
+// Limits.
+const (
+	maxRules       = 2000
+	maxTargetCache = 1024
+	targetTTL      = 30 * time.Second
+)
+
+// SessionRef is the kind and target of a session (for scope resolution).
+type SessionRef struct {
+	Kind   contracts.SessionKind
+	Target string
+}
+
+// Config configures a Policy.
+type Config struct {
+	DB *db.DB // nil: vendor defaults only
+	// Vendors supplies vendor default rules (nil: none).
+	Vendors *vendor.Registry
+	// Session looks up a live session (for redaction scope resolution).
+	Session func(id string) (SessionRef, bool)
+	// Resubmit receives an interactive request held for approval once it is
+	// approved; it must enqueue it on the session (asynchronously).
+	Resubmit func(sessionID string, req contracts.TXRequest)
+	// Events receives risk audit events (blocked, approvals ...).
+	Events risk.EventSink
+	Logger *slog.Logger
+	Now    func() time.Time
+}
+
+// Summary describes a loaded policy.
+type Summary struct {
+	Version        int       `json:"version"`
+	LoadedAt       time.Time `json:"loaded_at"`
+	RiskRules      int       `json:"risk_rules"`
+	RedactionRules int       `json:"redaction_rules"`
+	Windows        int       `json:"windows"`
+	Dropped        []string  `json:"dropped,omitempty"` // "<table>/<id>: <reason>"
+}
+
+type cachedTarget struct {
+	risk    risk.Target
+	expires time.Time
+}
+
+// Policy is the broker policy chain. Safe for concurrent use.
+type Policy struct {
+	cfg       Config
+	log       *slog.Logger
+	engine    *risk.Engine
+	approvals *risk.MemStore
+	filter    *risk.TXFilter
+	redactor  *redact.Redactor
+	loaded    atomic.Bool
+
+	mu      sync.Mutex
+	summary Summary
+	targets map[string]cachedTarget
+}
+
+// New builds a policy with an empty rule set; call Reload.
+func New(cfg Config) *Policy {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.Now == nil {
+		cfg.Now = contracts.Now
+	}
+	p := &Policy{cfg: cfg, log: cfg.Logger.With("component", "broker.policy"), targets: map[string]cachedTarget{}}
+	p.engine, _ = risk.NewEngine(risk.Policy{}, cfg.Now)
+	p.approvals = risk.NewMemStore(risk.MemConfig{Clock: cfg.Now, Events: cfg.Events})
+	p.redactor = redact.NewRedactor(redact.Config{Resolve: p.redactTarget})
+	p.filter = risk.NewTXFilter(risk.FilterConfig{
+		Engine: p.engine, Store: p.approvals, Resolve: p.resolveRisk, Events: cfg.Events,
+		RedactCommand: func(cmd string, t risk.Target) string {
+			return p.redactor.Rules().RedactString(cmd, redact.Target{Vendor: t.Vendor, Profile: t.Profile})
+		},
+		Resubmit: cfg.Resubmit,
+	})
+	return p
+}
+
+// Close releases the filter subscription.
+func (p *Policy) Close() { p.filter.Close() }
+
+// Approvals returns the approval queue.
+func (p *Policy) Approvals() risk.Store { return p.approvals }
+
+// Redactor returns the log redactor (logwriter.Redactor with ObserveRX and
+// Flush).
+func (p *Policy) Redactor() *redact.Redactor { return p.redactor }
+
+// Summary returns the last loaded policy summary.
+func (p *Policy) Summary() Summary {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.summary
+}
+
+// Loaded reports whether a policy was loaded successfully.
+func (p *Policy) Loaded() bool { return p.loaded.Load() }
+
+// Run expires approvals until ctx is done.
+func (p *Policy) Run(ctx context.Context) { p.approvals.Run(ctx, 5*time.Second) }
+
+// ObserveRX feeds device output to the risk filter's display-line tracker.
+func (p *Policy) ObserveRX(sessionID string, data []byte) { p.filter.ObserveRX(sessionID, data) }
+
+// Forget drops per-session state (call on session close).
+func (p *Policy) Forget(sessionID string) {
+	p.filter.Forget(sessionID)
+	p.redactor.Forget(sessionID)
+	p.mu.Lock()
+	delete(p.targets, sessionID)
+	p.mu.Unlock()
+}
+
+// Reload rebuilds the policy from the vendor defaults and the database.
+// On a database error the previous policy stays in force.
+func (p *Policy) Reload(ctx context.Context) (Summary, error) {
+	riskRules, redRules := p.vendorRules()
+	var windows []risk.Window
+	var dropped []string
+	if p.cfg.DB != nil {
+		var err error
+		var userRisk []contracts.RiskRule
+		if userRisk, err = loadDocs(ctx, p.cfg.DB, db.TableRiskRules, func(d db.Doc) (contracts.RiskRule, error) {
+			var r contracts.RiskRule
+			err := d.Decode(&r)
+			r.ID, r.Name, r.Enabled = d.ID, orStr(r.Name, d.Name), d.Enabled
+			return r, err
+		}, &dropped); err != nil {
+			return p.Summary(), err
+		}
+		riskRules = mergeRisk(riskRules, userRisk)
+		var userRed []contracts.RedactionRule
+		if userRed, err = loadDocs(ctx, p.cfg.DB, db.TableRedactionRules, func(d db.Doc) (contracts.RedactionRule, error) {
+			var r contracts.RedactionRule
+			err := d.Decode(&r)
+			r.ID, r.Name, r.Enabled = d.ID, orStr(r.Name, d.Name), d.Enabled
+			return r, err
+		}, &dropped); err != nil {
+			return p.Summary(), err
+		}
+		redRules = append(redRules, userRed...)
+		if windows, err = loadDocs(ctx, p.cfg.DB, db.TableMaintenanceWindows, func(d db.Doc) (risk.Window, error) {
+			var w risk.Window
+			err := d.Decode(&w)
+			w.ID, w.Name = d.ID, orStr(w.Name, d.Name)
+			if !d.Enabled {
+				w.Weekly, w.OneOff = nil, nil // a disabled window is never open
+			}
+			return w, err
+		}, &dropped); err != nil {
+			return p.Summary(), err
+		}
+	}
+
+	// Validate windows, then each rule on its own, so one bad entry is
+	// dropped instead of voiding the policy.
+	var goodWin []risk.Window
+	for _, w := range windows {
+		if _, err := risk.NewEngine(risk.Policy{Windows: []risk.Window{w}}, p.cfg.Now); err != nil {
+			dropped = append(dropped, fmt.Sprintf("%s/%s: %v", db.TableMaintenanceWindows, w.ID, err))
+			continue
+		}
+		goodWin = append(goodWin, w)
+	}
+	var good []risk.Rule
+	for _, r := range risk.RulesFromContract(riskRules) {
+		if _, err := risk.NewEngine(risk.Policy{Rules: []risk.Rule{r}, Windows: goodWin}, p.cfg.Now); err != nil {
+			dropped = append(dropped, fmt.Sprintf("%s/%s: %v", db.TableRiskRules, r.ID, err))
+			continue
+		}
+		good = append(good, r)
+	}
+	if err := p.engine.SetPolicy(risk.Policy{Rules: good, Windows: goodWin, Default: risk.Allow}); err != nil {
+		return p.Summary(), err
+	}
+	var goodRed []contracts.RedactionRule
+	for _, r := range redRules {
+		if _, err := redact.Compile([]contracts.RedactionRule{r}, redact.Options{NoDefaults: true}); err != nil {
+			dropped = append(dropped, fmt.Sprintf("%s/%s: %v", db.TableRedactionRules, r.ID, err))
+			continue
+		}
+		goodRed = append(goodRed, r)
+	}
+	rs, err := redact.Compile(goodRed, redact.Options{})
+	if err != nil {
+		return p.Summary(), err
+	}
+	p.redactor.SetRules(rs)
+
+	p.mu.Lock()
+	p.summary = Summary{Version: p.summary.Version + 1, LoadedAt: p.cfg.Now(), RiskRules: len(good), RedactionRules: rs.Len(),
+		Windows: len(goodWin), Dropped: dropped}
+	p.targets = map[string]cachedTarget{} // device/vendor links may have changed
+	sum := p.summary
+	p.mu.Unlock()
+	p.loaded.Store(true)
+	for _, d := range dropped {
+		p.log.Warn("policy entry dropped", "entry", d)
+	}
+	p.log.Info("policy loaded", "version", sum.Version, "risk_rules", sum.RiskRules, "redaction_rules", sum.RedactionRules, "windows", sum.Windows)
+	return sum, nil
+}
+
+func (p *Policy) vendorRules() ([]contracts.RiskRule, []contracts.RedactionRule) {
+	if p.cfg.Vendors == nil {
+		return nil, nil
+	}
+	return p.cfg.Vendors.RiskRules(""), p.cfg.Vendors.RedactionRules("")
+}
+
+// mergeRisk overlays user rules on defaults by id.
+func mergeRisk(defaults, user []contracts.RiskRule) []contracts.RiskRule {
+	byID := map[string]int{}
+	out := append([]contracts.RiskRule(nil), defaults...)
+	for i, r := range out {
+		byID[r.ID] = i
+	}
+	for _, r := range user {
+		if i, ok := byID[r.ID]; ok {
+			out[i] = r
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func loadDocs[T any](ctx context.Context, d *db.DB, table string, conv func(db.Doc) (T, error), dropped *[]string) ([]T, error) {
+	repo, err := d.Docs(table)
+	if err != nil {
+		return nil, err
+	}
+	var out []T
+	cursor := ""
+	for len(out) < maxRules {
+		page, err := repo.List(ctx, db.DocListOptions{Limit: 1000, Cursor: cursor})
+		if err != nil {
+			return nil, err
+		}
+		for _, doc := range page.Items {
+			v, err := conv(doc)
+			if err != nil {
+				*dropped = append(*dropped, fmt.Sprintf("%s/%s: %v", table, doc.ID, err))
+				continue
+			}
+			out = append(out, v)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	return out, nil
+}
+
+func orStr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// resolveTarget maps a session to its scope target (cached per session).
+func (p *Policy) resolveTarget(ctx context.Context, id string, kind contracts.SessionKind, target string) (risk.Target, error) {
+	now := p.cfg.Now()
+	p.mu.Lock()
+	if c, ok := p.targets[id]; ok && now.Before(c.expires) {
+		p.mu.Unlock()
+		return c.risk, nil
+	}
+	p.mu.Unlock()
+	var t risk.Target
+	switch kind {
+	case contracts.KindSSH, contracts.KindTelnet:
+		t.Profile = target
+	case contracts.KindSerial:
+		if p.cfg.DB != nil && target != "" {
+			a, err := p.cfg.DB.Adapters().Get(ctx, target)
+			if err != nil && !db.IsNotFound(err) {
+				return t, err
+			}
+			if err == nil && a.DeviceID != "" {
+				t.Device = a.DeviceID
+				dv, err := p.cfg.DB.Devices().Get(ctx, a.DeviceID)
+				if err != nil && !db.IsNotFound(err) {
+					return t, err
+				}
+				t.Vendor = strings.ToLower(dv.Inventory.Vendor.Value)
+			}
+		}
+	}
+	p.mu.Lock()
+	if len(p.targets) >= maxTargetCache {
+		p.targets = map[string]cachedTarget{}
+	}
+	p.targets[id] = cachedTarget{risk: t, expires: now.Add(targetTTL)}
+	p.mu.Unlock()
+	return t, nil
+}
+
+func (p *Policy) resolveRisk(ctx context.Context, s contracts.Session) (risk.Target, error) {
+	return p.resolveTarget(ctx, s.ID, s.Kind, s.Target)
+}
+
+func (p *Policy) redactTarget(sessionID string) redact.Target {
+	if p.cfg.Session == nil {
+		return redact.Target{}
+	}
+	ref, ok := p.cfg.Session(sessionID)
+	if !ok {
+		return redact.Target{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	t, err := p.resolveTarget(ctx, sessionID, ref.Kind, ref.Target)
+	if err != nil {
+		p.log.Warn("redaction scope lookup failed; global rules only", "session", sessionID, "err", err)
+	}
+	return redact.Target{Vendor: t.Vendor, Profile: t.Profile}
+}
+
+// Check implements session.TXFilter on top of the risk TXFilter.
+func (p *Policy) Check(ctx context.Context, si session.SessionInfo, req contracts.TXRequest) (session.Decision, error) {
+	if !p.loaded.Load() && !risk.DefaultInteractive(req.Principal.Source) {
+		e := contracts.Errf(contracts.ErrUnavailable, "policy not loaded")
+		return session.Decision{Action: session.Block, Reason: e.Message, RuleID: "builtin.policy-not-loaded", Err: e}, nil
+	}
+	target := si.Target
+	if si.Kind == contracts.KindSerial && si.AdapterID != "" {
+		target = si.AdapterID
+	}
+	d, err := p.filter.Check(ctx, contracts.Session{ID: si.ID, Kind: si.Kind, Target: target, TXMode: si.TXMode, TXOwner: si.TXOwner}, req)
+	var ce *contracts.Error
+	if err != nil && !errors.As(err, &ce) {
+		return session.Decision{}, err
+	}
+	out := session.Decision{RuleID: d.RuleID, Reason: d.Reason, ApprovalID: d.ApprovalID, Err: ce}
+	switch d.Verdict {
+	case risk.Allow:
+		if err != nil {
+			return session.Decision{}, err
+		}
+		out.Action = session.Allow
+	case risk.Block:
+		out.Action = session.Block
+	case risk.NeedsApproval:
+		out.Action = session.NeedsApproval
+	default:
+		return session.Decision{}, contracts.Errf(contracts.ErrInternal, "unknown risk verdict")
+	}
+	return out, nil
+}
+
+var _ session.TXFilter = (*Policy)(nil)
+
+// ApprovalList is the GET /broker/v1/approvals response body.
+func (p *Policy) list(ctx context.Context, f risk.ListFilter) ([]contracts.Approval, error) {
+	as, err := p.approvals.List(ctx, f)
+	if as == nil {
+		as = []contracts.Approval{}
+	}
+	sort.SliceStable(as, func(i, j int) bool { return as[i].CreatedAt.Before(as[j].CreatedAt) })
+	return as, err
+}
+
+// decodeBody decodes a small JSON body.
+func decodeBody(b []byte, v any) error {
+	if len(b) == 0 {
+		return nil
+	}
+	return json.Unmarshal(b, v)
+}

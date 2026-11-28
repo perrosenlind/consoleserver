@@ -48,8 +48,23 @@ const idxEntryLen = 16
 
 // Redactor masks secrets in the logged copy of TX data. It is applied only to
 // TX frames and never alters what is sent to the equipment.
+//
+// A line-buffering redactor may return nil for a partial line; such TX
+// frames are not written (the completed line is logged later).
 type Redactor interface {
 	RedactTX(sessionID string, src contracts.Source, data []byte) []byte
+}
+
+// RXObserver is optionally implemented by a Redactor that arms on password
+// prompts in the RX stream; it is fed every logged RX frame in order.
+type RXObserver interface {
+	ObserveRX(sessionID string, data []byte)
+}
+
+// Flusher is optionally implemented by a line-buffering Redactor; the
+// writer logs the pending (redacted) TX line when it closes.
+type Flusher interface {
+	Flush(sessionID string) (tx, rx []byte)
 }
 
 // File is the writable file abstraction used by the Writer (test hook).
@@ -236,6 +251,7 @@ func (w *Writer) run() {
 		select {
 		case f, ok := <-w.ch:
 			if !ok {
+				w.flushRedactor()
 				w.err = w.closeFiles()
 				return
 			}
@@ -261,10 +277,31 @@ func (w *Writer) handle(f contracts.Frame) {
 			Type: contracts.EvLogOverflow, Count: ep, Message: "log writer fell behind; frames dropped",
 		}})
 	}
-	if f.Dir == contracts.DirTX && w.o.Redactor != nil && len(f.Data) > 0 {
-		f.Data = w.o.Redactor.RedactTX(w.o.SessionID, f.Source, f.Data)
+	if w.o.Redactor != nil && len(f.Data) > 0 {
+		switch f.Dir {
+		case contracts.DirTX:
+			f.Data = w.o.Redactor.RedactTX(w.o.SessionID, f.Source, f.Data)
+			if len(f.Data) == 0 {
+				return // partial line buffered by the redactor
+			}
+		case contracts.DirRX:
+			if o, ok := w.o.Redactor.(RXObserver); ok {
+				o.ObserveRX(w.o.SessionID, f.Data)
+			}
+		}
 	}
 	w.write(f)
+}
+
+// flushRedactor writes the redactor's pending TX line, if any.
+func (w *Writer) flushRedactor() {
+	fl, ok := w.o.Redactor.(Flusher)
+	if !ok {
+		return
+	}
+	if tx, _ := fl.Flush(w.o.SessionID); len(tx) > 0 {
+		w.write(contracts.Frame{TS: w.o.Now().UnixNano(), Dir: contracts.DirTX, Data: tx})
+	}
 }
 
 func dirByte(d contracts.Direction) byte {

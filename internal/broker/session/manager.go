@@ -130,12 +130,17 @@ func (m *Manager) sweeper() {
 	}
 }
 
+// cursorPersistEvery bounds periodic cursor writes (SD-card wear); cursors
+// are always written on close/shutdown. A stale cursor only re-delivers
+// output after a crash, it never loses any.
+var cursorPersistEvery = 10 * time.Second
+
 // Sweep expires config locks and persists agent cursors. It runs
 // periodically; tests may call it directly.
 func (m *Manager) Sweep() {
 	for _, s := range m.list() {
 		s.lock.Sweep()
-		s.persistCursor()
+		s.persistCursorEvery(cursorPersistEvery)
 	}
 }
 
@@ -182,6 +187,19 @@ func (m *Manager) GetSession(_ context.Context, id string) (contracts.Session, e
 
 // OpenSession opens (or for serial, returns the existing) session.
 func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequest) (contracts.Session, error) {
+	return m.open(ctx, req, nil)
+}
+
+// restoreOpts re-creates a session after a broker restart with its old id
+// and a session seq continuing after the persisted head.
+type restoreOpts struct {
+	id       string
+	startSeq uint64
+	created  time.Time
+	mode     contracts.TXMode
+}
+
+func (m *Manager) open(ctx context.Context, req contracts.OpenSessionRequest, ro *restoreOpts) (contracts.Session, error) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -210,6 +228,7 @@ func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequ
 		if err != nil {
 			return contracts.Session{}, err
 		}
+		req.Target = a.ID // the session target is always the adapter id
 		m.mu.Lock()
 		existing := m.byAdapter[a.ID]
 		m.mu.Unlock()
@@ -227,8 +246,12 @@ func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequ
 			return contracts.Session{}, err
 		}
 		start := info.HeadSeq
-		if c, ok, err := m.cfg.Store.GetAgentCursor(ctx, a.Key); err == nil && ok && c <= info.HeadSeq && c+1 >= info.TailSeq {
-			start = c // broker restart: resume without losing agent-buffered output
+		if c, ok, err := m.cfg.Store.GetAgentCursor(ctx, a.Key); err == nil && ok && c <= info.HeadSeq {
+			// Broker restart: resume without losing agent-buffered output.
+			// If c fell behind the agent ring tail the agent reports the
+			// loss with an explicit gap frame. (A cursor above the head
+			// means the agent restarted: start at its live head.)
+			start = c
 		}
 		key := a.Key
 		var pe *backend.PortEndpoint
@@ -264,7 +287,7 @@ func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequ
 			return contracts.Session{}, err
 		}
 		portEP = backend.NewPortEndpoint(m.cfg.Backend, info.Key, backend.PortEndpointOptions{StartSeq: info.HeadSeq, Logger: m.cfg.Logger})
-		ep, logKey = portEP, "shell-"+sanitize(info.Key)
+		ep, logKey = portEP, "shell-local" // ADR-015
 		if req.Target == "" {
 			req.Target = "local"
 		}
@@ -283,12 +306,18 @@ func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequ
 			return contracts.Session{}, err
 		}
 		ep, logKey = e, string(req.Kind)+"-"+sanitize(req.Target)
+		if m.cfg.NetLogKey != nil {
+			if k := m.cfg.NetLogKey(req); k != "" {
+				logKey = sanitize(k)
+			}
+		}
 	default:
 		return contracts.Session{}, contracts.Errf(contracts.ErrInvalid, fmt.Sprintf("unknown session kind %q", req.Kind))
 	}
 
-	s := m.newSession(req, ep, adapter, logKey)
+	s := m.newSession(req, ep, adapter, logKey, ro)
 	s.portEP, s.cursorKey = portEP, cursorKey
+	s.creds = req.Credentials
 	m.mu.Lock()
 	if m.closed || len(m.sessions) >= m.cfg.MaxSessions {
 		closed := m.closed
@@ -300,6 +329,7 @@ func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequ
 			_ = ep.Close(cctx)
 			cancel()
 		}
+		req.Credentials.Zero()
 		if closed {
 			return contracts.Session{}, contracts.Errf(contracts.ErrUnavailable, "broker shutting down")
 		}
@@ -312,7 +342,11 @@ func (m *Manager) OpenSession(ctx context.Context, req contracts.OpenSessionRequ
 	m.mu.Unlock()
 	s.start()
 	_ = m.cfg.Store.SaveSession(ctx, s.record(nil))
-	m.emitAudit(contracts.Event{Category: "audit", Type: "session.opened", SessionID: s.id, AdapterID: adapter.ID,
+	typ := "session.opened"
+	if ro != nil {
+		typ = "session.restored"
+	}
+	m.emitAudit(contracts.Event{Category: "audit", Type: typ, SessionID: s.id, AdapterID: adapter.ID,
 		Source: req.Principal.Source, Message: fmt.Sprintf("%s session opened (%s)", req.Kind, req.Target),
 		Data: map[string]any{"kind": string(req.Kind), "target": req.Target, "by": req.Principal.Name, "client_id": req.Principal.ClientID}})
 	return s.Snapshot(), nil
@@ -531,7 +565,8 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 		wg.Add(1)
 		go func(s *Session) {
 			defer wg.Done()
-			s.close(ctx, "broker shutdown", contracts.Principal{Name: "system", Source: contracts.SourceSystem}, s.kind != contracts.KindSerial)
+			s.closeWith(closeOpts{reason: "broker shutdown", p: contracts.Principal{Name: "system", Source: contracts.SourceSystem},
+				upstream: s.kind != contracts.KindSerial, suspend: s.kind == contracts.KindSerial})
 		}(s)
 	}
 	wg.Wait()
@@ -544,6 +579,105 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// Restore re-creates the serial sessions that were open (or suspended by a
+// clean shutdown) when the broker last stopped, with their old ids and a
+// continuing session seq, resuming each agent stream from its persisted
+// cursor (doc 10 §9.1). Other kinds cannot survive a restart (SSH/Telnet
+// TCP state is in-process; shells are closed on shutdown) and are recorded
+// as closed. Records whose restore fails transiently (agent unavailable)
+// are kept so a later Restore call retries them. It returns the ids of
+// restored sessions.
+func (m *Manager) Restore(ctx context.Context) ([]string, error) {
+	recs, err := m.cfg.Store.ListOpenSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, rec := range recs {
+		if _, err := m.get(rec.ID); err == nil {
+			continue // already live
+		}
+		if rec.Kind != contracts.KindSerial {
+			m.markClosed(ctx, rec, "broker restart")
+			continue
+		}
+		start := rec.HeadSeq + 1
+		if rec.State != store.StateSuspended {
+			// Crash: the persisted head may be stale; leave headroom so
+			// session seqs never repeat (clients see an explicit gap).
+			start += 1 << 20
+		}
+		mode := rec.TXMode
+		if mode == contracts.TXExclusive { // ownership is not kept across restarts
+			mode = contracts.TXShared
+		}
+		sess, err := m.open(ctx, contracts.OpenSessionRequest{Kind: rec.Kind, Target: rec.Target, Title: rec.Title,
+			Principal: contracts.Principal{Name: "system", Source: contracts.SourceSystem}},
+			&restoreOpts{id: rec.ID, startSeq: start, created: rec.CreatedAt, mode: mode})
+		if err != nil {
+			m.log.Warn("session not restored", "session", rec.ID, "target", rec.Target, "err", err)
+			if isCode(err, contracts.ErrUnavailable) || isCode(err, contracts.ErrResourceLimit) {
+				continue // agent not reachable yet: keep the record and retry later
+			}
+			m.markClosed(ctx, rec, "restore failed: "+err.Error())
+			continue
+		}
+		if sess.ID != rec.ID { // another session for the adapter was already open
+			m.markClosed(ctx, rec, "superseded by "+sess.ID)
+			continue
+		}
+		ids = append(ids, sess.ID)
+	}
+	return ids, nil
+}
+
+func (m *Manager) markClosed(ctx context.Context, rec store.SessionRecord, reason string) {
+	now := m.cfg.Now()
+	rec.ClosedAt, rec.State = &now, contracts.SessionClosed
+	if err := m.cfg.Store.SaveSession(ctx, rec); err != nil {
+		m.log.Warn("cannot record session close", "session", rec.ID, "err", err)
+	}
+	m.emitAudit(contracts.Event{Category: "audit", Type: "session.closed", SessionID: rec.ID, Source: contracts.SourceSystem,
+		Message: reason, Data: map[string]any{"by": "system"}})
+}
+
+// EnsureSerial makes sure a serial session exists for adapterID (opened
+// by the system principal) and returns it. Used for background logging and
+// Serial-over-IP, which need a session without any client (§79).
+func (m *Manager) EnsureSerial(ctx context.Context, adapterID string) (contracts.Session, error) {
+	return m.OpenSession(ctx, contracts.OpenSessionRequest{Kind: contracts.KindSerial, Target: adapterID,
+		Principal: contracts.Principal{Name: "system", Source: contracts.SourceSystem}})
+}
+
+// SerialSessionFor returns the id of the live serial session of adapterID.
+func (m *Manager) SerialSessionFor(adapterID string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.byAdapter[adapterID]; ok {
+		return s.id, true
+	}
+	return "", false
+}
+
+// UpdateAdapter refreshes the adapter configuration of a live serial
+// session (e.g. background_logging toggled in the app) and re-evaluates
+// its logging policy.
+func (m *Manager) UpdateAdapter(a AdapterInfo) {
+	m.mu.Lock()
+	s := m.byAdapter[a.ID]
+	m.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.adapter.BackgroundLogging = a.BackgroundLogging
+	if a.Name != "" {
+		s.adapter.Name = a.Name
+	}
+	s.mu.Unlock()
+	s.updateLogging()
 }
 
 // errorf helpers

@@ -17,19 +17,22 @@ import (
 
 // Session is one broker session. Exported methods are safe for concurrent use.
 type Session struct {
-	m         *Manager
-	id        string
-	kind      contracts.SessionKind
-	target    string
-	adapter   AdapterInfo
-	logKey    string
-	created   time.Time
-	ring      *ring.Ring
-	lock      *lock.Lock
-	ep        backend.Endpoint
-	portEP    *backend.PortEndpoint // serial/shell only
-	cursorKey string                // serial only: agent key for cursor persistence
-	persisted atomic.Uint64
+	m           *Manager
+	id          string
+	kind        contracts.SessionKind
+	target      string
+	adapter     AdapterInfo
+	logKey      string
+	created     time.Time
+	ring        *ring.Ring
+	lock        *lock.Lock
+	ep          backend.Endpoint
+	portEP      *backend.PortEndpoint // serial/shell only
+	cursorKey   string                // serial only: agent key for cursor persistence
+	persisted   atomic.Uint64
+	persistedAt atomic.Int64                  // unix ns of the last cursor write
+	creds       *contracts.SessionCredentials // ssh/telnet: in memory only, zeroed on close
+	suspended   bool                          // set by a broker shutdown that keeps the port open
 
 	txq    chan *txItem
 	stop   chan struct{} // closed on session close
@@ -68,7 +71,7 @@ type txItem struct {
 	done chan error
 }
 
-func (m *Manager) newSession(req contracts.OpenSessionRequest, ep backend.Endpoint, a AdapterInfo, logKey string) *Session {
+func (m *Manager) newSession(req contracts.OpenSessionRequest, ep backend.Endpoint, a AdapterInfo, logKey string, ro *restoreOpts) *Session {
 	title := req.Title
 	if title == "" {
 		title = req.Target
@@ -76,21 +79,33 @@ func (m *Manager) newSession(req contracts.OpenSessionRequest, ep backend.Endpoi
 			title = a.Name
 		}
 	}
+	id, created, mode := newID("s_"), m.cfg.Now(), contracts.TXShared
+	ringOpts := []ring.Option{ring.WithMaxSubscribers(m.cfg.MaxAttachments + 8)}
+	if ro != nil {
+		id, mode = ro.id, ro.mode
+		if !ro.created.IsZero() {
+			created = ro.created
+		}
+		if mode == "" {
+			mode = contracts.TXShared
+		}
+		ringOpts = append(ringOpts, ring.WithStartSeq(ro.startSeq))
+	}
 	s := &Session{
 		m:         m,
-		id:        newID("s_"),
+		id:        id,
 		kind:      req.Kind,
 		target:    req.Target,
 		adapter:   a,
 		logKey:    logKey,
-		created:   m.cfg.Now(),
-		ring:      ring.New(m.cfg.RingBytes, ring.WithMaxSubscribers(m.cfg.MaxAttachments+8)),
+		created:   created,
+		ring:      ring.New(m.cfg.RingBytes, ringOpts...),
 		ep:        ep,
 		txq:       make(chan *txItem, m.cfg.TXQueue),
 		stop:      make(chan struct{}),
 		state:     contracts.SessionStarting,
 		title:     title,
-		mode:      contracts.TXShared,
+		mode:      mode,
 		cols:      req.Cols,
 		rows:      req.Rows,
 		attached:  map[*attachment]struct{}{},
@@ -133,6 +148,9 @@ func (s *Session) pump(ctx context.Context) {
 type sink struct{ s *Session }
 
 func (k sink) RX(ts int64, data []byte) {
+	if fn := k.s.m.cfg.OnRX; fn != nil {
+		fn(k.s.id, data)
+	}
 	k.s.append(contracts.Frame{TS: ts, Dir: contracts.DirRX, Data: data})
 }
 func (k sink) Event(ev contracts.SessionEvent) { k.s.event(ev) }
@@ -188,6 +206,7 @@ func (s *Session) Snapshot() contracts.Session {
 		ID: s.id, Kind: s.kind, Target: s.target, Title: s.title, State: s.state,
 		TXMode: s.mode, TXOwner: s.owner, Logging: s.logSink.Load() != nil, Clients: cl,
 		ConfigLock: le, CreatedAt: s.created, Cols: s.cols, Rows: s.rows,
+		HeadSeq: s.ring.HeadSeq(), LogKey: s.logKey,
 	}
 }
 
@@ -197,7 +216,21 @@ func (s *Session) record(closedAt *time.Time) store.SessionRecord {
 	if closedAt == nil {
 		closedAt = s.closedAt
 	}
-	return store.SessionRecord{ID: s.id, Kind: s.kind, Target: s.target, Title: s.title, LogKey: s.logKey, CreatedAt: s.created, ClosedAt: closedAt}
+	state := s.state
+	if s.suspended {
+		state, closedAt = store.StateSuspended, nil
+	}
+	return store.SessionRecord{ID: s.id, Kind: s.kind, Target: s.target, Title: s.title, LogKey: s.logKey,
+		State: state, TXMode: s.mode, HeadSeq: s.ring.HeadSeq(), CreatedAt: s.created, ClosedAt: closedAt}
+}
+
+// persistCursorEvery persists the cursor if at least d passed since the
+// last write.
+func (s *Session) persistCursorEvery(d time.Duration) {
+	if last := s.persistedAt.Load(); last != 0 && time.Since(time.Unix(0, last)) < d {
+		return
+	}
+	s.persistCursor()
 }
 
 func (s *Session) persistCursor() {
@@ -212,6 +245,7 @@ func (s *Session) persistCursor() {
 	defer cancel()
 	if err := s.m.cfg.Store.SetAgentCursor(ctx, s.cursorKey, seq); err == nil {
 		s.persisted.Store(seq)
+		s.persistedAt.Store(time.Now().UnixNano())
 	}
 }
 
@@ -241,6 +275,11 @@ func (s *Session) attach(ctx context.Context, p contracts.Principal, fromSeq uin
 	s.mu.Unlock()
 	if p.ClientID == "" {
 		p.ClientID = newID("c_")
+	}
+	if fromSeq == 0 && interactive && p.Source == contracts.SourceWeb {
+		// A (re)loaded web terminal starts with the retained ring so the
+		// page is not blank; reconnects pass their last seen seq instead.
+		fromSeq = contracts.SeqFromTail
 	}
 	sub, err := s.ring.Attach(fromSeq, s.m.cfg.SubBuffer)
 	if err != nil {
@@ -387,11 +426,17 @@ func (s *Session) processTX(it *txItem) error {
 			e := contracts.Errf(contracts.ErrRiskBlocked, orStr(d.Reason, "blocked by policy"))
 			e.Details = map[string]any{"rule_id": d.RuleID}
 			s.auditTX("tx.blocked", it.req, d)
+			if d.Err != nil {
+				return d.Err
+			}
 			return e
 		case NeedsApproval:
 			e := contracts.Errf(contracts.ErrApprovalRequired, orStr(d.Reason, "approval required"))
 			e.Details = map[string]any{"rule_id": d.RuleID, "approval_id": d.ApprovalID}
 			s.auditTX("tx.approval_required", it.req, d)
+			if d.Err != nil {
+				return d.Err
+			}
 			return e
 		default:
 			return contracts.Errf(contracts.ErrInternal, "unknown policy decision")
@@ -659,12 +704,26 @@ func (s *Session) addBookmark(ctx context.Context, comment string, p contracts.P
 
 // --- close -------------------------------------------------------------------
 
-// close ends the session. closeUpstream=false keeps the agent port open
-// (broker shutdown of serial sessions).
+// closeOpts parameterises closeWith.
+type closeOpts struct {
+	reason   string
+	p        contracts.Principal
+	upstream bool // close the upstream endpoint (agent port, SSH conn)
+	suspend  bool // broker shutdown: persist as suspended for Restore
+}
+
+// close ends the session. closeUpstream=false keeps the agent port open.
 func (s *Session) close(ctx context.Context, reason string, p contracts.Principal, closeUpstream bool) {
+	s.closeWith(closeOpts{reason: reason, p: p, upstream: closeUpstream})
+	_ = ctx
+}
+
+func (s *Session) closeWith(o closeOpts) {
+	reason, p, closeUpstream := o.reason, o.p, o.upstream
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
+		s.suspended = o.suspend
 		now := s.m.cfg.Now()
 		s.closedAt = &now
 		s.mu.Unlock()
@@ -692,11 +751,18 @@ func (s *Session) close(ctx context.Context, reason string, p contracts.Principa
 		s.logMu.Unlock()
 		s.ring.Close()
 		s.m.remove(s)
+		s.creds.Zero()
+		if fn := s.m.cfg.OnClosed; fn != nil {
+			fn(s.id)
+		}
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = s.m.cfg.Store.SaveSession(sctx, s.record(nil))
 		cancel()
-		s.m.emitAudit(contracts.Event{Category: "audit", Type: "session.closed", SessionID: s.id, AdapterID: s.adapter.ID, Source: p.Source,
+		typ := "session.closed"
+		if o.suspend {
+			typ = "session.suspended"
+		}
+		s.m.emitAudit(contracts.Event{Category: "audit", Type: typ, SessionID: s.id, AdapterID: s.adapter.ID, Source: p.Source,
 			Message: reason, Data: map[string]any{"by": principalName(p)}})
 	})
-	_ = ctx
 }
