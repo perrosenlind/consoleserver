@@ -15,6 +15,9 @@ Read first: `docs/00-requirements.md` (product requirements, §-numbered), `docs
 - Every bounded resource is explicit: no unbounded channels/slices/maps fed by external input.
   Producers on the serial path must never block on consumers.
 - Structured logging via `log/slog` (`internal/obs`). Graceful shutdown on SIGTERM via context.
+- **Test everything:** every exported function/method and every non-trivial unexported one has unit
+  tests (happy, error and edge paths; table-driven where sensible); ≥80% statement coverage per
+  package (`go test -cover`); frontend logic covered by vitest with the same bar.
 - Tests: `go test -race ./...` must pass. Use pty pairs (`github.com/creack/pty`) or `net.Pipe` instead
   of real serial hardware. Never require root, real USB devices or network changes in unit tests;
   gate hardware/root integration tests behind build tag `integration`.
