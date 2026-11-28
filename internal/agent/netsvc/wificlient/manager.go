@@ -78,7 +78,11 @@ type Config struct {
 	// SecretSource optionally resolves the fallback AP passphrase by AP
 	// profile id (e.g. from the app's vault).
 	SecretSource func(id string) (string, error)
-	MaxProfiles  int
+	// RefreshManagement recomputes the management set (netsvc); it is
+	// called around fallback AP start/stop because a disconnected radio
+	// normally drops out of the set, which lets dnsmasq serve DHCP on it.
+	RefreshManagement func()
+	MaxProfiles       int
 }
 
 // Manager owns csd Wi-Fi client profiles.
@@ -567,7 +571,7 @@ func (m *Manager) Update(ctx context.Context, id string, req ProfileRequest) (Ch
 	if reactivate && p.IsManagement {
 		raw, _ := m.cfg.FS.ReadFile(m.keyfilePath(id))
 		return m.guardedLocked(ctx, p.ActiveDevice, req.RevertAfter, "update Wi-Fi profile "+req.Name+" (active on management interface)",
-			p.ID, []snapshot{{UUID: id, Existed: true, Keyfile: string(raw)}},
+			p.ID, []snapshot{{UUID: id, Keyfile: string(raw)}},
 			func() error {
 				if err := m.writeAndLoad(ctx, nk); err != nil {
 					return err
@@ -652,7 +656,7 @@ func (m *Manager) Delete(ctx context.Context, id string, o Options) (ChangeResul
 			return ChangeResult{}, unavailable("snapshot keyfile: %v", err)
 		}
 		return m.guardedLocked(ctx, p.ActiveDevice, o.RevertAfter, "delete Wi-Fi profile "+p.Name+" (active on management interface)",
-			p.ID, []snapshot{{UUID: id, Existed: true, Keyfile: string(raw)}},
+			p.ID, []snapshot{{UUID: id, Keyfile: string(raw)}},
 			func() error { return m.deleteProfileLocked(ctx, id) }, "")
 	}
 	if err := m.deleteProfileLocked(ctx, id); err != nil {

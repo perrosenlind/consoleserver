@@ -6,7 +6,6 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/sys"
 )
@@ -326,25 +325,4 @@ func leadingSignedInt(s string) int {
 		return -leadingInt(s[1:])
 	}
 	return leadingInt(s)
-}
-
-// waitConnected polls the device until NM reports it activated or the
-// deadline passes.
-func (n nm) waitConnected(ctx context.Context, clock sys.Clock, dev string, d time.Duration) bool {
-	deadline := clock.Now().Add(d)
-	for {
-		if m, err := n.deviceShow(ctx, dev); err == nil {
-			if c, _ := parseState(first(m, "GENERAL.STATE")); c == nmStateActivated {
-				return true
-			}
-		}
-		if !clock.Now().Before(deadline) {
-			return false
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-clock.After(2 * time.Second):
-		}
-	}
 }

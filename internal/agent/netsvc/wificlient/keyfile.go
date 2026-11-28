@@ -50,7 +50,7 @@ func kfEscape(s string) string {
 		case '\r':
 			b.WriteString(`\r`)
 		case ' ':
-			if i == 0 {
+			if i == 0 || i == len(s)-1 {
 				b.WriteString(`\s`)
 			} else {
 				b.WriteByte(c)

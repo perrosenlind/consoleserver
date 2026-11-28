@@ -171,6 +171,7 @@ func New(cfg Config, d Deps) (*Service, error) {
 			return ""
 		},
 		APs: apf, Fallback: apf, SecretSource: cfg.SecretSource,
+		RefreshManagement: func() { _, _ = s.RefreshManagement() },
 	})
 	s.NTP = ntp.NewManager(d.FS, d.Runner, d.Netlink, store, log("ntp"))
 	s.Syslog = syslogd.NewManager(syslogd.Options{Netlink: d.Netlink, Store: store, Clock: d.Clock,

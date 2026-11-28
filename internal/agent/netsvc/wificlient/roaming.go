@@ -481,6 +481,9 @@ func (m *Manager) startFallbackLocked(ctx context.Context, now time.Time) {
 		m.log.Warn("nmcli device set managed no failed", "dev", apIface, "err", err)
 	}
 	m.roam.apIface = apIface
+	if m.cfg.RefreshManagement != nil {
+		m.cfg.RefreshManagement()
+	}
 	if err := m.cfg.Fallback.Start(ctx, f, apIface, pass); err != nil {
 		m.roam.lastErr = "start fallback AP: " + err.Error()
 		m.log.Error("fallback AP failed to start", "err", err)
@@ -501,8 +504,12 @@ func (m *Manager) stopFallbackLocked(ctx context.Context) {
 			m.log.Warn("stop fallback AP", "err", err)
 		}
 	}
+	wasUp := m.roam.apIface != ""
 	m.roam.apIface = ""
 	m.releaseUnmanagedLocked(ctx)
+	if wasUp && m.cfg.RefreshManagement != nil {
+		m.cfg.RefreshManagement()
+	}
 }
 
 // releaseUnmanagedLocked gives every radio csd took from NM back to it and

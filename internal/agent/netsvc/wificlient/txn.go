@@ -31,8 +31,7 @@ type Transaction struct {
 // the PSK, so the pending file is 0600 and wiped on confirm/revert.
 type snapshot struct {
 	UUID    string `json:"uuid"`
-	Existed bool   `json:"existed"`
-	Keyfile string `json:"keyfile,omitempty"`
+	Keyfile string `json:"keyfile"`
 }
 
 // pendingTx is persisted at <state>/wificlient-pending.json (0600) before
@@ -111,12 +110,6 @@ func (m *Manager) guardedLocked(ctx context.Context, dev string, after contracts
 func (m *Manager) restoreLocked(ctx context.Context, pt *pendingTx) error {
 	var errs []error
 	for _, s := range pt.Snapshots {
-		if !s.Existed {
-			_ = m.nm.delete(ctx, s.UUID)
-			_ = wipe(m.cfg.FS, m.keyfilePath(s.UUID))
-			m.dropManagedLocked(s.UUID)
-			continue
-		}
 		p := m.keyfilePath(s.UUID)
 		if err := m.cfg.FS.WriteFile(p, []byte(s.Keyfile), 0o600); err != nil {
 			errs = append(errs, err)

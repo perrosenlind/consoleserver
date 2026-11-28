@@ -42,7 +42,7 @@ type Config struct {
 	// ProfilesPath stores named AP profiles (see profiles.go); "" disables
 	// the profile endpoints.
 	ProfilesPath string
-	MaxAPs int    // default 2
+	MaxAPs       int // default 2
 
 	MinBackoff, MaxBackoff time.Duration
 	MaxRestarts            int // default 10

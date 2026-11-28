@@ -1,0 +1,16 @@
+Wiphy phy1
+	Supported interface modes:
+		 * managed
+		 * AP
+		 * monitor
+	Band 1:
+		Frequencies:
+			* 2412 MHz [1] (20.0 dBm)
+	Band 2:
+		Frequencies:
+			* 5180 MHz [36] (23.0 dBm)
+	valid interface combinations:
+		 * #{ managed } <= 1, #{ AP } <= 1,
+		   total <= 2, #channels <= 1
+		 * #{ managed } <= 2,
+		   total <= 2, #channels <= 1
