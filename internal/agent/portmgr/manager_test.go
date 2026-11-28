@@ -14,6 +14,7 @@ import (
 
 	"github.com/perrosenlind/consoleserver/internal/agent/wire"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 type fakeHW struct {
@@ -314,7 +315,7 @@ func TestCloseEndsSubscribersAndControls(t *testing.T) {
 		if !errors.Is(err, ErrClosed) {
 			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("subscriber not closed")
 	}
 	if _, err := m.Get("k"); !errors.Is(err, ErrNotOpen) {
@@ -349,7 +350,7 @@ func TestReaderNeverBlocksOnConsumers(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("reader blocked")
 	}
 	fs, _ := idle.Next(context.Background())

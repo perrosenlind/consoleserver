@@ -48,6 +48,9 @@ type Options struct {
 	Register func(mux *http.ServeMux)
 	// Health, when set, produces the /broker/v1/health report.
 	Health func(ctx context.Context) contracts.Health
+	// ShutdownGrace bounds the graceful HTTP shutdown before remaining
+	// connections are closed (default 5s).
+	ShutdownGrace time.Duration
 }
 
 // Server is the broker HTTP API.
@@ -120,9 +123,20 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsConf *tls.Config
 	case <-ctx.Done():
 	}
 	s.cancel()
-	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	grace := s.o.ShutdownGrace
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	err := hs.Shutdown(sctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// Connections still busy (or mid-handshake) after the grace period:
+		// close them. A slow client must not turn a clean stop (SIGTERM)
+		// into a failed exit.
+		s.log.Warn("graceful HTTP shutdown timed out; closing remaining connections")
+		err = hs.Close()
+	}
 	<-errc
 	return err
 }

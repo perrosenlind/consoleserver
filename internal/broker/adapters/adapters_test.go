@@ -12,6 +12,7 @@ import (
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 	"github.com/perrosenlind/consoleserver/internal/db"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 type fakeAgent struct {
@@ -212,7 +213,7 @@ func waitFor(t *testing.T, ch chan []contracts.Adapter, n int) []contracts.Adapt
 			t.Fatalf("got %d adapters want %d: %+v", len(all), n, all)
 		}
 		return all
-	case <-time.After(5 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("no change")
 	}
 	return nil

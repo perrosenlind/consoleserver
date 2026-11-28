@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 func rx(s string) contracts.Frame { return contracts.Frame{Dir: contracts.DirRX, Data: []byte(s)} }
@@ -20,7 +21,7 @@ func recv(t *testing.T, s *Sub) contracts.Frame {
 			t.Fatal("channel closed")
 		}
 		return f
-	case <-time.After(2 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("timeout waiting for frame")
 	}
 	return contracts.Frame{}
@@ -135,13 +136,13 @@ func TestSlowConsumerNeverBlocksProducer(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("producer blocked by slow consumer")
 	}
 	// Fast consumer sees contiguous seqs or gaps, never duplicates.
 	var last uint64
 	sawGap := false
-	timeout := time.After(5 * time.Second)
+	timeout := time.After(testutil.Timeout(t))
 	for last < 20000 {
 		select {
 		case f := <-fast.Frames():

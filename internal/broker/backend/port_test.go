@@ -11,6 +11,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/broker/backend"
 	"github.com/perrosenlind/consoleserver/internal/broker/backend/fake"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 type sink struct {
@@ -53,7 +54,7 @@ func (s *sink) lastState() contracts.SessionState {
 
 func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	for time.Now().Before(deadline) {
 		if f() {
 			return
@@ -196,7 +197,7 @@ func TestPortEndpointPTYTerminatesWithoutReopen(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected terminal error")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("pty endpoint did not terminate")
 	}
 }

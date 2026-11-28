@@ -23,6 +23,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/broker/session"
 	"github.com/perrosenlind/consoleserver/internal/broker/wire"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 func TestMain(m *testing.M) {
@@ -278,7 +279,7 @@ func TestStreamWebSocket(t *testing.T) {
 	s, _ := e.m.OpenSession(ctx, contracts.OpenSessionRequest{Kind: contracts.KindSerial, Target: adapter})
 	e.fb.InjectRX(adapter, []byte("boot\n"))
 	sess, _ := e.m.Session(s.ID)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	for sess.Ring().HeadSeq() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -340,6 +341,40 @@ func TestStreamWebSocket(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+// Regression: a request still running after the shutdown grace period
+// made Serve (and the broker's Run) fail with "context deadline exceeded".
+func TestServeShutdownGraceForcesClose(t *testing.T) {
+	m := session.New(session.Config{})
+	defer m.Shutdown(context.Background())
+	release := make(chan struct{})
+	started := make(chan struct{})
+	s := api.New(m, api.Options{ShutdownGrace: 50 * time.Millisecond, Register: func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /slow", func(w http.ResponseWriter, r *http.Request) {
+			close(started)
+			<-release
+		})
+	}})
+	defer close(release)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, ln, nil) }()
+	go func() {
+		resp, err := http.Get("http://" + ln.Addr().String() + "/slow")
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+	testutil.Recv(t, "slow request running", started)
+	cancel()
+	if err := testutil.Recv(t, "serve returned", done); err != nil {
+		t.Fatalf("forced close must not be an error: %v", err)
 	}
 }
 

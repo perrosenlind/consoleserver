@@ -458,6 +458,8 @@ func TestRunMTLS(t *testing.T) {
 	if code := Healthcheck(ctx, &m, io.Discard); code != 1 {
 		t.Fatal(code)
 	}
+	app.CloseIdleConnections()
+	self.CloseIdleConnections()
 	r.stop(t)
 
 	// The manual mode serves too.

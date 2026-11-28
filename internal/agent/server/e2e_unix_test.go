@@ -29,6 +29,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/agent/serialport"
 	"github.com/perrosenlind/consoleserver/internal/agent/wire"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 const testKey = "usb-serial:0403:6001:FT000001"
@@ -137,7 +138,7 @@ func readMaster(t *testing.T, m *os.File, want string) {
 		if !strings.Contains(s, want) {
 			t.Fatalf("master got %q want %q", s, want)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatalf("timeout waiting for %q on master", want)
 	}
 }
@@ -262,7 +263,7 @@ func TestStreamLimitsAndProtocolErrors(t *testing.T) {
 		t.Fatalf("text frame: %v", err)
 	}
 	// slot released after the stream ends
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	var c2 *websocket.Conn
 	for time.Now().Before(deadline) {
 		dctx, dc := context.WithTimeout(ctx, time.Second)

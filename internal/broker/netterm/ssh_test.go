@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 // ---- test sink ----
@@ -39,7 +40,7 @@ func (s *tsink) String() string { s.mu.Lock(); defer s.mu.Unlock(); return strin
 
 func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	for time.Now().Before(deadline) {
 		if f() {
 			return
@@ -280,7 +281,7 @@ func TestSSHPasswordSession(t *testing.T) {
 		if err != nil {
 			t.Fatalf("remote close: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("Run did not return on remote close")
 	}
 	if sink.states[0] != contracts.SessionActive {
@@ -313,7 +314,7 @@ func TestSSHPasswordSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("Run did not return on cancel")
 	}
 }

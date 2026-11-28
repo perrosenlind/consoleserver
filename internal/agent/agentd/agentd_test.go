@@ -19,6 +19,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/agent/portmgr"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 	"github.com/perrosenlind/consoleserver/internal/pki"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 type syncBuf struct {
@@ -100,7 +101,7 @@ func start(t *testing.T, s *Settings, hk Hooks) *running {
 	case err := <-r.done:
 		cancel()
 		t.Fatalf("run: %v\n%s", err, r.log)
-	case <-time.After(10 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		cancel()
 		t.Fatal("agent did not start")
 	}
@@ -108,7 +109,7 @@ func start(t *testing.T, s *Settings, hk Hooks) *running {
 		cancel()
 		select {
 		case <-r.done:
-		case <-time.After(15 * time.Second):
+		case <-time.After(testutil.Timeout(t)):
 			t.Error("agent did not stop")
 		}
 	})

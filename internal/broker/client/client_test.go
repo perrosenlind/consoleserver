@@ -18,6 +18,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/broker/session"
 	"github.com/perrosenlind/consoleserver/internal/broker/wire"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 func TestMain(m *testing.M) {
@@ -195,7 +196,7 @@ func TestStreamEndsWithSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.CloseSession(ctx, s.ID, pr)
-	timeout := time.After(3 * time.Second)
+	timeout := time.After(testutil.Timeout(t))
 	for {
 		select {
 		case _, ok := <-sub.Frames():

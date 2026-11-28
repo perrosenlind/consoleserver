@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
+	"github.com/perrosenlind/consoleserver/internal/testutil"
 )
 
 var base = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
@@ -250,7 +251,7 @@ func TestOverflowNeverBlocks(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testutil.Timeout(t)):
 		t.Fatal("Offer blocked on a stalled writer")
 	}
 	if w.Dropped() == 0 || overflowCalls.Load() != 1 || lastDropped.Load() != 1 {
@@ -294,7 +295,7 @@ func TestOpenFailureAndFlushTicker(t *testing.T) {
 	w.Offer(rxf(0, "lost")) // open fails, record skipped
 	w.Offer(rxf(time.Second, "kept"))
 	// ticker flush makes data visible without Close.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(testutil.Timeout(t))
 	for {
 		var n int
 		Read(dir, "adp1", "s1", time.Time{}, time.Time{}, func(Record) error { n++; return nil })
