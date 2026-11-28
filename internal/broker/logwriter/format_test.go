@@ -273,6 +273,9 @@ func TestSyncPolicy(t *testing.T) {
 		}
 		before := n.Load()
 		w.Close()
+		if c.during {
+			continue // the ticker may already have synced the last write
+		}
 		if n.Load() != before+1 {
 			t.Fatalf("interval %v: close must sync once more (%d -> %d)", c.interval, before, n.Load())
 		}
