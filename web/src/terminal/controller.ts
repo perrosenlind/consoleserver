@@ -384,6 +384,8 @@ export class TermController {
     const b = this.term.buffer.active;
     const rows = this.term.rows;
     const vis = this.timestamps.visible(b.viewportY, rows);
+    const screen = this.termHost.querySelector<HTMLElement>('.xterm-screen');
+    if (screen && rows > 0 && screen.clientHeight > 0) this.gutter.style.setProperty('--row-h', `${screen.clientHeight / rows}px`);
     const frag = document.createDocumentFragment();
     for (let i = 0; i < rows; i++) {
       const d = document.createElement('div');

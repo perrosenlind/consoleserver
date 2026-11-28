@@ -61,7 +61,15 @@ export async function flushWorkspace(): Promise<void> {
 /** Restore the persisted layout and reconcile it with live sessions. */
 export async function initWorkspace(): Promise<void> {
   const saved = await services().store.loadCurrent();
-  if (saved) workspace.value = saved;
+  await initWorkspaceFrom(saved, false);
+}
+
+/**
+ * Show a workspace (restored or saved) and reconcile it with live sessions:
+ * panes whose session is gone are reopened from their remembered target.
+ */
+export async function initWorkspaceFrom(saved: Workspace | null, persist = true): Promise<void> {
+  if (saved) setWorkspace(saved, persist);
   try {
     await refreshSessions();
   } catch {
@@ -72,12 +80,10 @@ export async function initWorkspace(): Promise<void> {
   const stale = allPanes(ws).filter((p) => p.sessionId && !alive.has(p.sessionId));
   if (stale.length === 0) return;
   let next = pruneSessions(ws, alive);
-  // Re-open sessions whose target is known (e.g. after a broker restart).
   for (const p of stale) {
     if (!p.target) continue;
     try {
-      const s = await api().openSession({ kind: p.target.kind, target: p.target.target, title: p.target.title });
-      upsertSession(s);
+      const s = await ensureSession(p.target);
       next = setPaneSession(next, p.id, s.id, p.target);
     } catch {
       /* leave pane empty */
