@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/insomniacslk/dhcp/dhcpv4"
-
-	"github.com/perrosenlind/consoleserver/internal/agent/netsvc/sys"
 )
 
 // Lease is an acquired DHCPv4 lease.
@@ -118,7 +116,7 @@ func (m *Manager) applyLease(dev string, old *Lease, l Lease) error {
 		return err
 	}
 	if l.Router.IsValid() {
-		if err := m.nl.RouteReplace(sys.Route{Link: dev, Dst: defaultV4, Gateway: l.Router}); err != nil {
+		if err := m.nl.RouteReplace(m.defaultRoute(dev, defaultV4, l.Router)); err != nil {
 			return err
 		}
 	}
@@ -131,7 +129,7 @@ func (m *Manager) removeLease(dev string, l *Lease) {
 	}
 	_ = m.nl.AddrDel(dev, l.Addr)
 	if l.Router.IsValid() {
-		_ = m.nl.RouteDel(sys.Route{Link: dev, Dst: defaultV4, Gateway: l.Router})
+		_ = m.nl.RouteDel(m.defaultRoute(dev, defaultV4, l.Router))
 	}
 }
 

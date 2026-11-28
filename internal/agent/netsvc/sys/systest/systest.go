@@ -648,10 +648,12 @@ func (n *Netlink) Routes() ([]sys.Route, error) {
 func (n *Netlink) RouteReplace(r sys.Route) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if err := n.record(fmt.Sprintf("route replace %s via %s dev %s", r.Dst, r.Gateway, r.Link)); err != nil {
+	if err := n.record(fmt.Sprintf("route replace %s via %s dev %s metric %d", r.Dst, r.Gateway, r.Link, r.Metric)); err != nil {
 		return err
 	}
-	n.routes = slices.DeleteFunc(n.routes, func(x sys.Route) bool { return x.Dst == r.Dst && x.Link == r.Link })
+	// Kernel semantics: NLM_F_REPLACE matches (table, dst, tos, priority)
+	// and ignores the output interface.
+	n.routes = slices.DeleteFunc(n.routes, func(x sys.Route) bool { return x.Dst == r.Dst && x.Metric == r.Metric })
 	n.routes = append(n.routes, r)
 	return nil
 }
@@ -662,7 +664,10 @@ func (n *Netlink) RouteDel(r sys.Route) error {
 	if err := n.record(fmt.Sprintf("route del %s dev %s", r.Dst, r.Link)); err != nil {
 		return err
 	}
-	n.routes = slices.DeleteFunc(n.routes, func(x sys.Route) bool { return x.Dst == r.Dst && x.Link == r.Link })
+	// Kernel semantics: unset (zero) link/metric match any.
+	n.routes = slices.DeleteFunc(n.routes, func(x sys.Route) bool {
+		return x.Dst == r.Dst && (r.Link == "" || x.Link == r.Link) && (r.Metric == 0 || x.Metric == r.Metric)
+	})
 	return nil
 }
 

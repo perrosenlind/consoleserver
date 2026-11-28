@@ -207,19 +207,15 @@ type StartReport struct {
 	Reconcile  persist.Result `json:"reconcile"`
 }
 
-// Start runs the crash-safety and restore sequence: compute management
-// interfaces, revert any management transaction left pending by a crash,
+// Start runs the crash-safety and restore sequence: revert any management
+// transaction left pending by a crash, compute management interfaces,
 // restore persistent services / drop temporary ones, then settle NAT
 // (remove stale tables, restore ip_forward). Errors of individual services
 // are reported in the result, not returned.
 func (s *Service) Start(ctx context.Context) (StartReport, error) {
 	var rep StartReport
-	mg, err := s.RefreshManagement()
-	if err != nil {
-		s.log.Warn("cannot resolve management interfaces; using configured names only", "err", err)
-		mg = s.Mgmt.Interfaces()
-	}
-	rep.Management = mg
+	// Revert first: the management set must be computed from the restored
+	// (known-good) state, not from an unconfirmed change left by a crash.
 	tx, err := s.Iface.RecoverPending(ctx)
 	if err != nil {
 		s.log.Error("reverting pending management transaction failed", "err", err)
@@ -227,6 +223,12 @@ func (s *Service) Start(ctx context.Context) (StartReport, error) {
 	if tx != nil {
 		rep.Reverted = tx.ID
 	}
+	mg, err := s.RefreshManagement()
+	if err != nil {
+		s.log.Warn("cannot resolve management interfaces; using configured names only", "err", err)
+		mg = s.Mgmt.Interfaces()
+	}
+	rep.Management = mg
 	rec := persist.Reconciler{Store: s.Store, Restorers: s.Restorers(), Order: RestoreOrder, Log: s.log}
 	res, err := rec.Reconcile(ctx)
 	rep.Reconcile = res

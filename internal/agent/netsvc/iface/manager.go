@@ -360,16 +360,40 @@ func (m *Manager) applyStatic(dev string, r StaticRequest) error {
 		}
 	}
 	if r.Gateway.IsValid() {
-		if err := m.nl.RouteReplace(sys.Route{Link: dev, Dst: defaultV4, Gateway: r.Gateway}); err != nil {
+		if err := m.nl.RouteReplace(m.defaultRoute(dev, defaultV4, r.Gateway)); err != nil {
 			return err
 		}
 	}
 	if r.Gateway6.IsValid() {
-		if err := m.nl.RouteReplace(sys.Route{Link: dev, Dst: defaultV6, Gateway: r.Gateway6}); err != nil {
+		if err := m.nl.RouteReplace(m.defaultRoute(dev, defaultV6, r.Gateway6)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// NonManagementMetricBase is added to the interface index to form the
+// metric of default routes csd installs on non-management interfaces.
+const NonManagementMetricBase = 1000
+
+// defaultRoute builds the default route csd installs on dev. The kernel's
+// route replace keys on (table, dst, tos, priority) and ignores the output
+// interface, so a metric-0 default on a service interface would silently
+// replace the management default route and cut the operator off. Default
+// routes on non-management interfaces therefore get a distinct, low-priority
+// metric (NonManagementMetricBase + ifindex); only management interfaces
+// (changes to which go through the guard) use metric 0.
+func (m *Manager) defaultRoute(dev string, dst netip.Prefix, gw netip.Addr) sys.Route {
+	r := sys.Route{Link: dev, Dst: dst, Gateway: gw}
+	if m.mgmt.IsManagement(dev) {
+		return r
+	}
+	idx := 0
+	if l, err := m.nl.LinkByName(dev); err == nil {
+		idx = l.Index
+	}
+	r.Metric = NonManagementMetricBase + idx
+	return r
 }
 
 // IfaceSpec is the persisted configuration of an interface.
