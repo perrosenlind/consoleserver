@@ -318,6 +318,12 @@ func (h *Handler) relayScrubbedError(w http.ResponseWriter, resp *http.Response,
 		}
 	}
 	addStoredRefs(ce, sc)
+	if h.log != nil && resp.Request != nil {
+		// Failed network/Wi-Fi writes used to leave no trace in the logs; the
+		// message is already scrubbed of plaintext secrets at this point.
+		h.log.Warn("agent rejected network request", "method", resp.Request.Method,
+			"path", resp.Request.URL.Path, "status", resp.StatusCode, "code", ce.Code, "error", ce.Message)
+	}
 	if v := resp.Header.Get("Retry-After"); v != "" {
 		w.Header().Set("Retry-After", v)
 	}

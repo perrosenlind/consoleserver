@@ -60,6 +60,9 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SETUID 
 ProtectSystem=strict
 ReadWritePaths=/var/lib/csd /etc/csd /var/lib/csd-shell
 ReadWritePaths=-/etc/chrony/conf.d -/etc/chrony/sources.d
+# Wi-Fi client profiles: csd writes its own NetworkManager keyfiles
+# (csd-<uuid>.nmconnection) here and loads them with `nmcli connection load`.
+ReadWritePaths=-/etc/NetworkManager/system-connections
 ProtectHome=read-only
 PrivateTmp=yes
 ProtectKernelLogs=yes
