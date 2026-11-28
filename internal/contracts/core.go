@@ -22,6 +22,7 @@ const (
 	SourceTCP      Source = "TCP"
 	SourceTrigger  Source = "TRIGGER"
 	SourceSystem   Source = "SYSTEM"
+	SourcePlugin   Source = "PLUGIN" // WASM plugin host calls (§73–75)
 )
 
 // Principal is the caller identity attached to every request. In v1 there is

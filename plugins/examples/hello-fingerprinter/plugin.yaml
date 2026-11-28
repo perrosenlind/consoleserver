@@ -1,0 +1,13 @@
+id: com.example.hello-fingerprinter
+name: Hello fingerprinter
+version: 0.1.0
+api_version: 1
+author: consoleserver examples
+description: Recognises the fictional "Hello OS" console banner.
+entry: plugin.wasm
+extension_points: [fingerprinter]
+capabilities: {}
+limits:
+  memory_pages: 512      # 32 MiB
+  call_timeout: 2s
+  max_instances: 1

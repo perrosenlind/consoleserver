@@ -1,0 +1,2 @@
+# Built plugin binaries are never committed.
+*.wasm
