@@ -195,7 +195,7 @@ func (t *Target) Validate() error {
 			return fmt.Errorf("template too long")
 		}
 		if w.Template != "" {
-			if _, err := RenderJSON(w.Template, sampleEvent()); err != nil {
+			if err := ValidateJSONTemplate(w.Template); err != nil {
 				return err
 			}
 		}

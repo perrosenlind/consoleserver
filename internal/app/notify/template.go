@@ -66,9 +66,46 @@ func jsonEscape(s string) string {
 
 // render substitutes placeholders. When jsonMode is set, string values are
 // JSON-escaped and raw values inserted verbatim.
+//
+// In JSON mode the literal template text is scanned to know whether a
+// placeholder sits inside a JSON string: outside a string, an empty
+// (missing) value renders as null so the body stays valid JSON.
 func render(tpl string, ev contracts.Event, jsonMode bool) (string, error) {
+	return renderWith(tpl, jsonMode, func(key string, inString bool) (string, error) {
+		v, raw, ok := lookup(ev, key)
+		if !ok {
+			return "", fmt.Errorf("unknown placeholder ${%s}", key)
+		}
+		if jsonMode && !raw {
+			if !inString && v == "" {
+				return "null", nil
+			}
+			v = jsonEscape(v)
+		}
+		return v, nil
+	})
+}
+
+// renderWith walks tpl, calling sub for each placeholder.
+func renderWith(tpl string, jsonMode bool, sub func(key string, inString bool) (string, error)) (string, error) {
 	var b strings.Builder
 	s := tpl
+	inString := false
+	scan := func(lit string) {
+		if !jsonMode {
+			return
+		}
+		for k := 0; k < len(lit); k++ {
+			switch lit[k] {
+			case '\\':
+				if inString {
+					k++
+				}
+			case '"':
+				inString = !inString
+			}
+		}
+	}
 	for {
 		i := strings.Index(s, "${")
 		if i < 0 {
@@ -80,18 +117,36 @@ func render(tpl string, ev contracts.Event, jsonMode bool) (string, error) {
 			return "", fmt.Errorf("unterminated placeholder")
 		}
 		b.WriteString(s[:i])
-		key := s[i+2 : i+j]
-		v, raw, ok := lookup(ev, key)
-		if !ok {
-			return "", fmt.Errorf("unknown placeholder ${%s}", key)
-		}
-		if jsonMode && !raw {
-			v = jsonEscape(v)
+		scan(s[:i])
+		v, err := sub(s[i+2:i+j], inString)
+		if err != nil {
+			return "", err
 		}
 		b.WriteString(v)
 		s = s[i+j+1:]
 	}
 	return b.String(), nil
+}
+
+// ValidateJSONTemplate checks placeholder names and that the template is
+// valid JSON for any event (placeholders replaced by type-neutral values).
+func ValidateJSONTemplate(tpl string) error {
+	out, err := renderWith(tpl, true, func(key string, inString bool) (string, error) {
+		if _, _, ok := lookup(sampleEvent(), key); !ok {
+			return "", fmt.Errorf("unknown placeholder ${%s}", key)
+		}
+		if inString {
+			return "x", nil
+		}
+		return "0", nil
+	})
+	if err != nil {
+		return fmt.Errorf("template: %v", err)
+	}
+	if !json.Valid([]byte(out)) {
+		return fmt.Errorf("template does not render valid JSON")
+	}
+	return nil
 }
 
 // RenderJSON renders a JSON body template and checks the result is valid JSON.

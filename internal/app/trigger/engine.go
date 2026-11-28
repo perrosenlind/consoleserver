@@ -616,8 +616,17 @@ func (e *Engine) syslogLoop(ctx context.Context) {
 		ch, err := e.cfg.Syslog.Messages(ctx)
 		if err == nil {
 			backoff = time.Second
-			for msg := range ch {
-				e.EvalSyslog(ctx, msg)
+		recv:
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case msg, ok := <-ch:
+					if !ok {
+						break recv
+					}
+					e.EvalSyslog(ctx, msg)
+				}
 			}
 		} else {
 			e.log.Warn("syslog source unavailable", "err", err)
