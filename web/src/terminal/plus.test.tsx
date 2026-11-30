@@ -66,7 +66,9 @@ describe('controller hooks for terminal-plus', () => {
     expect(term.written.map(dec).at(-1)).toBe('|');
     stream().h.onData!({ dir: 'rx', seq: 2, ts: 1e15, data: textToBytes('raw') });
     expect(dec(term.written.at(-1)!)).toBe('raw');
-    c.setRxWriter(() => ({ write: () => {}, flush: () => {}, dispose: disposed }));
+    let target: { readonly cols: number } | null = null;
+    c.setRxWriter((t) => ((target = t), { write: () => {}, flush: () => {}, dispose: disposed }));
+    expect(target!.cols).toBe(term.cols); // the highlighter needs the live width for in-place redraws
     c.dispose();
     expect(disposed).toHaveBeenCalledTimes(2);
   });
