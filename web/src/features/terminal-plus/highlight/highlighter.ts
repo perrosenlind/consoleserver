@@ -12,7 +12,13 @@
 //     a short timer), so a match split over a chunk boundary is still found;
 //   - wraps each match in SGR using the 16-colour palette (so it follows the
 //     xterm theme / Light-Dark) and restores the device's own SGR state after;
-//   - never recolours text the device already coloured (fg, bg or inverse set).
+//   - never recolours text the device already coloured (fg, bg or inverse set);
+//   - when a held-back tail had to be written early (slow links: a USB serial
+//     adapter delivers a 9600-baud line in ~16 ms packets, typed echo arrives one
+//     key at a time) and later text changes how the start of the line should be
+//     coloured, redraws the current line in place (CR + the whole line, restyled),
+//     but only when that is provably safe: the line started at column 0, is plain
+//     printable ASCII shorter than the terminal width and saw no cursor motion.
 
 import type { HighlightRule } from '../api';
 import { GENERIC_RULES } from './generic-rules';
@@ -207,21 +213,36 @@ const MAX_CTX = 512;
 const MAX_PENDING = 2048;
 const MAX_ESC = 4096;
 const MAX_SPANS = 2000;
+/** Upper bound on tokens remembered for the in-place redraw of the current line. */
+const MAX_LINE_TOKS = 256;
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 const CTRL = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/g;
 
 export interface HighlighterOptions {
   styles?: Readonly<Record<string, HighlightStyle>>;
   enabled?: boolean;
-  /** Idle time before a held-back line tail is written (attach()); each write re-arms it. Default 12 ms. */
+  /**
+   * Idle time before a held-back line tail is written (attach()); each write re-arms it.
+   * Default 20 ms: just above the 16 ms latency timer of FTDI adapters, so the packets of
+   * one line at low baud rates usually arrive inside one hold.
+   */
   flushMs?: number;
-  /** Upper bound on how long a tail may be held while writes keep arriving. Default 60 ms. */
+  /** Upper bound on how long a tail may be held while writes keep arriving. Default 150 ms (a 132-column line at 9600 baud). */
   maxHoldMs?: number;
+  /**
+   * Terminal width, for the in-place redraw of a line whose start was written before
+   * later text changed its colouring. Without it (and without a `cols` on the attach()
+   * target) lines are never redrawn.
+   */
+  cols?: () => number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (h: unknown) => void;
 }
 
 export interface WriteTarget {
   write(data: string | Uint8Array, cb?: () => void): void;
+  /** Terminal width in cells; enables in-place line redraw (see HighlighterOptions.cols). */
+  readonly cols?: number;
 }
 
 export interface HighlightWriter {
@@ -261,6 +282,15 @@ class HighlighterImpl implements Highlighter {
   private ctx = '';
   private st = plainSgr();
   private out = '';
+  private cols: (() => number) | undefined;
+  // In-place redraw state for the current line: the tokens written since the line
+  // started at column 0 and the exact output they produced. lineOk is false whenever
+  // redrawing could not reproduce the screen (unknown column, cursor motion, wide or
+  // control characters, device colours at line start, too long).
+  private lineOk = false;
+  private lineToks: Tok[] = [];
+  private lineOut = '';
+  private lineText = '';
 
   constructor(
     rules: readonly HighlightRule[],
@@ -268,6 +298,7 @@ class HighlighterImpl implements Highlighter {
   ) {
     this.styles = opts.styles ?? DEFAULT_STYLES;
     this.on = opts.enabled ?? true;
+    this.cols = opts.cols;
     this.setRules(rules);
   }
 
@@ -304,6 +335,7 @@ class HighlighterImpl implements Highlighter {
     this.ctx = '';
     this.st = plainSgr();
     this.out = '';
+    this.dropLine(false);
   }
 
   process(data: string | Uint8Array): string {
@@ -337,8 +369,9 @@ class HighlighterImpl implements Highlighter {
   attach(term: WriteTarget): HighlightWriter {
     const setT = this.opts.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
     const clrT = this.opts.clearTimeout ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
-    const delay = this.opts.flushMs ?? 12;
-    const cap = this.opts.maxHoldMs ?? 60;
+    const delay = this.opts.flushMs ?? 20;
+    const cap = this.opts.maxHoldMs ?? 150;
+    if (!this.cols && typeof term.cols === 'number') this.cols = () => term.cols ?? 0;
     let heldSince = 0;
     let timer: unknown = null;
     let disposed = false;
@@ -445,6 +478,9 @@ class HighlighterImpl implements Highlighter {
       this.emitPending();
       this.out += ch;
       this.ctx = '';
+      // CR puts the cursor at column 0; LF/VT/FF keep the column, which is still 0
+      // only if nothing was written since the last CR (CR LF).
+      this.dropLine(code === 0x0d || (this.lineOk && this.lineText === ''));
       return;
     }
     if (code === 0x08 || code === 0x7f) {
@@ -478,6 +514,7 @@ class HighlighterImpl implements Highlighter {
       this.out += seq;
       this.st = plainSgr();
       this.ctx = '';
+      this.dropLine(true);
       return;
     }
     this.pushRaw(seq);
@@ -487,6 +524,7 @@ class HighlighterImpl implements Highlighter {
     this.emitPending(true);
     this.out += s;
     this.ctx = SENTINEL;
+    this.dropLine(false);
   }
 
   private pushText(s: string): void {
@@ -498,24 +536,80 @@ class HighlighterImpl implements Highlighter {
 
   private pushRaw(s: string): void {
     this.pend.push({ t: 'raw', s });
+    this.lineOk = false; // BEL, charset or cursor save/restore: a redraw may not reproduce it
+  }
+
+  /** Start a new line record; `col0` says whether the cursor is known to be at column 0. */
+  private dropLine(col0: boolean): void {
+    this.lineOk = col0 && this.st.fg === null && !this.st.bg && !this.st.inverse && !this.st.bold && !this.st.dim && !this.st.underline;
+    this.lineToks = [];
+    this.lineOut = '';
+    this.lineText = '';
   }
 
   /** `partial`: the line is not terminated, so group tokens touching its end may still grow. */
   private emitPending(partial = false): void {
     const toks = this.pend;
-    if (!toks.length) return;
+    if (!toks.length) {
+      // Line ends right after a timer flush: tokens left plain at the tail are complete now.
+      if (!partial && this.lineOk && this.lineText) this.redrawLine([], '', false);
+      return;
+    }
     this.pend = [];
     this.pendLen = 0;
     let plain = '';
     for (const t of toks) if (t.t === 'text') plain += t.s;
-    const spans = plain && this.rules.length ? this.match(plain, partial) : [];
+    if (this.lineOk && this.redrawLine(toks, plain, partial)) return;
+    this.lineOk = false;
+    const spans = plain && this.rules.length ? this.match(this.ctx, plain, partial) : [];
+    this.out += this.render(toks, spans, this.st);
+    const ctx = this.ctx + plain;
+    this.ctx = ctx.length > MAX_CTX ? SENTINEL + ctx.slice(-MAX_CTX) : ctx;
+  }
+
+  /**
+   * Render the whole current line (earlier tokens + `toks`) from its start. If the
+   * part already written is unchanged only the continuation is written; otherwise
+   * the line is rewritten in place after a CR. Returns false (nothing written) when
+   * the line can no longer be redrawn safely.
+   */
+  private redrawLine(toks: Tok[], plain: string, partial: boolean): boolean {
+    const text = this.lineText + plain;
+    const cols = this.cols?.() ?? 0;
+    if (!PRINTABLE_ASCII.test(plain) || text.length >= cols || text.length > MAX_CTX || this.lineToks.length + toks.length > MAX_LINE_TOKS) return false;
+    const all = this.lineToks.slice();
+    for (const t of toks) {
+      const last = all[all.length - 1];
+      if (t.t === 'text' && last?.t === 'text') all[all.length - 1] = { t: 'text', s: last.s + t.s };
+      else all.push(t);
+    }
+    const st = plainSgr(); // dropLine() only allows a redraw for lines that start in the default state
+    const spans = text && this.rules.length ? this.match('', text, partial) : [];
+    const r = this.render(all, spans, st);
+    if (r.startsWith(this.lineOut)) {
+      this.out += r.slice(this.lineOut.length);
+    } else {
+      const s = this.st;
+      const dirty = s.fg !== null || s.bg || s.inverse || s.bold || s.dim || s.underline;
+      this.out += (dirty ? '\x1b[0m' : '') + '\r' + r;
+    }
+    this.st = st;
+    this.lineToks = all;
+    this.lineOut = r;
+    this.lineText = text;
+    this.ctx = text;
+    return true;
+  }
+
+  /** Render tokens with the given spans (offsets into their concatenated text), tracking device SGR in `st`. */
+  private render(toks: Tok[], spans: Span[], st: SgrState): string {
     let out = '';
     let pos = 0;
     let si = 0;
     for (const t of toks) {
       if (t.t !== 'text') {
         out += t.s;
-        if (t.t === 'sgr') applySgr(this.st, t.p);
+        if (t.t === 'sgr') applySgr(st, t.p);
         continue;
       }
       const s = t.s;
@@ -526,7 +620,7 @@ class HighlighterImpl implements Highlighter {
         const sp = spans[si];
         if (sp && sp.s <= abs) {
           const end = Math.min(sp.e - pos, s.length);
-          out += this.styled(s.slice(local, end), sp.style);
+          out += styled(s.slice(local, end), sp.style, st);
           local = end;
         } else {
           const next = sp ? Math.min(sp.s - pos, s.length) : s.length;
@@ -536,15 +630,13 @@ class HighlighterImpl implements Highlighter {
       }
       pos += s.length;
     }
-    this.out += out;
-    const ctx = this.ctx + plain;
-    this.ctx = ctx.length > MAX_CTX ? SENTINEL + ctx.slice(-MAX_CTX) : ctx;
+    return out;
   }
 
-  private match(plain: string, partial: boolean): { s: number; e: number; r: number; style: HighlightStyle }[] {
-    const hay = this.ctx + plain;
-    const off = this.ctx.length;
-    const spans: { s: number; e: number; r: number; style: HighlightStyle }[] = [];
+  private match(ctx: string, plain: string, partial: boolean): Span[] {
+    const hay = ctx + plain;
+    const off = ctx.length;
+    const spans: Span[] = [];
     for (let r = 0; r < this.rules.length; r++) {
       const { re, style, group } = this.rules[r]!;
       // Whole-match rules only look at the new text; group rules re-scan the line
@@ -585,8 +677,8 @@ class HighlighterImpl implements Highlighter {
       }
     }
     // Unterminated tail (timer flush, echo of typing): a group token that ends exactly at the
-    // end of the text may be continued by the next chunk; colouring half a token looks wrong
-    // and the rest can no longer be coloured, so leave it plain. Prompts are exempt (they end
+    // end of the text may be continued by the next chunk; colouring half a token looks wrong,
+    // so leave it plain (a redrawable line gets it coloured once it is complete). Prompts are exempt (they end
     // the line by definition and must show immediately).
     if (!partial) return keep;
     return keep.filter((sp) => {
@@ -594,27 +686,34 @@ class HighlighterImpl implements Highlighter {
       return !(rule.group && rule.cls !== 'prompt' && sp.e === plain.length);
     });
   }
+}
 
-  private styled(text: string, style: HighlightStyle): string {
-    const st = this.st;
-    if (st.fg !== null || st.bg || st.inverse) return text; // the device coloured this itself
-    const open: string[] = [];
-    const close: string[] = [];
-    if (style.fg !== undefined) {
-      open.push(fgCode(style.fg));
-      close.push('39');
-    }
-    if (style.bold && !st.bold) {
-      open.push('1');
-      close.push(st.dim ? '22;2' : '22');
-    }
-    if (style.underline && !st.underline) {
-      open.push('4');
-      close.push('24');
-    }
-    if (!open.length) return text;
-    return `\x1b[${open.join(';')}m${text}\x1b[${close.join(';')}m`;
+interface Span {
+  s: number;
+  e: number;
+  r: number;
+  style: HighlightStyle;
+}
+
+/** Wrap `text` in the style's SGR and restore the device state `st` after it. */
+function styled(text: string, style: HighlightStyle, st: SgrState): string {
+  if (st.fg !== null || st.bg || st.inverse) return text; // the device coloured this itself
+  const open: string[] = [];
+  const close: string[] = [];
+  if (style.fg !== undefined) {
+    open.push(fgCode(style.fg));
+    close.push('39');
   }
+  if (style.bold && !st.bold) {
+    open.push('1');
+    close.push(st.dim ? '22;2' : '22');
+  }
+  if (style.underline && !st.underline) {
+    open.push('4');
+    close.push('24');
+  }
+  if (!open.length) return text;
+  return `\x1b[${open.join(';')}m${text}\x1b[${close.join(';')}m`;
 }
 
 /** Create a streaming RX highlighter for the given vendor rules. */

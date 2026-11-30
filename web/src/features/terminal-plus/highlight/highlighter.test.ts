@@ -266,3 +266,129 @@ describe('performance', () => {
     expect(bytesPerSec).toBeGreaterThan(11520 * 50);
   });
 });
+
+describe('split frames on slow links (in-place line redraw)', () => {
+  /** What each line finally shows: a redraw rewrites the whole line after a CR. */
+  function screenLines(out: string): string[] {
+    return out.split('\r\n').map((l) => {
+      const i = l.lastIndexOf('\r');
+      return i < 0 ? l : l.slice(i + 1);
+    });
+  }
+  function fakeTerm(cols?: number) {
+    const writes: string[] = [];
+    return { writes, cols, write: (d: string | Uint8Array, cb?: () => void) => (writes.push(typeof d === 'string' ? d : new TextDecoder().decode(d)), cb?.()) };
+  }
+  /** Feed chunks through attach() with `gapMs` between them (fake timers), return everything written. */
+  function stream(chunks: string[], gapMs: number, opts: { cols?: number; flushMs?: number } = {}): string {
+    vi.useFakeTimers();
+    try {
+      const h = createHighlighter(GENERIC_RULES, opts.flushMs ? { flushMs: opts.flushMs } : {});
+      const t = fakeTerm(opts.cols);
+      const w = h.attach(t);
+      for (const c of chunks) {
+        w.write(c);
+        vi.advanceTimersByTime(gapMs);
+      }
+      w.flush();
+      return t.writes.join('');
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+  const chunk = (s: string, n: number) => Array.from({ length: Math.ceil(s.length / n) }, (_, i) => s.slice(i * n, i * n + n));
+  const ROUTE = '\r\nC       192.0.2.0/24 is directly connected, port1, 23:42:48\r\n';
+  const whole = (s: string) => run([s], GENERIC_RULES);
+
+  it('coalesces 16 ms FTDI packets of one line inside the default hold (no redraw needed)', () => {
+    const out = stream(chunk(ROUTE, 15), 16);
+    expect(out).toBe(whole(ROUTE));
+  });
+
+  it('without a known width, a tail written early stays as written (old behaviour, no CR redraw)', () => {
+    const out = stream(chunk(ROUTE, 15), 40);
+    expect(out).not.toBe(whole(ROUTE));
+    expect(out.split('\r\n')[1]).not.toContain('\r');
+  });
+
+  it('redraws the line so packets slower than the hold end up coloured like the whole line', () => {
+    const out = stream(chunk(ROUTE, 15), 40, { cols: 120 });
+    expect(screenLines(out)).toEqual(screenLines(whole(ROUTE)));
+    expect(stripAnsi(screenLines(out)[1]!)).toBe(ROUTE.slice(2, -2));
+  });
+
+  it('colours a split prompt and a command typed one key at a time', () => {
+    const typed = 'delete 198.51.100.1';
+    const out = stream(['\r\nFW-A (nei', 'ghbor) # ', ...typed.split(''), '\r\n'], 150, { cols: 80 });
+    const want = whole(`\r\nFW-A (neighbor) # ${typed}\r\n`);
+    expect(screenLines(out)).toEqual(screenLines(want));
+    expect(screenLines(out)[1]).toContain('\x1b[35m198.51.100.1\x1b[39m');
+    expect(screenLines(out)[1]).toMatch(/^\x1b\[32;1mFW-A \(neighbor\) #/);
+  });
+
+  it('colours every prompt of a held-down Enter with FortiOS CR CR LF line ends', () => {
+    const data = '\r\r\nFW-A # '.repeat(20);
+    for (const n of [1, 3, 5, 7, 10, 15])
+      for (const gap of [5, 16, 25, 40]) {
+        const out = stream(chunk(data, n), gap, { cols: 80 });
+        const lines = out.split(/\r?\r\n/).slice(1).map((l) => l.slice(l.lastIndexOf('\r') + 1));
+        expect(lines, `chunk ${n} gap ${gap}`).toEqual(Array(20).fill('\x1b[32;1mFW-A #\x1b[39;22m '));
+      }
+  });
+
+  it('writes only the continuation when the written part keeps its colours', () => {
+    const out = stream(['\r\nhello ', 'world\r\n'], 40, { cols: 80 });
+    expect(out).toBe('\r\nhello world\r\n');
+  });
+
+  it('resets device attributes before a redraw when they are still active', () => {
+    const out = stream(['\r10.0.0.1\x1b[4m', ' x\x1b[0m\r\n'], 40, { cols: 80 });
+    expect(out).toContain('\x1b[0m\r\x1b[35m10.0.0.1\x1b[39m\x1b[4m x\x1b[0m');
+  });
+
+  it.each([
+    ['the line started after a bare LF (column unknown)', ['x\n10.0.0', '.1 y\r\n']],
+    ['the line holds a non-ASCII character', ['\r\nä 10.0.0', '.1 y\r\n']],
+    ['the line is as wide as the terminal', ['\r\n' + 'a'.repeat(70) + ' 10.0.0', '.1 y\r\n']],
+    ['the cursor moved inside the line', ['\r\nab\x1b[2D10.0.0', '.1 y\r\n']],
+    ['a backspace was echoed', ['\r\nab\b10.0.0', '.1 y\r\n']],
+    ['a BEL or other raw control was written', ['\r\nab\x0710.0.0', '.1 y\r\n']],
+    ['the device set colours before the line started', ['\x1b[31m\r\n\x1b[0m10.0.0', '.1 y\r\n']],
+  ])('never redraws when %s', (_why, chunks) => {
+    const out = stream(chunks, 40, { cols: 80 });
+    for (const line of out.split('\r\n').slice(1)) expect(line).not.toContain('\r');
+  });
+
+  it('treats RIS and CR LF as column 0', () => {
+    for (const pre of ['\x1bc', '\r\n']) {
+      const out = stream([pre + '10.0.0', '.1 y\r\n'], 40, { cols: 80 });
+      expect(out).toContain('\r\x1b[35m10.0.0.1\x1b[39m y');
+    }
+  });
+
+  it('stops redrawing once a line holds too many device attribute changes', () => {
+    const sgr = '\x1b[1m\x1b[22m'.repeat(130);
+    const out = stream(['\r\n' + sgr + '10.0.0', '.1 y\r\n'], 40, { cols: 80 });
+    expect(out.split('\r\n')[1]).not.toContain('\r');
+  });
+
+  it('takes the width from the cols option when the target has none', () => {
+    const h = createHighlighter(GENERIC_RULES, { cols: () => 80 });
+    let out = h.process('\r\n10.0.0') + h.flush();
+    out += h.process('.1 y\r\n');
+    expect(out).toContain('\r\x1b[35m10.0.0.1\x1b[39m y');
+  });
+
+  it('drops the line record on reset() and after toggling highlighting', () => {
+    const h = createHighlighter(GENERIC_RULES, { cols: () => 80 });
+    h.process('\r\n10.0.0');
+    h.flush();
+    h.setEnabled(false);
+    h.setEnabled(true);
+    expect(h.process('.1 y\r\n')).not.toContain('\r\x1b');
+    h.process('\r\n10.0.0');
+    h.flush();
+    h.reset();
+    expect(h.process('.1 y\r\n')).not.toContain('\r\x1b');
+  });
+});

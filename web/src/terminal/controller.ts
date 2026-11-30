@@ -308,10 +308,11 @@ export class TermController {
    * factory gets the raw terminal as its write target; null restores direct
    * writes. The previous writer is flushed and disposed.
    */
-  setRxWriter(make: ((target: { write(data: string | Uint8Array, cb?: () => void): void }) => RxWriter) | null): void {
+  setRxWriter(make: ((target: { write(data: string | Uint8Array, cb?: () => void): void; readonly cols: number }) => RxWriter) | null): void {
     this.rxWriter?.flush();
     this.rxWriter?.dispose();
-    this.rxWriter = make && !this.disposed ? make({ write: (d, cb) => this.term.write(d, cb) }) : null;
+    const term = this.term;
+    this.rxWriter = make && !this.disposed ? make({ write: (d, cb) => term.write(d, cb), get cols() { return term.cols; } }) : null;
   }
 
   /** Observe user input (before routing). Returns an unsubscribe function. */
