@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -189,5 +190,36 @@ func TestChallengeMiddleware(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/status", nil))
 	if w.Code != 299 {
 		t.Fatal("other paths pass through", w.Code)
+	}
+}
+
+func TestACMEConfigCAPEMTrustsPrivateCA(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	defer srv.Close()
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	cfg, err := ACMEConfig(settingsapi.ACME{Enabled: true, DirectoryURL: srv.URL + "/dir", Domains: []string{"csd.example.net"}, CAPEM: caPEM},
+		ACMEDeps{StateDir: "/s"})
+	if err != nil || cfg.HTTPClient == nil {
+		t.Fatalf("%v %v", cfg.HTTPClient, err)
+	}
+	resp, err := cfg.HTTPClient.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("private CA not trusted: %v", err)
+	}
+	resp.Body.Close()
+	// without ca_pem the default client does not trust it
+	if _, err := http.DefaultClient.Get(srv.URL); err == nil {
+		t.Fatal("expected the test CA to be untrusted by default")
+	}
+	// an explicit HTTPClient wins
+	own := &http.Client{}
+	cfg, err = ACMEConfig(settingsapi.ACME{Enabled: true, DirectoryURL: srv.URL + "/dir", Domains: []string{"csd.example.net"}, CAPEM: caPEM},
+		ACMEDeps{StateDir: "/s", HTTPClient: own})
+	if err != nil || cfg.HTTPClient != own {
+		t.Fatal("explicit client replaced")
+	}
+	if _, err := ACMEConfig(settingsapi.ACME{Enabled: true, DirectoryURL: srv.URL + "/dir", Domains: []string{"csd.example.net"}, CAPEM: "junk"},
+		ACMEDeps{StateDir: "/s"}); err == nil {
+		t.Fatal("junk ca_pem accepted")
 	}
 }

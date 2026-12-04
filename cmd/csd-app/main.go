@@ -319,7 +319,9 @@ func setupACME(ctx context.Context, c *config.Config, d *db.DB, ls []server.List
 	}
 	deps := updatewire.ACMEDeps{StateDir: c.StateDir, Settings: d.Settings(), Logger: log}
 	if len(acmeLs) > 0 && !plain80 {
-		if host, _, err := net.SplitHostPort(ls[acmeLs[0]].Address); err == nil && !server.IsWildcard(host) {
+		// A wildcard listener only opens a wildcard :80 challenge listener
+		// when the operator allowed any-address binds on it.
+		if host, _, err := net.SplitHostPort(ls[acmeLs[0]].Address); err == nil && (!server.IsWildcard(host) || ls[acmeLs[0]].AllowAny) {
 			deps.HTTPAddr = net.JoinHostPort(host, "80")
 		}
 	}
