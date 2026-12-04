@@ -87,7 +87,7 @@ Per session, per UTC day: `logs/<adapter-id>/<YYYY-MM-DD>/<session-id>.csl`, a l
 ## 8. ADR-006: API design and future auth
 
 - REST under `/api/v1`, JSON, resources plural nouns, error envelope `{error:{code,message,details}}`, cursor pagination, idempotency keys on mutating POSTs.
-- Every request passes through a `Principal` middleware. In v1 it resolves to `anonymous` plus the source (`WEB`, `REST`, `MCP`). Authorization checks already call `authz.Allow(principal, action, resource)`, which always allows in v1. **Auth can be added by changing the resolver only.**
+- Every request passes through a `Principal` middleware. Originally it resolved to `anonymous` plus the source (`WEB`, `REST`, `MCP`), and `authz.Allow(principal, action, resource)` always allowed. **Extended by [ADR-028](decisions/ADR-028-authentication-and-roles.md):** the resolver authenticates a session cookie or bearer token; a central route-policy table enforces roles (fail closed); `Allow` applies the same role rules.
 - WebSocket `/api/v1/sessions/{id}/stream` for terminals. MCP at `/mcp` (Streamable HTTP transport).
 - Listeners are configured as `[{service, address, tls}]`. The default is a single management interface (chosen at install), never `0.0.0.0` unless configured.
 

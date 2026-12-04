@@ -5,17 +5,22 @@ Requirements: §2 (internal security), §21, §33, §34, §43–§45, §71, §72
 Decisions relied on: ADR-001…006 ([`01-architecture.md`](01-architecture.md)); proposed ADR-008, 009,
 010, 011, 012, 016, 017, 018, 019 ([`decisions/`](decisions/)).
 
-## 1. Security stance for v1 (§33, §90)
+## 1. Security stance (§33, §90, ADR-028)
 
-**v1 has no user authentication** on the Web UI, REST or MCP. This is a product decision (§33), not an
-oversight, and the implementation MUST NOT silently add a login (§90). Consequences:
+*Amended 2026-12-04.* The original v1 had no user authentication. The Web UI, REST and MCP now require it
+([ADR-028](decisions/ADR-028-authentication-and-roles.md)):
 
-- **Anyone who can reach a public listener has full operator power.** That includes TX to every console,
-  local shell as `csd-shell`, running scripts, changing network config, and deleting files. Network
-  reachability *is* the authorization boundary.
-- The controls are therefore:
-  - explicit listener binding (default: one management address chosen at install, never `0.0.0.0`
-    unless configured; ADR-006);
+- **Identity.** Local users with argon2id passwords and/or passkeys (WebAuthn). Web sessions use an
+  HttpOnly, Secure, SameSite=Strict cookie. REST/MCP use per-user bearer API tokens. Remote providers
+  (LDAP/RADIUS/SAML/OIDC) plug into the same `users` table later.
+- **Authorization.** Roles `viewer < operator < admin`, enforced centrally per route (fail closed:
+  unclassified routes need admin), in the stream WebSocket (viewers are read-only) and per MCP tool.
+- **Brute force.** Per-user exponential lockout plus a per-IP token bucket (bounded maps); all failures
+  are audited.
+- **CSRF.** ADR-026 still applies to cookie-authenticated requests (Origin/Host checks plus the
+  `X-CSD-Client` header). `/mcp` ignores cookies entirely.
+- The other controls remain:
+  - explicit listener binding (ADR-006);
   - HTTPS (§34);
   - mTLS between components (ADR-005);
   - least privilege across processes;
@@ -24,21 +29,22 @@ oversight, and the implementation MUST NOT silently add a login (§90). Conseque
   - risk policies and approvals (§43–§45);
   - plugin isolation (§75);
   - signed updates (§78);
-  - an audit trail with `Source` on every action.
-- Risk policies and approvals are **safety** controls against mistakes and automation (including MCP
-  agents). In v1 they are **not** security controls against a malicious management-network user, who can
-  also approve their own request. This is stated in the UI's approval queue and in the documentation.
+  - an audit trail with `Source` **and the authenticated username** on every action.
+- Risk approvals are still **safety** controls: an operator can approve their own request. Four-eyes
+  (approver ≠ requester) is future work now that identities exist.
+- **Passkeys need a hostname and a trusted certificate.** An IP address can't be a WebAuthn RP ID, and
+  Chromium disables WebAuthn when there are TLS errors. IP-only deployments use passwords.
+- **Recovery path.** Anyone with shell access as `csd`/root can run `csd-app user passwd|reset-passkeys`.
+  Host access is already full compromise (R11).
 
-### 1.1 How authentication is added later (no redesign)
+### 1.1 Remaining extension points
 
-| Mechanism already present in v1 | Future use |
+| Present | Future use |
 |---|---|
-| `Principal` middleware on every request (ADR-006) resolves `{name:"anonymous", source}` | Swap the resolver: session cookie (Web), bearer token / API key (REST), OAuth 2.1 bearer (MCP authorization spec). No handler changes. |
-| `authz.Allow(principal, action, resource)` is called on every operation, and always allows in v1 | Plug in a role/ACL policy: viewer, operator, admin; per-group device scopes (§14). |
-| `Principal.Name` is recorded in events, approvals (`DecidedBy`), locks (`Lease.Holder` is the client id; the principal is in the audit event) | Approvals become real four-eyes control: the requester cannot approve their own request. |
-| Listener config `[{service,address,tls}]` | Gains `auth: none\|required`, which allows a mixed deployment (open on the isolated mgmt VLAN, auth on others). |
-| MCP served under `/mcp` with standard HTTP | MCP authorization (Protected Resource Metadata + bearer) can be added at the gateway. |
-| WebSocket stream attach carries `client_id` | Bound to the authenticated session. |
+| `PasswordProvider` / `RedirectProvider` interfaces, `users.provider` + `external_id` | LDAP, RADIUS, SAML, OIDC with group→role mapping |
+| Listener config `[{service,address,tls}]` | Could gain `auth: none\|required` for an isolated lab VLAN (not planned) |
+| MCP bearer tokens | MCP OAuth 2.1 authorization (Protected Resource Metadata) |
+| `authz.Allow(principal, action, resource)` | Per-group device scopes (§14) |
 
 ## 2. Assets
 
@@ -115,7 +121,7 @@ flowchart LR
 | ID | Attacker | Capabilities assumed | Goals |
 |---|---|---|---|
 | T1 | **Lab-network attacker**: a compromised or hostile device on a service/lab network, or a rogue DHCP client on the staging network | Sends arbitrary packets to any address the Pi exposes on lab interfaces; controls syslog content; can act as TFTP/FTP client; can answer DHCP/DNS; can try ARP spoofing | Pivot to the mgmt network, reach the web UI, exhaust resources, plant files, exfiltrate configs |
-| T2 | **Mgmt-network user** (v1 no auth) | Full HTTP access to Web/REST/MCP on the management listener | By definition has operator power. The model concerns what they must **not** obtain beyond that: root on the host, cleartext secrets (§71), CA keys, silent tampering with the audit trail, bypassing update signatures |
+| T2 | **Mgmt-network user** | HTTP access to Web/REST/MCP on the management listener; power limited by their account role (ADR-028), none without credentials | An operator/admin account by definition has that power. The model concerns what they must **not** obtain beyond that: root on the host, cleartext secrets (§71), CA keys, silent tampering with the audit trail, bypassing update signatures |
 | T3 | **Malicious plugin** | Arbitrary WASM code within its granted capabilities; crafted outputs from extension points (fingerprints, highlight rules, parsed events, PCAP bytes) | Escape the sandbox, read secrets, exfiltrate console data over `http`, DoS the host, inject UI content |
 | T4 | **Compromised container / unprivileged process**: RCE in csd-app or csd-broker (for example via a parser bug) | Code execution as `csd`, with its mTLS client cert | Escalate to root via the agent API; read the vault; persist |
 | T5 | **Malicious update bundle**: tampered download, rogue USB stick, MITM of the online update mirror | Supplies arbitrary bytes as a bundle | Code execution as root at install |
@@ -133,9 +139,9 @@ signing key (key compromise is handled by key rotation, §8.3).
 | STRIDE | Threat | Mitigation | Residual |
 |---|---|---|---|
 | S | Anyone on the mgmt network acts as operator (by design, §33) | Bind only to the mgmt address; documentation recommends an isolated mgmt VLAN | Accepted for v1 (R1) |
-| S | Cross-site request from a malicious web page in the operator's browser (CSRF, DNS rebinding) | No cookies are used for authority in v1, but any **browser** request is still dangerous. Hence: reject requests whose `Origin` is not the configured listener origin; require the `X-CSD-Client` header (not sendable cross-origin without a CORS preflight, which is always refused); validate the `Host` header against the configured listener names/addresses (anti DNS rebinding); WebSocket upgrade checks `Origin` | Low |
+| S | Cross-site request from a malicious web page in the operator's browser (CSRF, DNS rebinding) | The web session cookie carries authority (SameSite=Strict, ADR-028). Additionally: reject requests whose `Origin` is not the configured listener origin; require the `X-CSD-Client` header (not sendable cross-origin without a CORS preflight, which is always refused); validate the `Host` header against the configured listener names/addresses (anti DNS rebinding); WebSocket upgrade checks `Origin` | Low |
 | T | Tampering with stored config through the API | Transactional config changes (§92), audit events with `Source`, backups | Accepted (any user can) |
-| R | Actions without accountability | Every mutating action emits `audit.*` with Principal, Source, client id, remote address | Name is `anonymous` in v1 (R1) |
+| R | Actions without accountability | Every mutating action emits `audit.*` with Principal, Source, client id, remote address | Principal carries the authenticated username (ADR-028); in-process automation is attributed via `created_by` |
 | I | Secrets read back through the API | Write-only vault semantics (§71): no endpoint returns plaintext; `secrets` responses contain metadata only; secret-typed workflow inputs are never echoed; redaction on logs/exports | Indirect disclosure: a user can configure an SSH profile to point at their own host and capture the password (R2) |
 | I | Eavesdropping | HTTPS only; HTTP listener only redirects | Self-signed cert TOFU (§34) |
 | D | Request floods, huge uploads, many WebSockets | Per-listener connection cap (256), per-remote rate limit (50 req/s burst 100), upload streaming with quota checks, max 64 WebSocket attachments per session, admission control (doc 15) | Mgmt users can still DoS by design |
@@ -152,7 +158,7 @@ signing key (key compromise is handled by key rotation, §8.3).
 | I | Lab→mgmt pivot via forwarding | IP forwarding and NAT only through explicit `nat_rules` (§51, never implicit); the default forward policy in `inet csd` is drop | Operator-configured NAT is intended reachability |
 | D | Syslog flood, TFTP flood, SoIP connection flood | Bounded queues and per-source token bucket (ADR-008); per-service max connections (SoIP: 8 clients per port, default); transfer server concurrency limits (doc 15) | Pi 3 CPU can still be saturated by a wire-rate flood on 100 Mbit/s eth0 (R5) |
 | E | Parser bugs (syslog, TFTP, FTP) → RCE as csd | Pure-Go memory-safe parsers; fuzz tests on syslog/telnet/RFC 2217 parsers; unprivileged process; T4 controls contain the result | — |
-| T/E | RFC 2217 client changes baud or lines without permission | RFC 2217 SET-* requires the config lock (§10, §35, ADR-003); raw-TCP/RFC 2217 TX obeys TX mode (ADR-018) | SoIP has no auth in v1; bind to a service address only |
+| T/E | RFC 2217 client changes baud or lines without permission | RFC 2217 SET-* requires the config lock (§10, §35, ADR-003); raw-TCP/RFC 2217 TX obeys TX mode (ADR-018) | SoIP (raw TCP/RFC 2217) has no auth (ADR-028 covers HTTP only); bind to a service address only |
 
 ### 5.3 TB3: Console output → browsers, MCP, and app parsers
 
@@ -193,7 +199,7 @@ signing key (key compromise is handled by key rotation, §8.3).
 
 | Threat | Mitigation | Residual |
 |---|---|---|
-| A local shell (via Web or MCP, no auth) is used to attack the host | `csd-shell` is an unprivileged user with no sudo, no membership in `dialout`/`csd`, home in `/var/lib/csd-shell`, systemd unit resource limits | Local unprivileged code execution is available to any mgmt user and any MCP client (R7), as §30 requires |
+| A local shell (via Web or MCP) is used to attack the host | `csd-shell` is an unprivileged user with no sudo, no membership in `dialout`/`csd`, home in `/var/lib/csd-shell`, systemd unit resource limits | Local unprivileged code execution is available to admin accounts and admin-role MCP tokens (R7), as §30 requires |
 | Scripts read app state | ADR-012: `csd-script` cannot read `/var/lib/csd`; per-run work dir only | Same as R7 |
 
 ### 5.7 TB8: Supply chain (T5)
@@ -230,20 +236,20 @@ TLS 1.3, ECDSA P-256 keys, 30-day certs renewed at 2/3 lifetime, `NotBefore` bac
 agent. The authorization matrix is enforced by a middleware keyed on the URI SAN. Unknown identity →
 `forbidden`.
 
-### 6.3 Authorization matrix (v1 internal; future external)
+### 6.3 Authorization matrix (internal mTLS identity and external user role)
 
-| Action class | Internal identity allowed | External v1 | Future role (example) |
+| Action class | Internal identity allowed | Minimum user role (ADR-028) | Notes |
 |---|---|---|---|
-| serial/pty streams, TX | broker | anonymous | operator |
-| sessions, input, locks | app → broker | anonymous | operator |
-| force-release / force-takeover lock | app → broker | anonymous | operator+ (audited) |
-| network/services/pcap changes | app → agent | anonymous (+ auto-revert) | admin |
-| exec/runs | app → agent | anonymous | operator |
+| serial/pty streams, TX | broker | operator (viewer: read-only attach) | |
+| sessions, input, locks | app → broker | operator | local `shell` sessions: admin |
+| force-release / force-takeover lock | app → broker | operator | audited |
+| network/services/pcap changes | app → agent | admin (pcap: operator) | auto-revert for mgmt changes |
+| exec/runs | app → agent | operator | |
 | vault/unwrap | app → agent | — (internal only) | — |
-| secrets create/replace/delete | app (secrets) | anonymous (write-only) | admin |
-| updates, reboot, shutdown | app/recovery → agent | anonymous | admin |
-| plugin install | app | anonymous | admin |
-| approve/deny | app (risk) | anonymous | approver (≠ requester) |
+| secrets create/replace/delete | app (secrets) | admin | write-only |
+| updates, reboot, shutdown | app/recovery → agent | admin | |
+| plugin install | app | admin | |
+| approve/deny | app (risk) | operator | four-eyes (≠ requester) is future work |
 
 ### 6.4 Secrets vault (§71, ADR-010, ADR-011)
 Envelope encryption: a root-held KEK and a DEK in app memory. The API is write-only. Secrets reach the
@@ -324,7 +330,7 @@ profile, `no-new-privileges`.
 
 | ID | Risk | Severity | Why accepted / mitigating context |
 |---|---|---|---|
-| R1 | No authentication in v1: anyone reaching the mgmt listener is a full operator, including approving their own risky operations | High (deployment-dependent) | §33 product decision. Mitigation: bind to an isolated mgmt interface; auth path designed (§1.1) |
+| R1 | Authenticated operators can approve their own risky operations (no four-eyes yet); a stolen session or token carries the owner's role until expiry or revocation | Medium | ADR-028: HttpOnly SameSite=Strict cookies, idle/absolute timeouts, revocable tokens with expiry, passkey second factor policy; four-eyes approvals are future work |
 | R2 | Indirect secret disclosure: a mgmt user can retarget an SSH profile to a host they control and receive the stored password | Medium | Inherent to "use without reveal" without auth; audit event on profile target change; future: bind secret to host |
 | R3 | Syslog source spoofing | Low | Labelled as claimed source |
 | R4 | Operator binds services to lab interfaces or enables NAT that bridges networks | Medium | Explicit config, warnings in UI, dry-run preview |

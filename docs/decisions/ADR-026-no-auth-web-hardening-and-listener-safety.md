@@ -40,9 +40,12 @@ certificate, can equally lock the operator out.
 
 ## Consequences
 
-curl users must add `-H 'X-CSD-Client: rest'` to state-changing calls; the docs and the CLI do so. The
-residual risk is that a malicious client on the management network can still do anything (v1 no-auth),
-as documented in doc 04.
+curl users must add `-H 'X-CSD-Client: rest'` to state-changing calls that use the session cookie; the
+docs and the CLI do so. Bearer-token requests are exempt (ADR-028 §5).
+
+*Update 2026-12-04:* authentication now exists ([ADR-028](ADR-028-authentication-and-roles.md)). The
+residual risk of a malicious management-network client is bounded by its credentials and role. These
+checks remain the CSRF defence for the cookie-based web session.
 
 ## Verification
 
