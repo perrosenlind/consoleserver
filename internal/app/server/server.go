@@ -37,6 +37,10 @@ type Handlers struct {
 	// CA that issues the self-signed certificate (tls.go), for clients to
 	// trust once (needed for passkeys, ADR-028). It is a public certificate.
 	CACertFile string
+	// Auth, when set, authenticates requests and enforces the route policy
+	// (internal/app/auth, ADR-028) in place of the anonymous
+	// authz.Middleware. It runs after the cross-origin checks.
+	Auth func(http.Handler) http.Handler
 }
 
 // CAPath is the public URL path of the local CA certificate.
@@ -79,7 +83,11 @@ func NewHandler(h Handlers, log *slog.Logger) http.Handler {
 	if h.WebUI != nil {
 		mux.Handle("/", h.WebUI)
 	}
-	return recoverer(log, securityHeaders(crossOrigin(authz.Middleware(mux))))
+	principal := authz.Middleware
+	if h.Auth != nil {
+		principal = h.Auth
+	}
+	return recoverer(log, securityHeaders(crossOrigin(principal(mux))))
 }
 
 func securityHeaders(next http.Handler) http.Handler {

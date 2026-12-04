@@ -16,10 +16,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +30,7 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/app/agentclient"
 	"github.com/perrosenlind/consoleserver/internal/app/api"
 	"github.com/perrosenlind/consoleserver/internal/app/api/authz"
+	"github.com/perrosenlind/consoleserver/internal/app/auth"
 	"github.com/perrosenlind/consoleserver/internal/app/backup"
 	"github.com/perrosenlind/consoleserver/internal/app/configmgmt"
 	"github.com/perrosenlind/consoleserver/internal/app/dbstore"
@@ -92,7 +96,8 @@ type Options struct {
 	Version string
 	// WebUI serves the SPA (default webui.New()).
 	WebUI http.Handler
-	// Authz is the authorization hook (default allow-all, ADR-006).
+	// Authz is the handler-level authorization hook (default: the ADR-028
+	// role rules, auth.Authorizer).
 	Authz authz.Authorizer
 	// VaultPassphrase unlocks a passphrase-protected vault (ADR-010);
 	// nil for the default key-file mode.
@@ -134,6 +139,7 @@ type App struct {
 
 // Services are the built feature services.
 type Services struct {
+	Auth      *auth.Service
 	Stores    *dbstore.Stores
 	Events    events.EventStore
 	Files     *files.Manager
@@ -213,6 +219,17 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	// and the Policy timeline see them.
 	a.onRun(func(ctx context.Context) { s.Stores.Events.RunImport(ctx, time.Second) })
 	sink := eventSink{pub: s.Events, log: log}
+
+	// ---- authentication (ADR-028) -----------------------------------------
+	if s.Auth, err = auth.New(auth.Options{DB: o.DB, Events: s.Events, Logger: log,
+		IdleTimeout: c.App.Auth.SessionIdleTimeout.D(), MaxLifetime: c.App.Auth.SessionMaxLifetime.D(),
+		Disabled: c.App.Auth.Disabled, WebPorts: webPorts(c)}); err != nil {
+		return nil, fmt.Errorf("auth: %w", err)
+	}
+	a.onRun(s.Auth.Run)
+	if o.Authz == nil {
+		o.Authz = auth.Authorizer{Disabled: c.App.Auth.Disabled}
+	}
 
 	// ---- backup + restore-on-start ----------------------------------------
 	// Built first: an archive staged by csd-recovery (<state>/app/restore/pending.zip) is imported
@@ -556,7 +573,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	}
 	health["vault"] = vaultHealth(s.Vault)
 	routes := []restx.Routes{
-		&events.API{Store: s.Events}, s.Triggers, s.Notify, s.Scripts, s.Timeline, s.Files,
+		s.Auth, &events.API{Store: s.Events}, s.Triggers, s.Notify, s.Scripts, s.Timeline, s.Files,
 		diff.NewHandler(s.Files), &transfer.Handler{Jobs: s.Transfers, Services: s.Servers}, s.Storage, s.Config,
 		s.Plugins, admin, s.Risk, s.Vendor, s.Flows, s.Network, s.Settings, s.Inventory, s.Health, ops, s.Logs,
 	}
@@ -576,7 +593,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 		StreamingPrefixes: append(slices.Clone(api.DefaultStreamingPrefixes), updatewire.StreamingPrefixes...)})
 
 	// ---- MCP --------------------------------------------------------------
-	a.MCP = mcp.NewServer(mcp.Options{Version: o.Version, Logger: log,
+	a.MCP = mcp.NewServer(mcp.Options{Version: o.Version, Logger: log, Authz: o.Authz, AdminTool: adminMCPTool,
 		Instructions: "csd console server: use list_adapters/list_sessions, open_session, then read_output (cursor next_seq) and send_input or send_and_expect. " +
 			"Automation: list_macros/run_macro, list_workflows/run_workflow, run_script. Approvals are decided by humans in the web UI."})
 	core := mcp.CoreDeps{Broker: o.Broker, Adapters: s.Stores.Adapters, Devices: s.Stores.Devices, Bookmarks: s.Stores.Bookmarks, Agent: apiAgent}
@@ -601,7 +618,7 @@ func Build(ctx context.Context, o Options) (_ *App, err error) {
 	a.MCP.RegisterResources(mcp.CoreResources(core))
 
 	a.Handler = server.NewHandler(server.Handlers{API: a.API, Stream: ws.New(o.Broker, ws.Options{Logger: log, Authz: o.Authz}),
-		MCP: a.MCP, WebUI: o.WebUI}, log)
+		MCP: a.MCP, WebUI: o.WebUI, CACertFile: sub("app", "tls", "ca.pem"), Auth: s.Auth.Middleware(a.API.Pattern)}, log)
 
 	// Plugins start last: they may call into the services above.
 	a.onRun(func(ctx context.Context) {
@@ -658,4 +675,33 @@ func (a *App) Close(ctx context.Context) error {
 	}
 	a.closeErr = errors.Join(errs...)
 	return a.closeErr
+}
+
+// webPorts returns the ports of the configured web listeners (default
+// WebAuthn origins, ADR-028 §6).
+func webPorts(c *config.Config) func() []int {
+	return func() []int {
+		var out []int
+		for _, l := range c.App.Listeners {
+			if l.Service != "" && l.Service != "web" {
+				continue
+			}
+			if _, p, err := net.SplitHostPort(l.Address); err == nil {
+				if n, err := strconv.Atoi(p); err == nil {
+					out = append(out, n)
+				}
+			}
+		}
+		return out
+	}
+}
+
+// adminMCPTool reports MCP tools reserved for admins (ADR-028 §8):
+// network configuration and services, and plugin tools.
+func adminMCPTool(name string) bool {
+	switch netapi.ToolGroup(name) {
+	case netapi.GroupNetworkConfig, netapi.GroupNetworkServices:
+		return true
+	}
+	return name == "list_plugin_tools" || name == "call_plugin_tool" || strings.HasPrefix(name, "plugin_")
 }

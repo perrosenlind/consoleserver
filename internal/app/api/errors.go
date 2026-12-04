@@ -21,6 +21,8 @@ func StatusFor(code contracts.ErrorCode) int {
 		return http.StatusConflict
 	case contracts.ErrRiskBlocked, contracts.ErrForbidden:
 		return http.StatusForbidden
+	case contracts.ErrUnauthenticated:
+		return http.StatusUnauthorized
 	case contracts.ErrApprovalRequired:
 		return http.StatusAccepted
 	case contracts.ErrResourceLimit:

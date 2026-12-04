@@ -61,6 +61,9 @@ type Options struct {
 	AllowedOrigins []string      // extra allowed Origin hosts besides the request Host
 	Authz          authz.Authorizer
 	Logger         *slog.Logger
+	// AdminTool reports tools reserved for admins (ADR-028 §8: system,
+	// network configuration/services, plugins). Nil means none.
+	AdminTool func(name string) bool
 }
 
 // Server is the MCP endpoint (http.Handler).
@@ -82,6 +85,7 @@ type mcpSession struct {
 	id       string
 	version  string
 	client   string
+	userID   string // owner (ADR-028): another user's token cannot use it
 	lastSeen time.Time
 }
 
@@ -208,7 +212,7 @@ func newSessionID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (s *Server) createSession(version, client string) string {
+func (s *Server) createSession(version, client, userID string) string {
 	s.sessMu.Lock()
 	defer s.sessMu.Unlock()
 	for s.lru.Len() >= s.opts.MaxSessions {
@@ -216,7 +220,7 @@ func (s *Server) createSession(version, client string) string {
 		s.lru.Remove(old)
 		delete(s.sessions, old.Value.(*mcpSession).id)
 	}
-	ms := &mcpSession{id: newSessionID(), version: version, client: client, lastSeen: s.now()}
+	ms := &mcpSession{id: newSessionID(), version: version, client: client, userID: userID, lastSeen: s.now()}
 	s.sessions[ms.id] = s.lru.PushFront(ms)
 	return ms.id
 }
@@ -307,6 +311,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p = authz.Resolve(r)
 	}
 	p.Source = contracts.SourceMCP
+	if sess != nil && sess.userID != p.UserID {
+		httpErr(w, http.StatusNotFound, codeInvalidRequest, "unknown or expired session; re-initialize")
+		return
+	}
 	if r.Header.Get(authz.HeaderClientID) == "" {
 		switch {
 		case sess != nil:
@@ -371,6 +379,9 @@ func (s *Server) dispatch(ctx context.Context, p contracts.Principal, req rpcReq
 		return errResp(req.ID, codeInvalidRequest, `jsonrpc must be "2.0"`), ""
 	}
 	ok := func(v any) rpcResponse { return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: v} }
+	if err := methodAllowed(p, req.Method); err != nil {
+		return errResp(req.ID, codeInvalidRequest, "forbidden: "+err.Error()), ""
+	}
 	if err := authz.Allow(s.opts.Authz, p, "mcp."+req.Method, "mcp"); err != nil {
 		return errResp(req.ID, codeInvalidRequest, "forbidden: "+err.Error()), ""
 	}
@@ -390,7 +401,7 @@ func (s *Server) dispatch(ctx context.Context, p contracts.Principal, req rpcReq
 		if slices.Contains(SupportedProtocolVersions, prm.ProtocolVersion) {
 			v = prm.ProtocolVersion
 		}
-		sid := s.createSession(v, prm.ClientInfo.Name)
+		sid := s.createSession(v, prm.ClientInfo.Name, p.UserID)
 		return ok(map[string]any{
 			"protocolVersion": v,
 			"capabilities": map[string]any{
@@ -465,6 +476,9 @@ func (s *Server) callTool(ctx context.Context, p contracts.Principal, req rpcReq
 	s.mu.RUnlock()
 	if !found {
 		return errResp(req.ID, codeInvalidParams, "unknown tool: "+prm.Name)
+	}
+	if err := s.toolAllowed(p, t); err != nil {
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: ErrorResult(err, nil)}
 	}
 	if err := authz.Allow(s.opts.Authz, p, "mcp.tool."+t.Name, "mcp"); err != nil {
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: ErrorResult(contracts.Errf(contracts.ErrForbidden, err.Error()), nil)}

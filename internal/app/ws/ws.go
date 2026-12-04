@@ -355,6 +355,11 @@ func (br *bridge) handleClient(ctx context.Context, raw []byte) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if (m.T == "in" || m.T == "resize") && br.readOnly() {
+		br.sendErr(&contracts.Error{Code: contracts.ErrTXDenied, Message: "viewers are read-only on the terminal stream",
+			Details: map[string]any{"required_role": string(contracts.RoleOperator)}})
+		return
+	}
 	switch m.T {
 	case "in":
 		data, err := base64.StdEncoding.DecodeString(m.D)
@@ -392,9 +397,16 @@ func (br *bridge) handleClient(ctx context.Context, raw []byte) {
 	}
 }
 
+// readOnly reports a viewer attachment (ADR-028 §8): input, resize, BREAK,
+// mode and lock changes are rejected with tx_denied. Principals without a
+// user (authentication disabled) are not restricted.
+func (br *bridge) readOnly() bool {
+	return br.p.UserID != "" && !br.p.Role.AtLeast(contracts.RoleOperator)
+}
+
 // heartbeat keeps this client's config lock alive if it (probably) holds it.
 func (br *bridge) heartbeat(ctx context.Context) {
-	if br.lockHint.Load() == lockNotHeld {
+	if br.lockHint.Load() == lockNotHeld || br.readOnly() {
 		return
 	}
 	if _, err := br.h.b.HeartbeatConfigLock(ctx, br.id, br.p); err != nil {

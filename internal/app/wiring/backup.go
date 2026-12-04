@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/perrosenlind/consoleserver/internal/app/auth"
 	"github.com/perrosenlind/consoleserver/internal/app/backup"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 	"github.com/perrosenlind/consoleserver/internal/db"
@@ -285,7 +286,9 @@ func (s settingsSection) Import(ctx context.Context, data json.RawMessage, mode 
 			return err
 		}
 		for k := range all {
-			if _, ok := m[k]; !ok && !excludedSetting(k) {
+			// auth.* keys (passkey RP, second-factor policy) survive a
+			// replace with an archive that predates them.
+			if _, ok := m[k]; !ok && !excludedSetting(k) && !strings.HasPrefix(k, "auth.") {
 				if err := s.repo.Delete(ctx, k); err != nil {
 					return err
 				}
@@ -324,6 +327,11 @@ func newBackupRegistry(d *db.DB, policyChanged func(ctx context.Context)) (*back
 		}
 	}
 	if err := reg.Register(settingsSection{repo: d.Settings()}); err != nil {
+		return nil, err
+	}
+	// Users, passkeys and API tokens (hashes only); sessions are never
+	// backed up. An archive without this section leaves users untouched.
+	if err := reg.Register(auth.BackupSection{Store: auth.NewStore(d)}); err != nil {
 		return nil, err
 	}
 	return reg, nil

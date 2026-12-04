@@ -92,6 +92,19 @@ type App struct {
 	BrokerURL string     `yaml:"broker_url"`
 	AgentURL  string     `yaml:"agent_url"`
 	Listeners []Listener `yaml:"listeners"`
+	Auth      Auth       `yaml:"auth"`
+}
+
+// Auth configures login sessions (ADR-028 §10). Passkey and second-factor
+// settings live in the database so admins can change them in the UI.
+type Auth struct {
+	// SessionIdleTimeout ends a web session after this much inactivity.
+	SessionIdleTimeout Duration `yaml:"session_idle_timeout"`
+	// SessionMaxLifetime ends a web session this long after login.
+	SessionMaxLifetime Duration `yaml:"session_max_lifetime"`
+	// Disabled turns authentication off entirely (emergency/lab use only;
+	// every request is treated as an admin and a warning is logged at start).
+	Disabled bool `yaml:"disabled,omitempty"`
 }
 
 // Listener is a public listener. Binding to an unspecified address
@@ -125,6 +138,10 @@ func Default() *Config {
 		App: App{
 			BrokerURL: "https://127.0.0.1:7444",
 			AgentURL:  "https://127.0.0.1:7443",
+			Auth: Auth{
+				SessionIdleTimeout: Duration(8 * time.Hour),
+				SessionMaxLifetime: Duration(7 * 24 * time.Hour),
+			},
 		},
 		Log: Log{Level: "info"},
 	}
@@ -307,6 +324,15 @@ func (c *Config) Validate() error {
 	}
 	if err := checkHTTPS(c.App.AgentURL); err != nil {
 		bad("app.agent_url: %v", err)
+	}
+	idle, life := c.App.Auth.SessionIdleTimeout.D(), c.App.Auth.SessionMaxLifetime.D()
+	if idle < time.Minute || idle > 30*24*time.Hour {
+		bad("app.auth.session_idle_timeout must be between 1m and 720h, got %s", c.App.Auth.SessionIdleTimeout)
+	}
+	if life < time.Minute || life > 365*24*time.Hour {
+		bad("app.auth.session_max_lifetime must be between 1m and 8760h, got %s", c.App.Auth.SessionMaxLifetime)
+	} else if idle > life {
+		bad("app.auth.session_idle_timeout (%s) must not exceed app.auth.session_max_lifetime (%s)", c.App.Auth.SessionIdleTimeout, c.App.Auth.SessionMaxLifetime)
 	}
 	seen := map[string]bool{}
 	for i, l := range c.App.Listeners {

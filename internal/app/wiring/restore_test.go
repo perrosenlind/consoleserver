@@ -34,6 +34,7 @@ func buildAt(t *testing.T, stateDir string, d *db.DB) (*App, *fakeBroker) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	authenticate(t, a)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.Start(ctx)
 	t.Cleanup(func() {
