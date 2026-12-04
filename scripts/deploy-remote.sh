@@ -11,7 +11,7 @@
 # Everything after `--` is passed to installer/install.sh (e.g. --mgmt-iface eth0, --upgrade).
 # For a host that roams between networks use `-- --listen-any` (alias --mgmt-any): the GUI then
 # listens on [::]:443 (all interfaces, IPv4+IPv6) so it answers on whatever address the host
-# has. v1 has no login: anyone who can reach the host gets full access.
+# has. Anyone who can reach the host gets the login page (ADR-028).
 # The remote user needs passwordless sudo (`sudo -n`); the script refuses and prints the fix
 # otherwise. No hosts are hard-coded.
 #
