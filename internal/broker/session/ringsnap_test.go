@@ -52,10 +52,12 @@ func TestRestoreReplaysRingSnapshotToWeb(t *testing.T) {
 	if _, err := os.Stat(ringSnapPath(dir, s.ID)); !os.IsNotExist(err) {
 		t.Fatal("snapshot not consumed", err)
 	}
-	got, _ := m2.GetSession(ctxb, s.ID)
-	if got.HeadSeq <= head {
-		t.Fatal(got.HeadSeq, head)
-	}
+	// The agent_restarted gap arrives asynchronously on the port stream, so
+	// wait for the head to move past the restored history.
+	eventually(t, "restart gap appended", func() bool {
+		got, _ := m2.GetSession(ctxb, s.ID)
+		return got.HeadSeq > head
+	})
 	// New pane (first attach in the page): history, then the restart gap.
 	sub, err := m2.Attach(ctxb, s.ID, web("w2"), 0, true)
 	if err != nil {
