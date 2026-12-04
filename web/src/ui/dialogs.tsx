@@ -95,6 +95,8 @@ export interface PromptOpts {
   placeholder?: string;
   confirmLabel?: string;
   multiline?: boolean;
+  /** Mask the input (passwords). */
+  password?: boolean;
   body?: ComponentChildren;
   validate?: (v: string) => string | null;
 }
@@ -134,7 +136,11 @@ function PromptBody(o: PromptOpts & { close: (v: string | null) => void }) {
             }}
           />
         ) : (
+          o.password ? (
+          <input autoFocus type="password" autoComplete="current-password" value={v} placeholder={o.placeholder} onInput={onInput} />
+        ) : (
           <input autoFocus value={v} placeholder={o.placeholder} onInput={onInput} />
+        )
         )}
       </label>
       {err && <div class="field-error">{err}</div>}

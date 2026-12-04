@@ -11,7 +11,8 @@ import { allPanes, setActive } from '../layout/model';
 import { Icon } from '../ui/Icon';
 import { fuzzyFilter } from './fuzzy';
 import { describeAction, parseIntent, type IntentAction } from './intent';
-import { VIEWS } from '../views/registry';
+import { isAdmin } from '../state/auth';
+import { visibleViews } from '../views/registry';
 
 export interface PaletteItem {
   id: string;
@@ -90,7 +91,7 @@ export function buildItems(): PaletteItem[] {
     { id: 'next', group: 'Terminal', label: 'Next terminal', icon: 'chevron', hint: formatCombo(b.nextTerminal), run: () => runShortcut('nextTerminal') },
     { id: 'prev', group: 'Terminal', label: 'Previous terminal', icon: 'chevron', hint: formatCombo(b.prevTerminal), run: () => runShortcut('prevTerminal') },
   );
-  for (const v of VIEWS) {
+  for (const v of visibleViews(isAdmin.value)) {
     items.push({ id: `view-${v.id}`, group: 'Go to', label: `Go to: ${v.label}`, icon: v.icon, run: () => (currentView.value = v.id) });
   }
   items.push(

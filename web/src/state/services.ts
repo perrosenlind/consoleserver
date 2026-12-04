@@ -1,6 +1,6 @@
 // Process-wide service singletons. Tests swap them with setServices().
 
-import { ApiClient } from '../api/client';
+import { ApiClient, authEvents } from '../api/client';
 import { getClientId, safeLocalStorage } from '../api/clientId';
 import { ApiWorkspaceStore, LocalWorkspaceStore, MemoryKV, type WorkspaceStore } from '../layout/store';
 import { TerminalStream, type StreamHandlers, type WebSocketCtor } from '../stream/stream';
@@ -26,7 +26,14 @@ function defaultServices(): Services {
       return new TerminalStream({
         url: (from) => api.streamUrl(sessionId, { from_seq: from }),
         WebSocket: globalThis.WebSocket as unknown as WebSocketCtor,
-        handlers,
+        handlers: {
+          ...handlers,
+          onStatus(s, detail) {
+            // Repeated reconnect failures may mean the session expired (the handshake 401 is invisible to JS).
+            if (s === 'reconnecting' && (detail?.attempt ?? 0) >= 2) authEvents.probe?.();
+            handlers.onStatus?.(s, detail);
+          },
+        },
       });
     },
   };

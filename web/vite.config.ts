@@ -31,7 +31,9 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => {
     const { mockBackend } = await import('./mock/plugin.ts');
     const { networkMock } = await import('./mock/network.ts');
     const { filesMockPlugin } = await import('./mock/files.ts');
-    plugins.push(networkMock(), filesMockPlugin(), mockBackend());
+    // The auth mock goes first: it gates every /api/v1 route behind the fake login.
+    const { authMock } = await import('./mock/auth.ts');
+    plugins.push(authMock(), networkMock(), filesMockPlugin(), mockBackend());
   }
   const apiTarget = process.env.CSD_API_TARGET ?? 'http://127.0.0.1:8080';
 
