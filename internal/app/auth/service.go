@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/perrosenlind/consoleserver/internal/contracts"
@@ -83,6 +84,12 @@ type Service struct {
 	ceremonies *ceremonies
 	webPorts   func() []int
 	now        func() time.Time
+
+	// rejectAudit throttles audit events for rejected (rate-limited)
+	// attempts to one per key and minute, so a spraying client cannot drive
+	// event writes at its own request rate.
+	rejectMu    sync.Mutex
+	rejectAudit *lru[time.Time]
 }
 
 // New builds the service.
@@ -113,7 +120,7 @@ func New(o Options) (*Service, error) {
 	}
 	s := &Service{store: NewStore(o.DB), settings: o.Settings, events: o.Events, log: o.Logger.With("component", "auth"),
 		idle: o.IdleTimeout, life: o.MaxLifetime, disabled: o.Disabled, hasher: o.Hasher, limiter: NewLimiter(o.Limiter),
-		ceremonies: newCeremonies(1024, 5*time.Minute), webPorts: o.WebPorts, now: o.Now}
+		ceremonies: newCeremonies(1024, 5*time.Minute), webPorts: o.WebPorts, now: o.Now, rejectAudit: newLRU[time.Time](4096)}
 	s.local = LocalProvider{Store: s.store, Hasher: s.hasher, Rehash: s.rehash}
 	if s.disabled {
 		s.log.Warn("AUTHENTICATION IS DISABLED (app.auth.disabled): every request is treated as an admin. Lab use only.")
@@ -453,11 +460,26 @@ func retryErr(msg string, d time.Duration) error {
 
 var errBadLogin = contracts.Errf(contracts.ErrUnauthenticated, "invalid username or password")
 
+// auditRejected reports whether a rejected attempt for key should be
+// audited (at most once per minute per key).
+func (s *Service) auditRejected(key string) bool {
+	s.rejectMu.Lock()
+	defer s.rejectMu.Unlock()
+	now := s.now()
+	if last, ok := s.rejectAudit.get(key); ok && now.Sub(last) < time.Minute {
+		return false
+	}
+	s.rejectAudit.put(key, now)
+	return true
+}
+
 // checkIP consumes one attempt for ip.
 func (s *Service) checkIP(ctx context.Context, ip string) error {
 	if ok, wait := s.limiter.AllowIP(ip, s.now()); !ok {
-		s.audit(ctx, "auth.login_failed", "warning", "too many login attempts from "+ip,
-			map[string]any{"reason": "ip_rate_limited", "remote": ip})
+		if s.auditRejected("ip:" + ip) {
+			s.audit(ctx, "auth.login_failed", "warning", "too many login attempts from "+ip,
+				map[string]any{"reason": "ip_rate_limited", "remote": ip})
+		}
 		return retryErr("too many login attempts; retry later", wait)
 	}
 	return nil
@@ -477,8 +499,10 @@ func (s *Service) Login(ctx context.Context, provider, username, password string
 		return nil, err
 	}
 	if locked, wait := s.limiter.Locked(name, s.now()); locked {
-		s.audit(ctx, "auth.login_failed", "warning", "login attempt for locked-out user "+name,
-			map[string]any{"username": name, "reason": "locked_out", "remote": meta.Remote})
+		if s.auditRejected("user:" + name) {
+			s.audit(ctx, "auth.login_failed", "warning", "login attempt for locked-out user "+name,
+				map[string]any{"username": name, "reason": "locked_out", "remote": meta.Remote})
+		}
 		return nil, retryErr("too many failed logins for this user; retry later", wait)
 	}
 	ident, err := s.local.Authenticate(ctx, name, password)

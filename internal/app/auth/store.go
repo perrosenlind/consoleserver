@@ -118,10 +118,22 @@ func (c q) row(ctx context.Context, s string, a ...any) *sql.Row {
 
 func (s *Store) c() q { return q{x: s.d.DB, d: s.d} }
 
-// inTx runs fn in one transaction (sqlite: BEGIN IMMEDIATE, so concurrent
-// writers serialize and last-admin checks cannot race).
+// pgAuthLockKey is the postgres advisory lock serializing auth writes.
+const pgAuthLockKey = 0x63736461 // "csda"
+
+// inTx runs fn in one transaction. Writers serialize (sqlite: BEGIN
+// IMMEDIATE; postgres: a transaction-scoped advisory lock), so last-admin
+// checks cannot race under READ COMMITTED.
 func (s *Store) inTx(ctx context.Context, fn func(c q) error) error {
-	return s.d.InTx(ctx, func(tx *sql.Tx) error { return fn(q{x: tx, d: s.d}) })
+	return s.d.InTx(ctx, func(tx *sql.Tx) error {
+		c := q{x: tx, d: s.d}
+		if s.d.Dialect() == db.Postgres {
+			if _, err := c.exec(ctx, "SELECT pg_advisory_xact_lock(?)", int64(pgAuthLockKey)); err != nil {
+				return err
+			}
+		}
+		return fn(c)
+	})
 }
 
 var b64 = base64.RawURLEncoding

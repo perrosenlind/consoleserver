@@ -415,13 +415,22 @@ func TestLoginBruteForce(t *testing.T) {
 	if _, err := f.svc.Login(ctx, "", "nobody", "whatever pw", m); !hasCode(err, contracts.ErrUnauthenticated) {
 		t.Fatal(err)
 	}
-	// IP bucket (20 / 5 min) across usernames
+	// IP bucket (20 / 5 min) across usernames; rejected attempts are audited at most once a minute
 	var last error
-	for range 25 {
+	for range 40 {
 		_, last = f.svc.Login(ctx, "", "spray", "whatever pw", SessionMeta{Remote: "198.51.100.1"})
 	}
 	if !hasCode(last, contracts.ErrResourceLimit) {
 		t.Fatal("ip bucket", last)
+	}
+	limited := 0
+	for _, e := range f.ev.evs {
+		if e.Data["reason"] == "ip_rate_limited" {
+			limited++
+		}
+	}
+	if limited != 1 {
+		t.Fatalf("rate-limited attempts audited %d times", limited)
 	}
 	// disabled user cannot log in
 	u := f.user("dis", contracts.RoleViewer)
@@ -519,19 +528,43 @@ func TestUserAdmin(t *testing.T) {
 	if _, err := f.svc.UpdateUser(ctx, admin.ID, UserPatch{Role: &op}); err != nil {
 		t.Fatal(err)
 	}
-	// concurrent demotion of both remaining admins: exactly one may win
+	// concurrent demotion of the two remaining admins: exactly one may win
+	third := f.user("third", contracts.RoleAdmin)
+	if _, err := f.svc.UpdateUser(ctx, admin.ID, UserPatch{Role: &adm}); err != nil {
+		t.Fatal(err)
+	}
+	_ = third
+	if err := f.svc.DeleteUser(ctx, third.ID); err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
-	for _, id := range []string{u.ID} {
+	for _, id := range []string{u.ID, admin.ID} {
 		wg.Add(1)
 		go func() { defer wg.Done(); _, err := f.svc.UpdateUser(ctx, id, UserPatch{Role: &op}); errs <- err }()
 	}
 	wg.Wait()
 	close(errs)
+	var won, lost int
 	for err := range errs {
-		if err != ErrLastAdmin {
-			t.Fatal("last admin demoted", err)
+		switch err {
+		case nil:
+			won++
+		case ErrLastAdmin:
+			lost++
+		default:
+			t.Fatal(err)
 		}
+	}
+	if won != 1 || lost != 1 {
+		t.Fatalf("won %d lost %d", won, lost)
+	}
+	// restore: the winner was demoted; make u admin again for the rest
+	if _, err := f.svc.UpdateUser(ctx, u.ID, UserPatch{Role: &adm}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.UpdateUser(ctx, admin.ID, UserPatch{Role: &op}); err != nil {
+		t.Fatal(err)
 	}
 	bad := contracts.Role("root")
 	if _, err := f.svc.UpdateUser(ctx, u.ID, UserPatch{Role: &bad}); !hasCode(err, contracts.ErrInvalid) {

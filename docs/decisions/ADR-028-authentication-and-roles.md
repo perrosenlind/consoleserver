@@ -159,6 +159,16 @@ Role enforcement happens **centrally in middleware** from one route-policy table
 A unit test walks every pattern registered on the real API mux and fails if any route falls through to the
 default without an explicit entry. Unknown and unclassified routes deny below admin.
 
+Classification choices made in `policy.go` for routes the table above leaves open:
+`POST network/tools/*` (ping, DNS, traceroute, TCP test) is operator (diagnostics, not configuration);
+mutations of `profiles/**` (SSH/Telnet profiles reference vault secrets) and
+`PUT adapters/*/serial-over-ip` (opens a network listener) are admin; `GET pcap/captures/*/download|file`
+and `GET pcap/files/*` are operator like file downloads; `GET network/wifi/profiles/export` (carries Wi-Fi
+credentials) and `GET`/mutations of `diagnostics-bundles/**` are admin; `GET /csd-ca.pem` is a public
+static asset. `require_passkey` has no effect while no RP ID is configured (passkeys unavailable), so it
+can never lock users out. A second test (`TestHandlerAuthzMatchesRoutePolicy`) calls every route with a
+token of exactly the route's minimum role and fails if the handler-level `Authorizer` denies it.
+
 - **WebSocket stream:** a viewer attachment is forced read-only. `in` frames, mode changes, lock
   operations and BREAK are rejected with `tx_denied`.
 - **MCP:** bearer token required. A viewer may call `initialize`/`tools/list`/`ping` and only tools whose
