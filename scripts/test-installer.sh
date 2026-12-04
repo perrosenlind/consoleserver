@@ -263,6 +263,14 @@ case "$*" in
 esac
 exit 0
 EOF
+	fake runuser <<'EOF'
+#!/bin/sh
+# runuser -u USER -- CMD...
+echo "runuser $*" >>"$FAKE_LOG"
+shift 2
+[ "$1" = -- ] && shift
+exec "$@"
+EOF
 	fake sudo <<'EOF'
 #!/bin/sh
 echo "sudo $*" >>"$FAKE_LOG"
@@ -292,10 +300,27 @@ EOF
 make_dist() {
 	local d="$1" v="$2" b
 	mkdir -p "$d"
-	for b in csd-agent csd-broker csd-app csd-recovery; do
+	for b in csd-agent csd-broker csd-recovery; do
 		printf '#!/bin/sh\n# fake %s %s\necho "%s %s"\n' "$b" "$v" "$b" "$v" >"$d/$b"
 		chmod 0755 "$d/$b"
 	done
+	# fake csd-app: `user bootstrap` prints credentials only while no admin exists (state file)
+	cat >"$d/csd-app" <<EOF
+#!/bin/sh
+# fake csd-app $v
+if [ "\$3 \$4" = "user bootstrap" ]; then
+	echo "csd-app \$*" >>"\${FAKE_LOG:-/dev/null}"
+	if [ -e "\$FAKE_STATE/bootstrap-fail" ]; then echo "bootstrap: db locked" >&2; exit 1; fi
+	if [ ! -e "\$FAKE_STATE/admin-exists" ]; then
+		touch "\$FAKE_STATE/admin-exists"
+		echo "user: admin"
+		echo "password: Zq7FAKEPASSWORD1234567"
+	fi
+	exit 0
+fi
+echo "csd-app $v"
+EOF
+	chmod 0755 "$d/csd-app"
 	cat >"$d/csdctl" <<EOF
 #!/bin/sh
 # fake csdctl $v
@@ -799,6 +824,17 @@ file_has "pki ca chowned to root" "$FAKE_LOG" "chown -R root:root .*/pki/ca"
 file_has "watchdog conf" "$R/etc/systemd/system.conf.d/csd-watchdog.conf" "RuntimeWatchdogSec=14s"
 file_has "health checked over https" "$FAKE_LOG" "curl -fsk --max-time 5 https://192.0.2.10:443/api/v1/health"
 eq "installed version" "$(cat "$R/usr/lib/csd/current/VERSION")" "1.0.0"
+covers bootstrap_auth
+LOGF="$R/var/log/csd-install.log"
+file_has "fresh install: bootstrap run as csd user" "$FAKE_LOG" "runuser -u csd -- .*/usr/lib/csd/current/bin/csd-app --config .*/etc/csd/csd.yaml user bootstrap"
+out_has "fresh install: summary shows username" "username: admin"
+out_has "fresh install: summary shows password" "password: Zq7FAKEPASSWORD1234567"
+out_has "fresh install: change-at-first-login note" "Change the password at first login"
+out_has "fresh install: API token note" "API token"
+file_lacks "password not in install log" "$LOGF" "Zq7FAKEPASSWORD1234567"
+file_lacks "password not in fake command log" "$FAKE_LOG" "Zq7FAKEPASSWORD1234567"
+file_has "install log notes credentials not logged" "$LOGF" "not logged"
+if grep -rq "Zq7FAKEPASSWORD1234567" "$R/var" "$R/etc" 2>/dev/null; then fail "password leaked into files under root"; else pass "password not in any file under root"; fi
 covers set_maintenance
 file_has "maintenance flag present while services start" "$FAKE_LOG" "maintenance=on during start csd.target"
 absent "maintenance flag removed on exit" "$R/var/lib/csd/watchdog/maintenance"
@@ -808,6 +844,8 @@ SNAP1="$(snapshot "$R")"
 : >"$FAKE_LOG"
 inst "$R" --from "$DIST1" --mgmt-address 192.0.2.10:443
 eq "re-install succeeds" "$RC" 0
+out_lacks "re-install: no password when admin exists" "password:"
+out_has "re-install: login enabled one-liner" "login is enabled"
 SNAP2="$(snapshot "$R")"
 if [ "$SNAP1" = "$SNAP2" ]; then pass "re-install changes no files"; else fail "re-install changes no files" "$(diff <(printf '%s\n' "$SNAP1") <(printf '%s\n' "$SNAP2") || true)"; fi
 file_has "user config edit preserved" "$R/etc/csd/csd.yaml" "# user edit"
@@ -842,6 +880,18 @@ echo "v1data" >"$R/var/lib/csd/db/csd.db"
 : >"$FAKE_LOG"
 inst "$R" --upgrade --from "$DIST2"
 eq "upgrade succeeds" "$RC" 0
+file_has "upgrade: bootstrap run as csd user" "$FAKE_LOG" "runuser -u csd -- .*/usr/lib/csd/current/bin/csd-app --config .*/etc/csd/csd.yaml user bootstrap"
+out_has "upgrade: login enabled when admin exists" "login is enabled"
+rm -f "$FAKE_STATE/admin-exists"
+inst "$R" --upgrade --from "$DIST2"
+out_has "same-version upgrade: password shown when no admin" "password: Zq7FAKEPASSWORD1234567"
+file_lacks "same-version upgrade: password not in log" "$LOGF" "Zq7FAKEPASSWORD1234567"
+touch "$FAKE_STATE/bootstrap-fail"
+inst "$R" --upgrade --from "$DIST2"
+eq "failed bootstrap does not fail the install" "$RC" 0
+out_has "failed bootstrap warns" "admin bootstrap FAILED"
+out_has "failed bootstrap gives manual command" "sudo -u csd csd-app --config /etc/csd/csd.yaml user bootstrap"
+rm -f "$FAKE_STATE/bootstrap-fail"
 eq "current -> 2.0.0" "$(readlink "$R/usr/lib/csd/current")" "2.0.0"
 eq "previous -> 1.0.0" "$(readlink "$R/usr/lib/csd/previous")" "1.0.0"
 file_has "upgrade stops db writers before backup" "$FAKE_LOG" "systemctl stop csd-app.service csd-broker.service"

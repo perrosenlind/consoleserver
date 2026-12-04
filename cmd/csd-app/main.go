@@ -41,6 +41,7 @@ import (
 )
 
 type options struct {
+	userArgs      []string // `csd-app [flags] user ...` subcommand arguments (nil = daemon)
 	configPath    string
 	insecureDev   bool
 	allowWildcard bool
@@ -73,7 +74,10 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		return nil, err
 	}
 	if fs.NArg() > 0 {
-		return nil, fmt.Errorf("unexpected arguments: %v", fs.Args())
+		if fs.Arg(0) != "user" {
+			return nil, fmt.Errorf("unexpected arguments: %v", fs.Args())
+		}
+		o.userArgs = append([]string{}, fs.Args()[1:]...)
 	}
 	o.configPath = *cfg
 	o.listens = listens
@@ -168,6 +172,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	o, err := parseFlags(args, stderr)
 	if err != nil {
 		return err
+	}
+	if o.userArgs != nil {
+		// User administration works on the database only; no broker,
+		// agent, TLS or listeners (ADR-028 §11).
+		return runUser(ctx, o.configPath, o.userArgs, userStdin, stdout, stderr)
 	}
 	if o.showVersion {
 		_, _ = fmt.Fprintln(stdout, "csd-app", obs.Version)
@@ -319,7 +328,9 @@ func setupACME(ctx context.Context, c *config.Config, d *db.DB, ls []server.List
 	}
 	deps := updatewire.ACMEDeps{StateDir: c.StateDir, Settings: d.Settings(), Logger: log}
 	if len(acmeLs) > 0 && !plain80 {
-		if host, _, err := net.SplitHostPort(ls[acmeLs[0]].Address); err == nil && !server.IsWildcard(host) {
+		// A wildcard listener only opens a wildcard :80 challenge listener
+		// when the operator allowed any-address binds on it.
+		if host, _, err := net.SplitHostPort(ls[acmeLs[0]].Address); err == nil && (!server.IsWildcard(host) || ls[acmeLs[0]].AllowAny) {
 			deps.HTTPAddr = net.JoinHostPort(host, "80")
 		}
 	}

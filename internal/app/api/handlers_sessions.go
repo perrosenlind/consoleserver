@@ -82,6 +82,12 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, invalidField("target", "required (max 256 chars)"))
 		return
 	}
+	if b.Kind == contracts.KindShell {
+		// A local shell needs admin (ADR-028 §8).
+		if _, ok := a.allow(w, r, "sessions.open_shell", "sessions"); !ok {
+			return
+		}
+	}
 	if utf8.RuneCountInString(b.Title) > 128 {
 		WriteError(w, invalidField("title", "too long (max 128)"))
 		return

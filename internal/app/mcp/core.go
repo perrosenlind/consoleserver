@@ -224,6 +224,10 @@ func (c *core) openSession(ctx context.Context, call Call) (*Result, error) {
 	if a.Target == "" || len(a.Target) > 256 || utf8.RuneCountInString(a.Title) > 128 {
 		return nil, InvalidParams("target is required (max 256 chars); title max 128 chars")
 	}
+	if a.Kind == contracts.KindShell && !shellAllowed(call.Principal) {
+		return nil, &contracts.Error{Code: contracts.ErrForbidden, Message: "opening a local shell requires role admin",
+			Details: map[string]any{"required_role": string(contracts.RoleAdmin)}}
+	}
 	// Target validity (adapter exists/present) is decided by the broker.
 	s, err := c.d.Broker.OpenSession(ctx, contracts.OpenSessionRequest{Kind: a.Kind, Target: a.Target, Title: a.Title, Principal: call.Principal})
 	if err != nil {

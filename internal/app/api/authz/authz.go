@@ -1,7 +1,8 @@
 // Package authz resolves the request Principal and hosts the authorization
-// hook (ADR-006). In v1 there is no authentication: every caller is
-// "anonymous" and Allow always permits. Adding auth later only changes the
-// Resolver and the Authorizer; handlers already call Allow everywhere.
+// hook (ADR-006). Authentication itself lives in internal/app/auth
+// (ADR-028), which wraps Resolve with the authenticated user and installs
+// its Authorizer; without it every caller is "anonymous" and AllowAll
+// permits everything.
 package authz
 
 import (
@@ -24,6 +25,20 @@ const (
 const MaxClientIDLen = 128
 
 type ctxKey struct{}
+
+type unauthKey struct{}
+
+// WithUnauthenticated marks ctx as an unauthenticated request on a public
+// route (ADR-028 §8): handlers such as GET /api/v1/health then reveal less.
+func WithUnauthenticated(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unauthKey{}, true)
+}
+
+// IsUnauthenticated reports whether ctx was marked by WithUnauthenticated.
+func IsUnauthenticated(ctx context.Context) bool {
+	v, _ := ctx.Value(unauthKey{}).(bool)
+	return v
+}
 
 // WithPrincipal returns ctx carrying p.
 func WithPrincipal(ctx context.Context, p contracts.Principal) context.Context {

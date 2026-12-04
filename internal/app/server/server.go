@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime/debug"
 	"sync"
@@ -32,7 +33,18 @@ type Handlers struct {
 	Stream http.Handler // GET /api/v1/sessions/{id}/stream
 	MCP    http.Handler // /mcp
 	WebUI  http.Handler // /
+	// CACertFile, when set, is served publicly at GET /csd-ca.pem: the local
+	// CA that issues the self-signed certificate (tls.go), for clients to
+	// trust once (needed for passkeys, ADR-028). It is a public certificate.
+	CACertFile string
+	// Auth, when set, authenticates requests and enforces the route policy
+	// (internal/app/auth, ADR-028) in place of the anonymous
+	// authz.Middleware. It runs after the cross-origin checks.
+	Auth func(http.Handler) http.Handler
 }
+
+// CAPath is the public URL path of the local CA certificate.
+const CAPath = "/csd-ca.pem"
 
 // NewHandler builds the root handler with security headers, panic
 // recovery and principal resolution.
@@ -46,6 +58,19 @@ func NewHandler(h Handlers, log *slog.Logger) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(`{"status":"ok"}` + "\n"))
 	})
+	if h.CACertFile != "" {
+		mux.HandleFunc("GET "+CAPath, func(w http.ResponseWriter, r *http.Request) {
+			b, err := os.ReadFile(h.CACertFile)
+			if err != nil {
+				http.Error(w, "no local CA (the self-signed certificate is not in use)", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-pem-file")
+			w.Header().Set("Content-Disposition", `attachment; filename="csd-ca.pem"`)
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write(b)
+		})
+	}
 	if h.API != nil {
 		mux.Handle("/api/v1/", h.API)
 	}
@@ -58,7 +83,11 @@ func NewHandler(h Handlers, log *slog.Logger) http.Handler {
 	if h.WebUI != nil {
 		mux.Handle("/", h.WebUI)
 	}
-	return recoverer(log, securityHeaders(crossOrigin(authz.Middleware(mux))))
+	principal := authz.Middleware
+	if h.Auth != nil {
+		principal = h.Auth
+	}
+	return recoverer(log, securityHeaders(crossOrigin(principal(mux))))
 }
 
 func securityHeaders(next http.Handler) http.Handler {

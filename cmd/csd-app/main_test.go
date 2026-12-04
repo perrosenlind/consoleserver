@@ -80,6 +80,37 @@ type env struct {
 	agentMu   sync.Mutex
 	agentHits []string
 	stderr    *syncBuf
+	token     string // admin API token (after login)
+}
+
+// login creates an admin with the CLI, logs in with a password (session
+// cookie) and mints an API token that e.do then sends as a bearer token.
+func (e *env) login() {
+	e.t.Helper()
+	userStdin = strings.NewReader("itest-password-1\n")
+	defer func() { userStdin = os.Stdin }()
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"--config", e.cfgPath, "user", "add", "itest", "--role", "admin", "--password-stdin"}, &out, io.Discard); err != nil {
+		e.t.Fatal(err)
+	}
+	r := e.do("POST", "/api/v1/auth/login", map[string]any{"username": "itest", "password": "itest-password-1"})
+	if r.status != 200 {
+		e.t.Fatalf("login %d %s", r.status, r.body)
+	}
+	var cookie string
+	for _, c := range (&http.Response{Header: r.hdr}).Cookies() {
+		if c.Name == "csd_session" {
+			cookie = c.Value
+		}
+	}
+	if cookie == "" {
+		e.t.Fatal("no session cookie")
+	}
+	r = e.do("POST", "/api/v1/auth/me/tokens", map[string]any{"name": "itest"}, "Cookie", "csd_session="+cookie)
+	if r.status != 201 {
+		e.t.Fatalf("token %d %s", r.status, r.body)
+	}
+	e.token, _ = r.json(e.t)["token"].(string)
 }
 
 type syncBuf struct {
@@ -253,6 +284,9 @@ func (e *env) do(method, path string, body any, hdr ...string) resp {
 	}
 	req.Header.Set("X-CSD-Client", "web")
 	req.Header.Set("X-CSD-Client-Id", "itest-1")
+	if e.token != "" {
+		req.Header.Set("Authorization", "Bearer "+e.token)
+	}
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])
 	}
@@ -268,6 +302,13 @@ func (e *env) do(method, path string, body any, hdr ...string) resp {
 func TestIntegration(t *testing.T) {
 	e := newEnv(t)
 	e.start()
+	if r := e.do("GET", "/api/v1/devices", nil); r.status != 401 {
+		t.Fatalf("unauthenticated request: %d %s", r.status, r.body)
+	}
+	if m := e.do("GET", "/api/v1/health", nil).json(t); len(m) != 1 || m["status"] == nil {
+		t.Fatalf("public health must only carry status: %v", m)
+	}
+	e.login()
 
 	t.Run("route groups smoke", func(t *testing.T) {
 		paths := []string{
@@ -420,6 +461,7 @@ func TestIntegration(t *testing.T) {
 			req, _ := http.NewRequest("POST", "http://"+e.addr+"/mcp", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Authorization", "Bearer "+e.token)
 			if sid != "" {
 				req.Header.Set("Mcp-Session-Id", sid)
 			}

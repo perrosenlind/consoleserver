@@ -18,7 +18,7 @@ func TestStatusFor(t *testing.T) {
 		contracts.ErrNotFound: 404, contracts.ErrInvalid: 400, contracts.ErrConflict: 409,
 		contracts.ErrLocked: 409, contracts.ErrTXDenied: 409, contracts.ErrRiskBlocked: 403,
 		contracts.ErrForbidden: 403, contracts.ErrApprovalRequired: 202, contracts.ErrResourceLimit: 429,
-		contracts.ErrUnavailable: 503, contracts.ErrInternal: 500, "weird": 500,
+		contracts.ErrUnavailable: 503, contracts.ErrInternal: 500, "weird": 500, contracts.ErrUnauthenticated: 401,
 	}
 	for c, want := range cases {
 		if got := StatusFor(c); got != want {

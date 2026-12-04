@@ -1,6 +1,8 @@
 // Shared test doubles: a routable fake backend for the real ApiClient, a fake
 // xterm terminal and a controllable fake session stream.
 
+import { setMe } from '../state/auth';
+import type { Me } from '../api/types';
 import { ApiClient } from '../api/client';
 import type { Adapter, Device, Group, Session } from '../api/types';
 import { emptyWorkspace } from '../layout/model';
@@ -232,6 +234,8 @@ export function resetAll(): FakeBackend {
   disposeAll();
   streams.length = 0;
   const be = fakeBackend();
+  be.on('GET', '/auth/me', () => TEST_ME);
+  setMe(TEST_ME);
   setServices({ api: be.api, store: new LocalWorkspaceStore(new MemoryKV()), openStream: fakeOpenStream, createTerminal: fakeCreateTerminal });
   adapters.value = fixtures.adapters;
   devices.value = fixtures.devices;
@@ -277,3 +281,16 @@ export function sessionRoutes(be: FakeBackend, s: Session): void {
   be.on('GET', `/sessions/${s.id}/bookmarks`, () => ({ items: [] }));
   be.on('DELETE', `/sessions/${s.id}`, () => ({ status: 204 }));
 }
+
+/** Default signed-in identity installed by resetAll(): an admin with no restrictions. */
+export const TEST_ME: Me = {
+  id: 'u1',
+  username: 'admin',
+  display_name: 'Administrator',
+  role: 'admin',
+  provider: 'local',
+  must_change_password: false,
+  passkey_enrollment_required: false,
+  has_password: true,
+  passkey_count: 0,
+};

@@ -3,6 +3,7 @@ package updatewire
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -102,6 +103,21 @@ func NewACME(d ACMEDeps) (*acme.Manager, func(address string) server.TLSProvider
 	return m, func(string) server.TLSProvider { return m }, nil
 }
 
+// caHTTPClient returns an HTTP client to the ACME server that trusts the
+// system roots plus the PEM certificates in caPEM (a private ACME CA).
+func caHTTPClient(caPEM string) (*http.Client, error) {
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM([]byte(caPEM)) {
+		return nil, &contracts.Error{Code: contracts.ErrInvalid, Message: "acme: ca_pem contains no certificates"}
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
+	return &http.Client{Timeout: 60 * time.Second, Transport: tr}, nil
+}
+
 // ACMEConfig maps the stored settings onto acme.Config (Fallback may still be nil).
 func ACMEConfig(s settingsapi.ACME, d ACMEDeps) (acme.Config, error) {
 	cfg := acme.Config{DirectoryURL: s.DirectoryURL, Email: s.Email, AcceptTOS: s.Enabled,
@@ -109,6 +125,13 @@ func ACMEConfig(s settingsapi.ACME, d ACMEDeps) (acme.Config, error) {
 		TimeSynced: d.TimeSynced, OnEvent: d.OnEvent, Logger: d.Logger}
 	if d.Fallback != nil {
 		cfg.Fallback = d.Fallback
+	}
+	if s.CAPEM != "" && cfg.HTTPClient == nil {
+		c, err := caHTTPClient(s.CAPEM)
+		if err != nil {
+			return acme.Config{}, err
+		}
+		cfg.HTTPClient = c
 	}
 	for _, dom := range s.Domains {
 		cfg.Domains = append(cfg.Domains, strings.ToLower(strings.TrimSuffix(strings.TrimSpace(dom), ".")))

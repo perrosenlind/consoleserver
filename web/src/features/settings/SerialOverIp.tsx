@@ -38,7 +38,7 @@ function SoipRow({ a, all, onSaved }: { a: Adapter; all: Map<string, SerialOverI
         body: (
           <p>
             Anyone who can reach <span class="mono">{s.bind_address}:{s.port}</span> can read this console and (per the TX sharing policy) type into it.
-            There is no authentication in v1.
+            Serial-over-IP (raw TCP / RFC 2217) has no authentication.
           </p>
         ),
         confirmLabel: 'Enable Serial-over-IP',

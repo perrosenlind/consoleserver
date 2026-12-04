@@ -1,6 +1,9 @@
 package settingsapi
 
 import (
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -32,6 +35,9 @@ func TestACMEValidate(t *testing.T) {
 		{"ip", func(a *ACME) { a.Domains = []string{"192.0.2.10"} }, "DNS name"},
 		{"single label", func(a *ACME) { a.Domains = []string{"localhost"} }, "DNS name"},
 		{"dup", func(a *ACME) { a.Domains = []string{"a.example.test", "A.example.test"} }, "duplicate"},
+		{"ca_pem garbage", func(a *ACME) { a.CAPEM = "not a pem" }, "ca_pem"},
+		{"ca_pem too big", func(a *ACME) { a.CAPEM = strings.Repeat("x", MaxACMECAPEMSize+1) }, "ca_pem"},
+		{"ca_pem ok", func(a *ACME) { a.CAPEM = testCAPEM(t) }, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -156,4 +162,11 @@ func TestGeneralRoutes(t *testing.T) {
 	if r := e.do("PUT", "/api/v1/settings/general", in, ""); r.code != 500 {
 		t.Fatalf("db: %d", r.code)
 	}
+}
+
+func testCAPEM(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
 }

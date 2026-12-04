@@ -79,3 +79,13 @@ func TestPrincipalOfAndAllow(t *testing.T) {
 		t.Fatal("ids not random")
 	}
 }
+
+func TestUnauthenticatedMarker(t *testing.T) {
+	ctx := httptest.NewRequest("GET", "/", nil).Context()
+	if IsUnauthenticated(ctx) {
+		t.Fatal("unmarked")
+	}
+	if !IsUnauthenticated(WithUnauthenticated(ctx)) {
+		t.Fatal("marked")
+	}
+}

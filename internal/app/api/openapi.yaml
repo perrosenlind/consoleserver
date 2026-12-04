@@ -4,8 +4,15 @@ info:
   version: "1"
   description: |
     Public REST API of the console server (docs/02-interfaces.md §5).
-    v1 has no authentication (ADR-006): every request runs as principal
-    "anonymous" with source WEB (header `X-CSD-Client: web`) or REST.
+    Authentication (ADR-028): a web session cookie `csd_session` (from
+    POST /auth/login) or `Authorization: Bearer csd_<id>_<secret>` (API token,
+    from POST /auth/me/tokens). Missing/invalid credentials answer 401
+    `unauthenticated`; role denials 403 `forbidden` with `details.required_role`.
+    Public: GET /health (only `{status}` when unauthenticated), GET /auth/providers,
+    POST /auth/login, POST /auth/login/passkey/{begin,finish}.
+    Cookie-authenticated state-changing requests must send `X-CSD-Client`
+    (ADR-026); bearer requests need not. The source is WEB (header
+    `X-CSD-Client: web`) or REST.
     `X-CSD-Client-Id` carries a stable client id (needed for config locks and
     exclusive TX); without it a random id is generated per request.
     Errors use the envelope `{"error":{"code","message","details"}}`.
@@ -19,6 +26,7 @@ tags:
   - name: groups
   - name: sessions
   - name: events
+  - name: auth
 paths:
   /health:
     get:
@@ -513,6 +521,400 @@ paths:
         "204": { description: Deleted }
         "404": { $ref: "#/components/responses/Error" }
 
+  /auth/providers:
+    get:
+      tags: [auth]
+      summary: 'Identity providers and passkey availability (public)'
+      operationId: authProviders
+      responses:
+        "200": { description: Providers, content: { application/json: { schema: { $ref: "#/components/schemas/AuthProviders" } } } }
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: 'Password login (public). Sets the csd_session cookie, or asks for the passkey second factor'
+      operationId: authLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                provider: { type: string, default: local }
+      responses:
+        "200": { description: Logged in, or passkey required, content: { application/json: { schema: { $ref: "#/components/schemas/LoginResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /auth/login/passkey/begin:
+    post:
+      tags: [auth]
+      summary: 'Start a passwordless (discoverable) passkey login (public)'
+      operationId: authPasskeyLoginBegin
+      responses:
+        "200": { description: Ceremony, content: { application/json: { schema: { $ref: "#/components/schemas/CeremonyStart" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+  /auth/login/passkey/finish:
+    post:
+      tags: [auth]
+      summary: 'Finish a passkey login or second factor (public). Sets the cookie'
+      operationId: authPasskeyLoginFinish
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ceremony_id, credential]
+              properties:
+                ceremony_id: { type: string }
+                credential: { $ref: "#/components/schemas/PublicKeyCredentialJSON" }
+      responses:
+        "200": { description: Logged in, content: { application/json: { schema: { $ref: "#/components/schemas/LoginOK" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: 'End the current session and clear the cookie'
+      operationId: authLogout
+      responses:
+        "204": { description: Logged out }
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: 'The caller'
+      operationId: authMe
+      responses:
+        "200": { description: Me, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /auth/me/password:
+    post:
+      tags: [auth]
+      summary: 'Change own password; revokes the other sessions. Wrong current password: 401'
+      operationId: authChangePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 10, maxLength: 256 }
+      responses:
+        "204": { description: Changed }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /auth/me/reverify:
+    post:
+      tags: [auth]
+      summary: 'Re-enter the password to refresh the session''s "fresh" time. Wrong password: 401'
+      operationId: authReverify
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        "204": { description: Re-verified }
+        "401": { $ref: "#/components/responses/Error" }
+  /auth/me/passkeys/reverify/begin:
+    post:
+      tags: [auth]
+      summary: 'Start a passkey re-verification'
+      operationId: authReverifyPasskeyBegin
+      responses:
+        "200": { description: Ceremony, content: { application/json: { schema: { $ref: "#/components/schemas/CeremonyStart" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+  /auth/me/passkeys/reverify/finish:
+    post:
+      tags: [auth]
+      summary: 'Finish a passkey re-verification'
+      operationId: authReverifyPasskeyFinish
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ceremony_id, credential]
+              properties:
+                ceremony_id: { type: string }
+                credential: { $ref: "#/components/schemas/PublicKeyCredentialJSON" }
+      responses:
+        "204": { description: Re-verified }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /auth/me/passkeys:
+    get:
+      tags: [auth]
+      summary: 'Own passkeys'
+      operationId: authMyPasskeys
+      responses:
+        "200": { description: Passkeys, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Passkey" } } } } } } }
+  /auth/me/passkeys/begin:
+    post:
+      tags: [auth]
+      summary: 'Start registering a passkey (options.publicKey = creation options)'
+      operationId: authPasskeyRegisterBegin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 64 }
+      responses:
+        "200": { description: Ceremony, content: { application/json: { schema: { $ref: "#/components/schemas/CeremonyStart" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /auth/me/passkeys/finish:
+    post:
+      tags: [auth]
+      summary: 'Finish registering a passkey; clears passkey_enrollment_required'
+      operationId: authPasskeyRegisterFinish
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ceremony_id, credential]
+              properties:
+                ceremony_id: { type: string }
+                credential: { $ref: "#/components/schemas/PublicKeyCredentialJSON" }
+      responses:
+        "201": { description: Passkey, content: { application/json: { schema: { $ref: "#/components/schemas/Passkey" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /auth/me/passkeys/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    patch:
+      tags: [auth]
+      summary: 'Rename a passkey'
+      operationId: authRenamePasskey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 64 }
+      responses:
+        "200": { description: Passkey, content: { application/json: { schema: { $ref: "#/components/schemas/Passkey" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [auth]
+      summary: 'Delete a passkey; needs a fresh session (403 reason fresh_session_required)'
+      operationId: authDeletePasskey
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /auth/me/tokens:
+    get:
+      tags: [auth]
+      summary: 'Own API tokens'
+      operationId: authMyTokens
+      responses:
+        "200": { description: Tokens, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Token" } } } } } } }
+    post:
+      tags: [auth]
+      summary: 'Create an API token (shown once); role <= own role'
+      operationId: authCreateToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 64 }
+                role: { $ref: "#/components/schemas/Role" }
+                expires_in_days: { type: integer, minimum: 1, maximum: 3650 }
+      responses:
+        "201": { description: Token with secret, content: { application/json: { schema: { $ref: "#/components/schemas/TokenCreated" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /auth/me/tokens/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    delete:
+      tags: [auth]
+      summary: 'Revoke an API token'
+      operationId: authRevokeToken
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error" }
+  /auth/me/sessions:
+    get:
+      tags: [auth]
+      summary: 'Own web sessions'
+      operationId: authMySessions
+      responses:
+        "200": { description: Sessions, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/AuthSession" } } } } } } }
+  /auth/me/sessions/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    delete:
+      tags: [auth]
+      summary: 'End one of the own sessions'
+      operationId: authRevokeSession
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error" }
+  /auth/users:
+    get:
+      tags: [auth]
+      summary: 'Users (admin)'
+      operationId: authUsers
+      responses:
+        "200": { description: Users, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/User" } } } } } } }
+    post:
+      tags: [auth]
+      summary: 'Create a local user (admin); without password a random one is returned once and must be changed'
+      operationId: authCreateUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, role]
+              properties:
+                username: { type: string }
+                display_name: { type: string }
+                role: { $ref: "#/components/schemas/Role" }
+                password: { type: string }
+      responses:
+        "201": { description: User, content: { application/json: { schema: { type: object, properties: { user: { $ref: "#/components/schemas/User" }, initial_password: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /auth/users/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [auth]
+      summary: 'User (admin)'
+      operationId: authUser
+      responses:
+        "200": { description: User, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [auth]
+      summary: 'Update a user (admin). The last enabled admin cannot be demoted or disabled (409 reason last_admin)'
+      operationId: authPatchUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                display_name: { type: string }
+                role: { $ref: "#/components/schemas/Role" }
+                disabled: { type: boolean }
+      responses:
+        "200": { description: User, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [auth]
+      summary: 'Delete a user (admin); cascades passkeys, tokens, sessions'
+      operationId: authDeleteUser
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /auth/users/{id}/password:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    post:
+      tags: [auth]
+      summary: 'Set a password (admin; generated and returned once when omitted). Forces a change, revokes sessions'
+      operationId: authResetPassword
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                password: { type: string }
+      responses:
+        "200": { description: Done, content: { application/json: { schema: { type: object, properties: { initial_password: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /auth/users/{id}/passkeys:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [auth]
+      summary: 'Passkeys of a user (admin)'
+      operationId: authUserPasskeys
+      responses:
+        "200": { description: Passkeys, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Passkey" } } } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /auth/users/{id}/passkeys/{pid}:
+    parameters: [{ $ref: "#/components/parameters/ID" }, { name: pid, in: path, required: true, schema: { type: string } }]
+    delete:
+      tags: [auth]
+      summary: 'Remove a passkey of a user (admin)'
+      operationId: authDeleteUserPasskey
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /auth/settings:
+    get:
+      tags: [auth]
+      summary: 'Passkey, second-factor and session settings (admin)'
+      operationId: authSettings
+      responses:
+        "200": { description: Settings, content: { application/json: { schema: { $ref: "#/components/schemas/AuthSettings" } } } }
+    put:
+      tags: [auth]
+      summary: 'Change passkey and second-factor settings (admin). Changing rp_id removes every passkey and needs confirm_invalidate (409 reason confirm_invalidate_required)'
+      operationId: authPutSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                webauthn: { $ref: "#/components/schemas/WebAuthnSettings" }
+                policy: { type: object, properties: { require_passkey: { enum: ["off", admins, all] } } }
+                session: { description: Read-only; ignored }
+                confirm_invalidate: { type: boolean }
+      responses:
+        "200": { description: Settings, content: { application/json: { schema: { $ref: "#/components/schemas/AuthSettings" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
 components:
   parameters:
     ID: { name: id, in: path, required: true, schema: { type: string } }
@@ -532,6 +934,110 @@ components:
       description: Error envelope
       content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } }
   schemas:
+    Role: { type: string, enum: [viewer, operator, admin] }
+    Me:
+      type: object
+      properties:
+        id: { type: string }
+        username: { type: string }
+        display_name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        provider: { type: string }
+        auth_method: { type: string, enum: [password, passkey, password+passkey, token, external, disabled] }
+        must_change_password: { type: boolean }
+        passkey_enrollment_required: { type: boolean }
+        has_password: { type: boolean }
+        passkey_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        last_login_at: { type: [string, "null"], format: date-time }
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        username: { type: string }
+        display_name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        provider: { type: string }
+        must_change_password: { type: boolean }
+        has_password: { type: boolean }
+        passkey_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        last_login_at: { type: [string, "null"], format: date-time }
+        disabled: { type: boolean }
+        token_count: { type: integer }
+    AuthProviders:
+      type: object
+      properties:
+        providers:
+          type: array
+          items: { type: object, properties: { id: { type: string }, kind: { type: string }, display_name: { type: string }, type: { type: string } } }
+        passkeys: { type: object, properties: { available: { type: boolean }, rp_id: { type: string }, reason: { type: string } } }
+        auth_disabled: { type: boolean, description: Present (true) when app.auth.disabled is set }
+    CeremonyStart:
+      type: object
+      properties:
+        ceremony_id: { type: string }
+        options: { type: object, description: 'WebAuthn options JSON under "publicKey" (base64url binary fields)' }
+    LoginOK:
+      type: object
+      properties: { status: { const: ok }, user: { $ref: "#/components/schemas/Me" } }
+    LoginResult:
+      type: object
+      description: '{status:"ok", user} or {status:"passkey_required", ceremony_id, options}'
+      properties:
+        status: { enum: [ok, passkey_required] }
+        user: { $ref: "#/components/schemas/Me" }
+        ceremony_id: { type: string }
+        options: { type: object }
+    PublicKeyCredentialJSON:
+      type: object
+      description: PublicKeyCredential.toJSON() (base64url fields)
+    Passkey:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: [string, "null"], format: date-time }
+        backup_eligible: { type: boolean }
+        backup_state: { type: boolean }
+        transports: { type: array, items: { type: string } }
+        aaguid: { type: string }
+    Token:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: [string, "null"], format: date-time }
+        last_used_at: { type: [string, "null"], format: date-time }
+    TokenCreated:
+      allOf:
+        - { $ref: "#/components/schemas/Token" }
+        - { type: object, properties: { token: { type: string, description: "csd_<id>_<secret>, shown once" } } }
+    AuthSession:
+      type: object
+      properties:
+        id: { type: string }
+        created_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        remote: { type: string }
+        user_agent: { type: string }
+        auth_method: { type: string }
+        current: { type: boolean }
+    WebAuthnSettings:
+      type: object
+      properties:
+        rp_id: { type: string, description: DNS name; empty disables passkeys }
+        rp_display_name: { type: string }
+        origins: { type: array, items: { type: string } }
+    AuthSettings:
+      type: object
+      properties:
+        webauthn: { $ref: "#/components/schemas/WebAuthnSettings" }
+        policy: { type: object, properties: { require_passkey: { enum: ["off", admins, all] } } }
+        session: { type: object, properties: { idle_timeout: { type: string, examples: ["8h0m0s"] }, max_lifetime: { type: string, examples: ["168h0m0s"] } } }
     Duration: { type: string, description: 'Go duration, e.g. "30s"', examples: ["30s", "250ms"] }
     ErrorEnvelope:
       type: object

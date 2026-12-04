@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/perrosenlind/consoleserver/internal/app/api/authz"
 	"github.com/perrosenlind/consoleserver/internal/contracts"
 )
 
@@ -55,6 +56,11 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	wg.Wait()
+	if authz.IsUnauthenticated(r.Context()) {
+		// Public probe (installer, csd-app --healthcheck): status only.
+		WriteJSON(w, http.StatusOK, map[string]string{"status": rep.Status})
+		return
+	}
 	rep.Components = append(rep.Components, app)
 	for _, name := range slices.Sorted(maps.Keys(comps)) {
 		rep.Components = append(rep.Components, comps[name])

@@ -247,13 +247,13 @@ func TestAllowedOriginsAndSessions(t *testing.T) {
 	}
 	now := time.Unix(0, 0)
 	s.now = func() time.Time { return now }
-	a := s.createSession("v", "c")
-	s.createSession("v", "c")
-	s.createSession("v", "c") // evicts a
+	a := s.createSession("v", "c", "")
+	s.createSession("v", "c", "")
+	s.createSession("v", "c", "") // evicts a
 	if s.SessionCount() != 2 || s.lookupSession(a) != nil {
 		t.Fatal("session bound")
 	}
-	b := s.createSession("v", "c")
+	b := s.createSession("v", "c", "")
 	now = now.Add(2 * time.Minute)
 	if s.lookupSession(b) != nil {
 		t.Fatal("idle session not expired")

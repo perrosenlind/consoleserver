@@ -16,6 +16,8 @@ export interface ViewDef {
   /** Milestone in which the area ships, for placeholders. */
   milestone?: string;
   blurb?: string;
+  /** Hidden from non-admins (the server enforces the role regardless). */
+  adminOnly?: boolean;
 }
 
 export const VIEWS: ViewDef[] = [
@@ -29,6 +31,8 @@ export const VIEWS: ViewDef[] = [
   { id: 'network', label: 'Network', icon: 'network', section: 'tools', feature: 'network', blurb: 'Interfaces, DHCP, DNS, NAT, Wi-Fi AP, NTP, syslog and network tools (§46–54).' },
   { id: 'configs', label: 'Config Management', icon: 'edit', section: 'tools', feature: 'configs', blurb: 'Capture, history, diff and staged deploy of device configurations (§62–66).' },
   { id: 'files', label: 'Files', icon: 'folder', section: 'tools', feature: 'files', blurb: 'Firmware, configs and exports; editor, diff and TFTP/SCP/HTTP services (§57–61).' },
+  { id: 'users', label: 'Users & Access', icon: 'lock', section: 'system', adminOnly: true },
+  { id: 'account', label: 'Account', icon: 'info', section: 'system' },
   { id: 'events', label: 'Events', icon: 'pulse', section: 'system' },
   { id: 'ops', label: 'Operations & Health', icon: 'bolt', section: 'system', feature: 'ops', blurb: 'Health, storage, backup, diagnostics, updates, plugins and system services.' },
   { id: 'policy', label: 'Policy & Automation', icon: 'lock', section: 'system', feature: 'policy', blurb: 'Approvals, risk rules, maintenance windows, redaction, triggers, notifications, scripts (§21, §43–44).' },
@@ -69,4 +73,9 @@ export function resolveViewId(id: string): string {
 export function viewById(id: string): ViewDef | undefined {
   const r = resolveViewId(id);
   return VIEWS.find((v) => v.id === r);
+}
+
+/** Views the current role may see. */
+export function visibleViews(admin: boolean): ViewDef[] {
+  return VIEWS.filter((v) => !v.adminOnly || admin);
 }

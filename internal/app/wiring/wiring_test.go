@@ -19,7 +19,6 @@ import (
 	"github.com/perrosenlind/consoleserver/internal/app/backup"
 	"github.com/perrosenlind/consoleserver/internal/app/diag"
 	"github.com/perrosenlind/consoleserver/internal/app/events"
-	"github.com/perrosenlind/consoleserver/internal/app/mcp"
 	"github.com/perrosenlind/consoleserver/internal/app/server"
 	"github.com/perrosenlind/consoleserver/internal/app/workflow"
 	"github.com/perrosenlind/consoleserver/internal/config"
@@ -85,6 +84,7 @@ func build(t *testing.T) (*App, *fakeBroker, *db.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	authenticate(t, a)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.Start(ctx)
 	a.Start(ctx) // idempotent
@@ -138,7 +138,7 @@ func TestBuildAndServe(t *testing.T) {
 		t.Fatalf("rule create %d reloads %d", res.StatusCode, n)
 	}
 	names := map[string]bool{}
-	for _, tl := range toolsOf(a.MCP) {
+	for _, tl := range toolsOf(a.Handler) {
 		names[tl] = true
 	}
 	for _, want := range []string{"list_adapters", "run_workflow", "run_script", "ping", "read_file", "capture_config", "cli_library_search", "get_timeline", "list_approvals", "call_plugin_tool"} {
@@ -151,11 +151,11 @@ func TestBuildAndServe(t *testing.T) {
 	}
 }
 
-func toolsOf(s *mcp.Server) []string {
+func toolsOf(s http.Handler) []string {
 	srv := httptest.NewServer(s)
 	defer srv.Close()
 	post := func(sid, body string) (*http.Response, []byte) {
-		req, _ := http.NewRequest("POST", srv.URL, strings.NewReader(body))
+		req, _ := http.NewRequest("POST", srv.URL+"/mcp", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		if sid != "" {

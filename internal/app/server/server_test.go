@@ -441,3 +441,86 @@ func TestServerConfigErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCACertRouteAndLocalCA(t *testing.T) {
+	dir := t.TempDir()
+	s := &SelfSigned{Dir: dir, Hosts: []string{"192.168.1.20", "csd.local", "localhost"}}
+	if _, err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	caPEM := s.CACertPEM()
+	if caPEM == nil {
+		t.Fatal("no CA")
+	}
+	// the leaf verifies against the CA for its names (name constraints allow them)
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(caPEM)
+	leaf, err := x509.ParseCertificate(s.cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"csd.local", "localhost", "192.168.1.20"} {
+		if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, DNSName: name}); err != nil {
+			t.Fatalf("verify %s: %v", name, err)
+		}
+	}
+	// the CA survives leaf regeneration for a new address
+	s2 := &SelfSigned{Dir: dir, Hosts: []string{"10.1.2.3"}}
+	if gen, err := s2.Load(); err != nil || !gen {
+		t.Fatalf("regen %v %v", gen, err)
+	}
+	if string(s2.CACertPEM()) != string(caPEM) {
+		t.Fatal("CA changed on leaf regeneration")
+	}
+	// a public IP is outside the CA's name constraints
+	s3 := &SelfSigned{Dir: dir, Hosts: []string{"203.0.113.9"}}
+	if _, err := s3.Load(); err != nil {
+		t.Fatal(err)
+	}
+	l3, _ := x509.ParseCertificate(s3.cert.Certificate[0])
+	if _, err := l3.Verify(x509.VerifyOptions{Roots: pool, DNSName: "203.0.113.9"}); err == nil {
+		t.Fatal("public IP must violate the name constraints")
+	}
+	// a leaf not issued by the CA is replaced
+	if (&SelfSigned{Dir: t.TempDir(), ca: s.ca}).usable(*s3.cert) != true {
+		// s3 is issued by s.ca, so usable apart from hosts (none required)
+		t.Fatal("issued leaf should be usable")
+	}
+	other := &SelfSigned{Dir: t.TempDir()}
+	if _, err := other.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if (&SelfSigned{ca: s.ca}).usable(*other.cert) {
+		t.Fatal("leaf from a different CA must not be usable")
+	}
+	// corrupt / mismatched CA files are replaced
+	if err := os.WriteFile(filepath.Join(dir, "ca-key.pem"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readCA(s.CAPath(), s.CAKeyPath()); err == nil {
+		t.Fatal("corrupt CA key accepted")
+	}
+	if _, _, err := readCA(filepath.Join(dir, "none"), s.CAKeyPath()); err == nil {
+		t.Fatal("missing CA accepted")
+	}
+	if _, _, err := readCA(s.CAPath(), other.CAKeyPath()); err == nil {
+		t.Fatal("mismatched CA key accepted")
+	}
+	if (&SelfSigned{}).CACertPEM() != nil {
+		t.Fatal("CA before Load")
+	}
+
+	// GET /csd-ca.pem
+	h := NewHandler(Handlers{CACertFile: s.CAPath()}, nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", CAPath, nil))
+	if w.Code != 200 || w.Body.String() != string(caPEM) {
+		t.Fatalf("ca route %d", w.Code)
+	}
+	h = NewHandler(Handlers{CACertFile: filepath.Join(dir, "missing.pem")}, nil)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", CAPath, nil))
+	if w.Code != 404 {
+		t.Fatalf("missing ca %d", w.Code)
+	}
+}

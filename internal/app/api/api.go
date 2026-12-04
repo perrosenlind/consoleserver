@@ -164,6 +164,20 @@ func New(d Deps) *API {
 	return a
 }
 
+// Mux returns the API's route multiplexer (route-policy completeness tests
+// enumerate its patterns).
+func (a *API) Mux() *http.ServeMux { return a.mux }
+
+// Pattern returns the route pattern that would serve r ("" when only the
+// catch-all /api/v1/ matches, i.e. no such endpoint).
+func (a *API) Pattern(r *http.Request) string {
+	_, p := a.mux.Handler(r)
+	if p == "/api/v1/" {
+		return ""
+	}
+	return p
+}
+
 // Deps returns the effective dependencies (with defaults filled in), so the
 // server can share repos with MCP.
 func (a *API) Deps() Deps { return a.d }

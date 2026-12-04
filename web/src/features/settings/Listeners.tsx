@@ -55,11 +55,11 @@ export function NoAuthWarning() {
   return (
     <div class="pa-warning" role="alert">
       <h2>
-        <Icon name="warn" /> No authentication in v1
+        <Icon name="warn" /> Exposure
       </h2>
       <p>
-        The Web UI, REST API and MCP server have <b>no login</b> (§33, §90). Anyone who can reach a listener can open consoles, send commands and
-        change configuration. Bind every service only to trusted management interfaces/addresses — never to an internet-facing or shared network.
+        The Web UI, REST API and MCP server require a login (ADR-028), but anyone who can reach a listener can try to sign in. Bind every service
+        only to trusted management interfaces/addresses — never to an internet-facing or shared network.
       </p>
     </div>
   );
@@ -220,7 +220,7 @@ export function ListenersCard({ loc = location }: { loc?: LocationLike }) {
                   {wild && r.allow_any && (
                     <label class="check small warn-text">
                       <input type="checkbox" checked={r.ack} aria-label={`Acknowledge any ${i + 1}`} onChange={(e) => upd(r.key, { ack: e.currentTarget.checked })} />I understand anyone
-                      who can reach this host on any interface gets full, unauthenticated control.
+                      who can reach this host on any interface can reach the login page and API.
                     </label>
                   )}
                 </td>
@@ -367,6 +367,7 @@ export function validateAcme(a: AcmeSettings): string | null {
   if (!a.enabled) return null;
   if (!/^https:\/\/\S+$/.test(a.directory_url.trim())) return 'Directory URL must be https://…';
   if (a.email && !/^[^\s@]+@[^\s@]+$/.test(a.email.trim())) return 'Invalid e-mail';
+  if (a.ca_pem && a.ca_pem.trim() && !a.ca_pem.includes('-----BEGIN CERTIFICATE-----')) return 'CA root must be a PEM certificate';
   if (a.domains.length === 0) return 'At least one domain is required';
   if (a.domains.some((d) => !/^(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(d))) return 'Invalid domain name';
   if (a.domains.some((d) => d.startsWith('*.')) && a.challenge !== 'dns-01-hook') return 'Wildcard domains need the dns-01 challenge';
@@ -416,6 +417,12 @@ export function AcmeCard() {
             <option value="http-01">http-01 (needs port 80 reachable by the CA)</option>
             <option value="dns-01-hook">dns-01 via hook script</option>
           </select>
+        </label>
+        <label class="field">
+          <span>Private CA root (PEM, optional)</span>
+          <textarea class="mono" rows={4} value={a.ca_pem ?? ''} aria-label="ACME CA root PEM" placeholder="-----BEGIN CERTIFICATE-----"
+            onInput={(e) => set({ ca_pem: e.currentTarget.value })} />
+          <span class="small muted">Only for a private ACME server such as step-ca whose certificate is not publicly trusted.</span>
         </label>
       </div>
       {(ld.data.last_renewal || ld.data.next_renewal || ld.data.last_error) && (

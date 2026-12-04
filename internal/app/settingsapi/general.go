@@ -2,6 +2,7 @@ package settingsapi
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"net/http"
 	"net/mail"
@@ -32,7 +33,14 @@ type ACME struct {
 	Domains      []string `json:"domains"`
 	Challenge    string   `json:"challenge"`
 	Enabled      bool     `json:"enabled"`
+	// CAPEM optionally holds PEM root certificate(s) to trust for the ACME
+	// server's own HTTPS endpoint, in addition to the system roots: needed
+	// for a private ACME CA such as step-ca. It is public data.
+	CAPEM string `json:"ca_pem,omitempty"`
 }
+
+// MaxACMECAPEMSize bounds ACME.CAPEM.
+const MaxACMECAPEMSize = 64 << 10
 
 // Validate checks an ACME configuration. When enabled, directory_url
 // (https) and at least one domain are required.
@@ -41,6 +49,14 @@ func (a ACME) Validate() error {
 		u, err := url.Parse(a.DirectoryURL)
 		if err != nil || u.Scheme != "https" || u.Host == "" || len(a.DirectoryURL) > maxACMEURLLen {
 			return restx.InvalidField("directory_url", "must be an https URL")
+		}
+	}
+	if a.CAPEM != "" {
+		if len(a.CAPEM) > MaxACMECAPEMSize {
+			return restx.InvalidField("ca_pem", fmt.Sprintf("at most %d bytes", MaxACMECAPEMSize))
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM([]byte(a.CAPEM)) {
+			return restx.InvalidField("ca_pem", "must contain PEM certificates")
 		}
 	}
 	if a.Email != "" {

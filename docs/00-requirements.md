@@ -201,9 +201,16 @@ Coherent versioned API covering essentially all meaningful operations (list port
 
 First-class MCP server: enumerate devices and terminals, create sessions, read output, send input, interact with Serial/SSH/Telnet/local shell, execute macros/workflows, use network tools, use files, manage captures where permitted. A first-class client of the same underlying services.
 
-## 33. Authentication model for v1
+## 33. Authentication model
 
-The Web UI, REST and MCP have **no user login** in v1. Do not invent an account system. Services must be bindable to specific interfaces/IP addresses (e.g. Web/API/MCP only on the management interface). Future authentication must remain possible.
+*Amended 2026-12-04 (originally: no user login in v1).* The Web UI, REST and MCP require authentication ([ADR-028](decisions/ADR-028-authentication-and-roles.md)):
+
+- Local users with passwords now. Remote identity sources (LDAP, RADIUS, SAML, OIDC) must be addable later without redesign.
+- Passkeys (WebAuthn) are supported now, both passwordless and as a second factor; an admin policy can require them.
+- Roles: admin, operator, viewer.
+- REST and MCP clients authenticate with per-user API tokens.
+
+Services must still be bindable to specific interfaces/IP addresses (e.g. Web/API/MCP only on the management interface).
 
 ## 34. HTTPS
 
@@ -438,7 +445,7 @@ Host Agent: Go. Backend/session services: Go and/or Rust. Web frontend: TypeScri
 
 ## 90. Security nuance
 
-No auth by design in v1 — do not silently add login. Instead: explicit listening interfaces, conservative default exposure, HTTPS, isolated internal services, internal mTLS, protected secrets, log redaction, risk policies. API structured so authentication can be added later without redesign.
+Authentication and roles (§33, ADR-028) are one layer, not the only one. Keep explicit listening interfaces, conservative default exposure, HTTPS, isolated internal services, internal mTLS, protected secrets, log redaction and risk policies.
 
 ## 92. Quality bar
 

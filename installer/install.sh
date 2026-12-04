@@ -75,6 +75,7 @@ WITH_PYTHON=1
 
 # Runtime state
 LOG_FILE=""
+TTY_FD_OPEN=0 # 1 once fd 3 (unlogged stdout) is open
 TMP_DIR=""
 SRC_ROOT=""
 SRC_BIN=""
@@ -450,6 +451,10 @@ setup_logging() {
 	mkdir -p "$(dirname "$LOG_FILE")"
 	touch "$LOG_FILE"
 	chmod 0640 "$LOG_FILE"
+	# fd 3 = the operator's real stdout, bypassing the log: secrets (the generated admin password)
+	# are printed there only and never reach $LOG_FILE.
+	exec 3>&1
+	TTY_FD_OPEN=1
 	exec > >(tee -a "$LOG_FILE") 2>&1
 	log "==== csd installer rev $INSTALLER_REV: mode=$MODE root=${ROOT:-/} args: $ORIG_ARGS"
 }
@@ -1401,6 +1406,54 @@ print_url() {
 	info "recovery UI (on this host): http://127.0.0.1:8080/"
 }
 
+# bootstrap_auth: make sure an enabled admin exists (csd-app user bootstrap, ADR-028 section 11). Runs as
+# the csd service user against the same config as csd-app.service, after the services are healthy.
+# The generated password is captured in a shell variable and written ONLY to fd 3 (the operator's
+# terminal), never to the install log. A failure is a loud warning, not fatal.
+bootstrap_auth() {
+	local bin cfg out rc=0 user_line pass_line
+	if [ "$DRY_RUN" = 1 ]; then
+		info "[dry-run] would run: csd-app --config $CONF_FILE user bootstrap (as $SVC_USER)"
+		return 0
+	fi
+	if staging; then
+		info "admin bootstrap: skipped in staging"
+		return 0
+	fi
+	bin="$(p "$LIBDIR")/current/bin/csd-app"
+	cfg="$(p "$CONF_FILE")"
+	info "ensuring an administrator account exists (csd-app user bootstrap)"
+	# stdout only is captured; stderr (error messages, never the password) goes to the log.
+	out="$(CSD_CONFIG="$cfg" runuser -u "$SVC_USER" -- "$bin" --config "$cfg" user bootstrap)" || rc=$?
+	if [ "$rc" != 0 ]; then
+		warn "admin bootstrap FAILED (exit $rc): login may be unusable until an admin exists"
+		warn "create one manually:  sudo -u $SVC_USER csd-app --config $CONF_FILE user bootstrap"
+		return 0
+	fi
+	user_line="$(printf '%s\n' "$out" | sed -n 's/^user: //p' | head -n 1)"
+	pass_line="$(printf '%s\n' "$out" | sed -n 's/^password: //p' | head -n 1)"
+	if [ -z "$pass_line" ]; then
+		info "login is enabled (an administrator account already exists)"
+		return 0
+	fi
+	info "a new administrator account was created (credentials are shown below, not logged)"
+	if [ "$TTY_FD_OPEN" = 1 ]; then
+		{
+			printf '\n'
+			printf '=====================================================================\n'
+			printf '  csd login is now required.  Initial administrator account:\n'
+			printf '      username: %s\n' "${user_line:-admin}"
+			printf '      password: %s\n' "$pass_line"
+			printf '  Change the password at first login. It is shown only once and is\n'
+			printf '  not stored in the install log.\n'
+			printf '  Existing REST/MCP clients now get 401 until given an API token.\n'
+			printf '=====================================================================\n'
+		} >&3
+	else
+		warn "admin account created but no unlogged output channel is available; set a new password with: sudo -u $SVC_USER csd-app --config $CONF_FILE user passwd admin"
+	fi
+}
+
 # ---------------------------------------------------------------------------------------------
 # Backup / restore (upgrade and rollback)
 # ---------------------------------------------------------------------------------------------
@@ -1507,6 +1560,7 @@ do_install() {
 		prune_versions
 		info "install complete: csd $VERSION"
 		print_url
+		bootstrap_auth
 	else
 		die "install finished but services are not healthy; see journalctl -u 'csd-*' and $LOG_PATH"
 	fi
@@ -1534,6 +1588,7 @@ do_upgrade() {
 		health_wait
 		[ "$HEALTH_OK" = 1 ] || die "services are not healthy"
 		print_url
+		bootstrap_auth
 		return 0
 	fi
 	do_upgrade_after_prepare "$cur"
@@ -1552,6 +1607,7 @@ do_install_fresh_after_prepare() {
 	[ "$HEALTH_OK" = 1 ] || die "services are not healthy"
 	prune_versions
 	print_url
+	bootstrap_auth
 }
 
 do_upgrade_after_prepare() {
@@ -1572,6 +1628,7 @@ do_upgrade_after_prepare() {
 		prune_versions
 		info "upgrade complete: csd $VERSION (rollback: csd-install --rollback)"
 		print_url
+		bootstrap_auth
 		return 0
 	fi
 	warn "upgrade to $VERSION is unhealthy: rolling back to $from"

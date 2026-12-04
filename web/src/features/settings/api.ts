@@ -42,6 +42,8 @@ export interface AcmeSettings {
   domains: string[];
   challenge: AcmeChallenge;
   enabled: boolean;
+  /** PEM root certificate(s) of a private ACME CA (e.g. step-ca), trusted for the CA's own HTTPS endpoint. */
+  ca_pem?: string;
   /** read-only status fields */
   status?: string;
   last_renewal?: string;

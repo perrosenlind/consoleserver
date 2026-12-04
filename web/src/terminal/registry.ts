@@ -1,6 +1,7 @@
 // Registry of live terminal controllers (one per pane) and the input router
 // that implements broadcast fan-out.
 
+import { canWriteTerminal } from '../state/auth';
 import { signal } from '@preact/signals';
 import type { ITheme } from '@xterm/xterm';
 import { allPanes, uid } from '../layout/model';
@@ -82,6 +83,13 @@ let lastDeniedToast = 0;
 
 /** Route user input from a pane, fanning out when broadcasting. */
 export function routeInput(sourcePaneId: string, data: Uint8Array): void {
+  if (!canWriteTerminal.value) {
+    if (Date.now() - lastDeniedToast > 3000) {
+      lastDeniedToast = Date.now();
+      toast('Read-only: viewers cannot send input to terminals', 'warning');
+    }
+    return;
+  }
   const plan = currentPlan(sourcePaneId);
   // One broadcast id per fan-out so the server can correlate the sends.
   const bid = plan.broadcasting ? uid('bc') : undefined;

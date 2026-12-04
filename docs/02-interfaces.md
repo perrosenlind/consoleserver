@@ -105,11 +105,17 @@ app:
     #      | plain (loopback only) | acme (M6). Wildcard hosts need allow_any: true on the listener
     #      (or --allow-wildcard).
     # Wildcard option (roaming hosts, installer --listen-any): one dual-stack listener answering on
-    # every address of the host. v1 has NO authentication: anyone who can reach any interface of the
-    # host gets full access; use only on trusted networks or behind a firewall.
+    # every address of the host. Login is required (ADR-028), but prefer a specific address on the
+    # management network anyway.
     # - { service: web, address: "[::]:443", tls: self-signed, allow_any: true }
     # Do not also list "0.0.0.0:443": [::] is dual-stack and already serves IPv4 (the redundant
     # IPv4 wildcard on the same port/service is skipped with a warning, in either order).
+  auth:                           # login (ADR-028); users live in the DB (`csd-app user ...`)
+    session_idle_timeout: 8h      # 1m..720h; web session ends after this much inactivity
+    session_max_lifetime: 168h    # 1m..8760h, >= idle timeout; absolute session lifetime
+    # disabled: false             # EMERGENCY/LAB ONLY: no login, every request is admin; loud warning
+                                  # at every start, UI banner. Passkey RP ID and second-factor policy
+                                  # live in the DB (settings auth.webauthn / auth.policy, admin UI).
 log:
   level: info
 ```
