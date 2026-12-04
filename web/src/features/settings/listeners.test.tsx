@@ -88,6 +88,9 @@ describe('address helpers', () => {
     expect(validateAcme({ ...a, enabled: false, directory_url: '' })).toBeNull();
     expect(validateAcme(a)).toBeNull();
     expect(validateAcme({ ...a, directory_url: 'http://x' })).toMatch(/https/);
+    expect(validateAcme({ ...a, ca_pem: 'garbage' })).toMatch(/PEM/);
+    expect(validateAcme({ ...a, ca_pem: '-----BEGIN CERTIFICATE-----\nMII\n-----END CERTIFICATE-----' })).toBeNull();
+    expect(validateAcme({ ...a, ca_pem: '  ' })).toBeNull();
     expect(validateAcme({ ...a, email: 'bad' })).toMatch(/e-mail/);
     expect(validateAcme({ ...a, domains: [] })).toMatch(/domain/);
     expect(validateAcme({ ...a, domains: ['bad'] })).toMatch(/Invalid domain/);
@@ -100,7 +103,7 @@ describe('listeners tab', () => {
   it('shows the no-auth warning and refuses wildcard binds without acknowledgement', async () => {
     routes();
     withHost(<ListenersTab loc={LOC} />);
-    expect(screen.getByRole('alert').textContent).toMatch(/No authentication in v1/);
+    expect(screen.getByRole('alert').textContent).toMatch(/Exposure/);
     await screen.findByDisplayValue('127.0.0.1:8443');
     expect(screen.getByText('this connection')).toBeTruthy();
     const apply = screen.getByText('Apply listeners') as HTMLButtonElement;

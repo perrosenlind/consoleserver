@@ -975,7 +975,7 @@ export function FallbackCard({ cfg, aps, ifaces, secrets = [], reload }: { cfg: 
           {f.serve_ui && (
             <div class="pa-warning" role="alert">
               <h2>The web UI will also listen on the fallback AP address</h2>
-              <p>There is no login in v1 (§33): anyone who joins the fallback AP can reach the console server. Use a strong passphrase.</p>
+              <p>Anyone who joins the fallback AP can reach the console server login page. Use a strong passphrase.</p>
             </div>
           )}
         </>

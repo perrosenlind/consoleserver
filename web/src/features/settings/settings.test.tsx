@@ -54,7 +54,7 @@ describe('settings page', () => {
     fireEvent.click(screen.getByText(/Browser preferences/));
     expect(settingsOpen.value).toBe(true);
     fireEvent.click(screen.getByRole('tab', { name: 'Listeners & HTTPS' }));
-    expect(screen.getByText(/No authentication in v1/)).toBeTruthy();
+    expect(screen.getByText(/Exposure/)).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Serial-over-IP' }));
     expect(screen.getByText(/does not make the port exclusive/)).toBeTruthy();
   });
