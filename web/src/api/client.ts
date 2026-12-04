@@ -62,6 +62,17 @@ export class ApiError extends Error {
     return this.code === 'approval_required';
   }
 
+  /** details.reason (e.g. password_change_required, passkeys_not_configured). */
+  get reason(): string | undefined {
+    const v = this.details?.['reason'];
+    return typeof v === 'string' ? v : undefined;
+  }
+
+  get requiredRole(): string | undefined {
+    const v = this.details?.['required_role'];
+    return typeof v === 'string' ? v : undefined;
+  }
+
   get approvalId(): string | undefined {
     const v = this.details?.['approval_id'];
     return typeof v === 'string' ? v : undefined;
@@ -69,6 +80,7 @@ export class ApiError extends Error {
 }
 
 const STATUS_CODE: Record<number, ErrorCode> = {
+  401: 'unauthenticated',
   400: 'invalid_argument',
   403: 'risk_blocked',
   404: 'not_found',
@@ -76,6 +88,21 @@ const STATUS_CODE: Record<number, ErrorCode> = {
   429: 'resource_limit',
   503: 'unavailable',
 };
+
+/**
+ * Process-wide auth listener (state/auth.ts registers it). Module-level so every
+ * ApiClient instance (including test fakes) reports auth loss without a circular import.
+ */
+export const authEvents: { onUnauthenticated: (() => void) | null; onRestricted: ((reason: string) => void) | null; probe: (() => void) | null } = {
+  onUnauthenticated: null,
+  onRestricted: null,
+  probe: null,
+};
+
+/** Endpoints where a 401 means "wrong credentials", not "session lost". */
+export function isCredentialCheck(path: string): boolean {
+  return path.startsWith('/auth/login') || path === '/auth/me/reverify' || path === '/auth/me/password' || path.startsWith('/auth/providers');
+}
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -182,14 +209,21 @@ export class ApiClient {
         parsed = undefined;
       }
     }
-    if (isErrorEnvelope(parsed) && (!res.ok || isEnvelopeOn2xx(res.status, parsed))) throw new ApiError(res.status, parsed.error);
+    if (isErrorEnvelope(parsed) && (!res.ok || isEnvelopeOn2xx(res.status, parsed))) throw this.notify(path, new ApiError(res.status, parsed.error));
     if (!res.ok) {
-      throw new ApiError(res.status, {
+      throw this.notify(path, new ApiError(res.status, {
         code: STATUS_CODE[res.status] ?? (res.status >= 500 ? 'internal' : 'invalid_argument'),
         message: text && parsed === undefined ? text.slice(0, 300) : `HTTP ${res.status}`,
-      });
+      }));
     }
     return parsed as T;
+  }
+
+  /** Reports session loss / restricted sessions to the auth module; returns the error for `throw`. */
+  private notify(path: string, e: ApiError): ApiError {
+    if (e.status === 401 && e.code === 'unauthenticated' && !isCredentialCheck(path)) authEvents.onUnauthenticated?.();
+    else if (e.code === 'forbidden' && (e.reason === 'password_change_required' || e.reason === 'passkey_enrollment_required')) authEvents.onRestricted?.(e.reason);
+    return e;
   }
 
   get<T>(path: string, opts?: RequestOptions) {
@@ -381,6 +415,7 @@ export class ApiClient {
 export function errorText(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.isApprovalRequired) return `Queued for approval${err.approvalId ? ` (${err.approvalId})` : ''}: ${err.message}`;
+    if (err.code === 'forbidden' && err.requiredRole) return `requires ${err.requiredRole} role`;
     return `${err.code}: ${err.message}`;
   }
   if (err instanceof Error) return err.message;

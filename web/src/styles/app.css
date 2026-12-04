@@ -1776,3 +1776,140 @@ button:focus-visible {
 .toast-error {
   border-left-color: var(--err);
 }
+
+/* ---------- auth ---------- */
+.auth-screen {
+  min-height: 100%;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  padding: 20px;
+}
+.auth-screen.compact {
+  height: 100%;
+}
+.auth-card {
+  width: min(380px, 100%);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  padding: 22px 24px;
+}
+.auth-brand {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font: 600 16px var(--font-mono);
+  margin-bottom: 14px;
+}
+.auth-brand .brand-mark {
+  color: #39d353;
+}
+.auth-step h1 {
+  font-size: 17px;
+  margin: 0 0 12px;
+}
+.auth-step p {
+  margin: 0 0 10px;
+}
+.auth-submit {
+  width: 100%;
+  justify-content: center;
+  margin-top: 8px;
+  height: 32px;
+}
+.auth-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.auth-hint {
+  margin-top: 12px;
+}
+.auth-link {
+  margin-top: 14px;
+}
+.user-chip {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 8px 0;
+  border-top: 1px solid #ffffff10;
+}
+.user-chip-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  border-radius: var(--radius-sm);
+}
+.user-chip-name:hover {
+  background: var(--sidebar-hover);
+}
+.user-chip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+.user-chip-text b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.user-chip-text .muted {
+  color: var(--sidebar-fg-2);
+}
+.inline-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.token-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.token-value {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: 12px var(--font-mono);
+  word-break: break-all;
+  user-select: all;
+}
+.snippet {
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: 12px var(--font-mono);
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.table td.trunc {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -46,7 +46,8 @@ export type ErrorCode =
   | 'resource_limit'
   | 'unavailable'
   | 'internal'
-  | 'forbidden';
+  | 'forbidden'
+  | 'unauthenticated';
 
 export interface ErrorBody {
   code: ErrorCode;
@@ -436,4 +437,116 @@ export interface WorkspaceRecord {
   name: string;
   layout: unknown;
   updated_at: RFC3339;
+}
+
+// ---- auth (ADR-028 §9) ------------------------------------------------------
+
+export type Role = 'admin' | 'operator' | 'viewer';
+export const ROLES: readonly Role[] = ['viewer', 'operator', 'admin'];
+
+export interface Me {
+  id: string;
+  username: string;
+  display_name: string;
+  role: Role;
+  provider: string;
+  auth_method?: string;
+  must_change_password: boolean;
+  passkey_enrollment_required: boolean;
+  has_password: boolean;
+  passkey_count: number;
+  created_at?: string;
+  last_login_at?: string;
+}
+
+export interface AuthProvider {
+  id: string;
+  kind: string;
+  display_name: string;
+  /** 'password' for local/LDAP/RADIUS; anything else (e.g. 'redirect') is begun via /auth/providers/{id}/begin. */
+  type: string;
+}
+
+export interface AuthProviders {
+  providers: AuthProvider[];
+  passkeys: { available: boolean; rp_id?: string; reason?: string };
+}
+
+/** WebAuthn options as sent by the server: JSON with base64url binary fields, wrapped in `publicKey`. */
+export interface WebAuthnOptionsJSON {
+  publicKey: Record<string, unknown>;
+  mediation?: string;
+}
+
+export interface CeremonyStart {
+  ceremony_id: string;
+  options: WebAuthnOptionsJSON;
+}
+
+export type LoginResult = { status: 'ok'; user: Me } | ({ status: 'passkey_required' } & CeremonyStart);
+
+export interface PasskeyItem {
+  id: string;
+  name: string;
+  created_at?: string;
+  last_used_at?: string;
+  backup_eligible?: boolean;
+  backup_state?: boolean;
+  transports?: string[];
+  aaguid?: string;
+}
+
+export interface TokenItem {
+  id: string;
+  name: string;
+  role: Role;
+  created_at?: string;
+  expires_at?: string;
+  last_used_at?: string;
+}
+
+export interface TokenCreated extends TokenItem {
+  /** Shown exactly once. */
+  token: string;
+}
+
+export interface AuthSessionItem {
+  id: string;
+  created_at?: string;
+  last_seen_at?: string;
+  remote?: string;
+  user_agent?: string;
+  auth_method?: string;
+  current?: boolean;
+}
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: Role;
+  provider: string;
+  has_password: boolean;
+  must_change_password: boolean;
+  passkey_count: number;
+  token_count: number;
+  disabled: boolean;
+  created_at?: string;
+  last_login_at?: string;
+}
+
+export interface AuthUserInput {
+  username: string;
+  display_name?: string;
+  role: Role;
+  password?: string;
+}
+
+export type RequirePasskey = 'off' | 'admins' | 'all';
+
+export interface AuthSettings {
+  webauthn: { rp_id: string; rp_display_name: string; origins: string[] };
+  policy: { require_passkey: RequirePasskey };
+  session?: { idle_timeout: string | number; max_lifetime: string | number };
+  confirm_invalidate?: boolean;
 }
