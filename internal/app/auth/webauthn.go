@@ -224,7 +224,7 @@ func toCredential(p Passkey) webauthn.Credential {
 	}
 	return webauthn.Credential{ID: p.CredentialID, PublicKey: p.PublicKey, AttestationType: p.AttestationType,
 		AttestationFormat: p.AttestationFormat, Transport: tr,
-		Flags: webauthn.CredentialFlags{UserPresent: true, UserVerified: p.UserVerified, BackupEligible: p.BackupEligible, BackupState: p.BackupState},
+		Flags:         webauthn.CredentialFlags{UserPresent: true, UserVerified: p.UserVerified, BackupEligible: p.BackupEligible, BackupState: p.BackupState},
 		Authenticator: webauthn.Authenticator{AAGUID: p.AAGUID, SignCount: p.SignCount}}
 }
 
@@ -700,7 +700,6 @@ func (s *Service) UpdateSettings(ctx context.Context, w WebAuthnSettings, p Poli
 		map[string]any{"rp_id": w.RPID, "old_rp_id": cur.RPID, "require_passkey": p.RequirePasskey})
 	return s.Settings(ctx), nil
 }
-
 
 func sameSet(a, b []string) bool {
 	if len(a) == 0 || len(a) != len(b) {

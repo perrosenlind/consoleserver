@@ -679,8 +679,8 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 	documented := map[string]bool{}
 	for _, rt := range routes {
 		documented[rt.method+" "+rt.path] = true
-		if rt.path == "/sessions/{id}/stream" {
-			continue // served by the ws package
+		if rt.path == "/sessions/{id}/stream" || strings.HasPrefix(rt.path, "/auth/") {
+			continue // served by the ws / auth packages
 		}
 		r := e.do(rt.method, "/api/v1"+strings.ReplaceAll(rt.path, "{id}", "zz"), nil)
 		if r.status == 404 && strings.Contains(string(r.raw), "no such endpoint") {

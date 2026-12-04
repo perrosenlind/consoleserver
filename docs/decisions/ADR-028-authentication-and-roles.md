@@ -212,6 +212,39 @@ Errors use the standard envelope. `401 unauthenticated` for a missing, expired o
 token (responses also carry `WWW-Authenticate: Bearer realm="csd"` when an `Authorization` header was
 sent). `403 forbidden` with `details.required_role` for a role denial.
 
+Wire details (normative; the web UI depends on them):
+
+1. A wrong current password on `POST /auth/me/password` and a wrong password on `POST /auth/me/reverify`
+   return `401 unauthenticated`. They never revoke the session.
+2. Deleting a passkey without a fresh session returns `403 forbidden`, `details.reason =
+   "fresh_session_required"`.
+3. The restriction gate returns `403 forbidden` with `details.reason` `"password_change_required"` or
+   `"passkey_enrollment_required"`. A successful password change clears `must_change_password`, and the
+   first passkey registration clears `passkey_enrollment_required`; both apply to the current session at
+   once, with no new login. While enrollment is required, `POST /auth/me/tokens` is also refused (a token
+   would bypass the requirement).
+4. Every WebAuthn `options` value is wrapped as `{"publicKey": {...}}` with unpadded base64url binary
+   fields (`user.id`, `challenge`, `allowCredentials[].id`, `excludeCredentials[].id`). `credential` is
+   `{id, rawId, type, authenticatorAttachment?, clientExtensionResults, response}` with base64url values;
+   `response` is `{clientDataJSON, attestationObject, transports[]}` (registration) or
+   `{clientDataJSON, authenticatorData, signature, userHandle?}` (assertion).
+5. `GET /auth/settings`: `session.idle_timeout` and `session.max_lifetime` are Go duration strings
+   (`"8h0m0s"`).
+6. `PUT /auth/settings` changing `rp_id` while passkeys exist, without `confirm_invalidate: true`, returns
+   `409 conflict` with `details.reason = "confirm_invalidate_required"` and `details.passkey_count`.
+   With confirmation every passkey is removed. Origins echoed back unchanged from `GET` are treated as the
+   derived defaults. Passkey endpoints answer `409` with `details.reason = "passkeys_not_configured"`
+   while no RP ID is set.
+7. `POST /auth/users/{id}/password` accepts `{}` (or an empty body) and generates a password.
+8. `GET /auth/providers` carries `auth_disabled: true` when `app.auth.disabled` is set; `GET /auth/me`
+   then answers a synthetic admin `Me` with `auth_method: "disabled"`, and the other `/auth/me/**`
+   endpoints answer `409` with `details.reason = "auth_disabled"`.
+9. Other `details.reason` values: `last_admin` (409, last enabled admin), `ceremony_expired` (400,
+   unknown/expired/used ceremony id), `username_taken` (409). Rate limits answer `429 resource_limit` with
+   `details.retry_after_s`.
+10. MCP sessions are bound to the token's user; another user's token cannot use an `Mcp-Session-Id`.
+    Viewers may also call `resources/list|templates/list|read` (read-only).
+
 ### 10. Configuration (`app.auth` in config.yaml)
 
 ```yaml

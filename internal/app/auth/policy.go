@@ -121,7 +121,7 @@ var policy = []rule{
 	{"MUT", "/api/v1/inventory/settings", accAdmin},
 	{"MUT", "/api/v1/diagnostics/**", accAdmin},
 	{"MUT", "/api/v1/diagnostics-bundles", accAdmin},
-	{"MUT", "/api/v1/profiles/**", accAdmin},                // SSH/Telnet profiles reference vault secrets
+	{"MUT", "/api/v1/profiles/**", accAdmin},               // SSH/Telnet profiles reference vault secrets
 	{"MUT", "/api/v1/adapters/*/serial-over-ip", accAdmin}, // opens a network listener
 
 	// ---- operator mutations ----
